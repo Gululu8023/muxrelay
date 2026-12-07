@@ -1,3 +1,7 @@
 version: 1.0.0
-# 首次公开发行前保持为空，只由发布成功的工作流写入真实记录。
-published: {}
+published:
+  '1':
+    stable: 1.0.0
+    rc: 1.0.0
+    beta: 1.0.0
+    alpha: 1.0.0
