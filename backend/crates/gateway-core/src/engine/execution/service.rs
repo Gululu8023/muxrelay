@@ -1,0 +1,1287 @@
+//! 唯一执行服务的认证、准入、路由与调用编排
+
+use super::failure::{authentication_gateway_error, gateway_error_from_engine, map_routing_error};
+
+use super::admission::{AdmissionLease, settle_budget};
+use super::contract::{
+    AuthenticatedClient, ClientApiKeyUsageSink, ClientAuthenticationError, ClientKeyVerifier,
+    ClientTransport, ExecutionRequestMetadata, ExecutionService, PreparedExecutionRequest,
+    PreparedRootExecution, StartExecution, StartProviderExecution, StartedExecution, duration_ms,
+    new_request_id,
+};
+use super::probe_store::{ProbeObservation, TransientExecutionStore};
+use super::scope::{
+    AuthorizedExecution, ExecutionStartGuard, ExecutionTarget, PendingStartExecution,
+    PreparedExecutionStart,
+};
+use super::{COORDINATION_TIMEOUT, DIAGNOSTIC_TIMEOUT};
+use super::{scope::ExecutionAdmission, session::DefaultExecutionSession};
+use crate::{
+    concurrency::{CapacityWait, ConcurrencyWaitBudget, ConcurrencyWaitQueue},
+    engine::{
+        AttemptCoordinator, EngineError, ExecutionStore, GatewayEngine, ModelRequestId,
+        NewModelRequest, ProbeFailure, UpstreamSendState,
+        admission::{
+            ClientAdmissionDecision, ClientAdmissionPort, ClientAdmissionRejection,
+            ClientAdmissionRequest,
+        },
+        authentication::ClientAuthenticationRequest,
+        budget::{ClientBudgetCharge, ClientBudgetPort},
+        continuation::{
+            ContinuationBinding, NativeContinuationPin, NativeContinuationPort,
+            NativeContinuationStoreErrorKind,
+        },
+        coordinator::CoordinationContext,
+        probe::{
+            AccountProbe, AccountProbeError, AccountProbeErrorSource, AccountProbeRequest,
+            AccountProbeResult, AccountProbeUpstreamResponse,
+        },
+        provider::ProviderRegistry,
+    },
+    error::{GatewayError, GatewayErrorKind},
+    event::GatewayEvent,
+    identity::ProviderKind,
+    lifecycle::{CancellationToken, Deadline, REQUEST_LEASE_TTL},
+    operation::Operation,
+    policy::{ClientApiKeyId, ClientPolicy},
+    routing::{
+        ProviderCatalogUnavailable, PublicModelDescriptor, PublicModelId, RoutingContext,
+        RuntimeSnapshot, UpstreamModelId, request_settings::RequestSettings,
+    },
+    runtime::RuntimeSnapshotHandle,
+};
+use futures::{FutureExt as _, future::BoxFuture, pin_mut, select_biased};
+use futures_timer::Delay;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::{Instant, SystemTime},
+};
+
+pub struct DefaultExecutionService {
+    prompt_guard: Option<Arc<dyn crate::engine::prompt_guard::PromptGuard>>,
+    snapshots: RuntimeSnapshotHandle,
+    /// probe 自身走 transient store，探测失败仍写入持久 store 的 ops_events
+    observations: Arc<dyn ExecutionStore>,
+    diagnostics: Arc<dyn crate::diagnostics::OperationalDiagnostics>,
+    providers: ProviderRegistry,
+    admissions: Arc<dyn ClientAdmissionPort>,
+    admission_waiting: ConcurrencyWaitQueue<ClientApiKeyId>,
+    continuation: Arc<dyn NativeContinuationPort>,
+    client_api_key_usage: Arc<dyn ClientApiKeyUsageSink>,
+    budget: Option<Arc<dyn ClientBudgetPort>>,
+    client_retry: Option<Arc<dyn crate::engine::client_retry::ClientRetryStore>>,
+}
+
+impl DefaultExecutionService {
+    pub fn with_prompt_guard(
+        mut self,
+        guard: Option<Arc<dyn crate::engine::prompt_guard::PromptGuard>>,
+    ) -> Self {
+        self.prompt_guard = guard;
+        self
+    }
+
+    #[must_use]
+    pub fn new(
+        snapshots: RuntimeSnapshotHandle,
+        execution: Arc<dyn ExecutionStore>,
+        providers: ProviderRegistry,
+        admissions: Arc<dyn ClientAdmissionPort>,
+        continuation: Arc<dyn NativeContinuationPort>,
+        client_api_key_usage: Arc<dyn ClientApiKeyUsageSink>,
+        diagnostics: Arc<dyn crate::diagnostics::OperationalDiagnostics>,
+    ) -> Self {
+        Self {
+            prompt_guard: None,
+            snapshots,
+            observations: execution,
+            diagnostics,
+            providers,
+            admissions,
+            admission_waiting: ConcurrencyWaitQueue::default(),
+            continuation,
+            client_api_key_usage,
+            budget: None,
+            client_retry: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_budget(mut self, budget: Arc<dyn ClientBudgetPort>) -> Self {
+        self.budget = Some(budget);
+        self
+    }
+
+    #[must_use]
+    pub fn with_client_retry_store(
+        mut self,
+        store: Arc<dyn crate::engine::client_retry::ClientRetryStore>,
+    ) -> Self {
+        self.client_retry = Some(store);
+        self
+    }
+
+    fn authenticate_without_usage(
+        &self,
+        plaintext: &str,
+    ) -> Result<AuthenticatedClient, ClientAuthenticationError> {
+        let authentication = ClientAuthenticationRequest::bearer(plaintext)
+            .map_err(|_| ClientAuthenticationError::InvalidKey)?;
+        let snapshot = self
+            .snapshots
+            .acquire()
+            .map_err(|_| ClientAuthenticationError::SnapshotUnavailable)?;
+        let policy = snapshot
+            .client_policies()
+            .filter(|policy| {
+                constant_time_equal(plaintext, policy.plaintext_key().expose_for_auth())
+            })
+            .find(|policy| policy.authorize().is_ok())
+            .cloned()
+            .ok_or(ClientAuthenticationError::InvalidKey)?;
+        let policy = RequestSettings::new(snapshot.clone()).apply_policy(policy);
+        Ok(AuthenticatedClient {
+            settings: None,
+            snapshot,
+            policy,
+            authentication: Some(authentication),
+        })
+    }
+
+    async fn authenticate_request_without_usage(
+        &self,
+        mut authentication: ClientAuthenticationRequest,
+    ) -> Result<AuthenticatedClient, ClientAuthenticationError> {
+        let snapshot = match authentication.settings() {
+            Some(settings) => settings.snapshot(),
+            None => self
+                .snapshots
+                .acquire()
+                .map_err(|_| ClientAuthenticationError::SnapshotUnavailable)?,
+        };
+        let policy = native_policy(&snapshot, &authentication)?;
+        let policy = match authentication.settings() {
+            Some(settings) => settings.apply_policy(policy),
+            None => RequestSettings::new(snapshot.clone()).apply_policy(policy),
+        };
+        Ok(AuthenticatedClient {
+            settings: authentication.take_settings(),
+            snapshot,
+            policy,
+            authentication: Some(authentication),
+        })
+    }
+
+    async fn start_inner(&self, request: StartExecution) -> Result<StartedExecution, GatewayError> {
+        let StartExecution {
+            client,
+            public_model,
+            operation,
+            metadata,
+        } = request;
+        let prepared = self.prepare_root_execution_inner(client).await?;
+        self.start_prepared_with_target(
+            prepared,
+            ExecutionTarget::Model(public_model),
+            operation,
+            metadata,
+        )
+        .await
+    }
+
+    async fn start_provider_endpoint_inner(
+        &self,
+        request: StartProviderExecution,
+    ) -> Result<StartedExecution, GatewayError> {
+        let StartProviderExecution {
+            client,
+            provider,
+            upstream_model,
+            operation,
+            metadata,
+        } = request;
+        let prepared = self.prepare_root_execution_inner(client).await?;
+        self.start_prepared_with_target(
+            prepared,
+            ExecutionTarget::ProviderEndpoint {
+                provider,
+                upstream_model,
+            },
+            operation,
+            metadata,
+        )
+        .await
+    }
+
+    async fn prepare_root_execution_inner(
+        &self,
+        mut client: AuthenticatedClient,
+    ) -> Result<PreparedRootExecution, GatewayError> {
+        // 长连接每次执行都重新鉴权并冻结当前策略，确保限额和授权变更对新请求生效
+        let expected_key_id = client.policy.key_id().clone();
+        let authentication = client.authentication.clone().ok_or_else(|| {
+            GatewayError::new(
+                GatewayErrorKind::Internal,
+                "Bound execution identity cannot enter the public start path.",
+            )
+        })?;
+        let authentication = match client.settings.clone() {
+            Some(settings) => authentication.with_settings(settings),
+            None => authentication,
+        };
+        client = self
+            .authenticate_request_without_usage(authentication)
+            .await
+            .and_then(|client| {
+                (client.policy.key_id() == &expected_key_id)
+                    .then_some(client)
+                    .ok_or(ClientAuthenticationError::InvalidKey)
+            })
+            .map_err(authentication_gateway_error)?;
+        self.client_api_key_usage
+            .record_used(client.policy().key_id());
+        PreparedRootExecution::new(client)
+    }
+
+    async fn start_prepared_with_target(
+        &self,
+        prepared: PreparedRootExecution,
+        target: ExecutionTarget,
+        operation: Operation,
+        metadata: ExecutionRequestMetadata,
+    ) -> Result<StartedExecution, GatewayError> {
+        let PreparedRootExecution {
+            request_scope,
+            client,
+            response_control,
+            request_id,
+            started_at,
+            deadline_at,
+            cancellation,
+        } = prepared;
+        let mut metadata = metadata;
+        metadata.inherit_request_origin(&request_scope);
+        let authorization = AuthorizedExecution {
+            response_control: Some(response_control),
+            account_scope: Arc::clone(client.policy.account_scope()),
+            deadline_at,
+            cancellation,
+            request_scope,
+        };
+        self.start_authorized(
+            PendingStartExecution {
+                client,
+                target,
+                operation,
+                metadata,
+            },
+            authorization,
+            started_at,
+            Some(request_id),
+        )
+        .await
+    }
+
+    async fn start_authorized(
+        &self,
+        mut request: PendingStartExecution,
+        mut authorization: AuthorizedExecution,
+        started_at: SystemTime,
+        request_id: Option<ModelRequestId>,
+    ) -> Result<StartedExecution, GatewayError> {
+        let request_id = request_id.map_or_else(new_request_id, Ok)?;
+        let mut start_guard = None;
+        let budget_key_id = request.client.policy.key_id().clone();
+        let mut entered_execution = false;
+        let result = async {
+            crate::engine::group_permissions::check_group_permissions(
+                &authorization.account_scope,
+                &request.operation,
+            )?;
+            if authorization.cancellation.is_cancelled() {
+                return Err(GatewayError::new(
+                    GatewayErrorKind::Cancelled,
+                    "Parent request was cancelled.",
+                ));
+            }
+            if authorization.deadline_at.is_elapsed() {
+                return Err(GatewayError::new(
+                    GatewayErrorKind::Timeout,
+                    "Request deadline elapsed.",
+                ));
+            }
+            let routing_context = RoutingContext::default();
+            let account_scope = Arc::clone(&authorization.account_scope);
+            let plan = match &request.target {
+                ExecutionTarget::ProviderEndpoint {
+                    provider,
+                    upstream_model,
+                } => request.client.snapshot.plan_provider_endpoint(
+                    provider,
+                    upstream_model.as_ref(),
+                    &request.operation,
+                    account_scope,
+                    &routing_context,
+                ),
+                ExecutionTarget::Model(public_model) => request.client.snapshot.plan(
+                    public_model,
+                    &request.operation,
+                    account_scope,
+                    &routing_context,
+                ),
+            }
+            .map_err(map_routing_error)?;
+            // Messages Threads contain increments only; missing state cannot degrade to external replay.
+            let strict_continuation = request.metadata.protocol == "anthropic";
+            let continuation = match request.metadata.previous_response_id.as_ref() {
+                Some(previous) => {
+                    let resolve = self
+                        .continuation
+                        .resolve(request.client.policy.key_id(), previous)
+                        .fuse();
+                    let timeout = Delay::new(COORDINATION_TIMEOUT).fuse();
+                    pin_mut!(resolve, timeout);
+                    let pin = select_biased! {
+                        result = resolve => match result {
+                            Ok(pin) => pin,
+                            Err(error)
+                                if error.kind() == NativeContinuationStoreErrorKind::Unavailable =>
+                            {
+                                if strict_continuation {
+                                    return Err(GatewayError::new(GatewayErrorKind::Internal, "Thread store is unavailable.").with_client_code("muxrelay_thread_store_unavailable"));
+                                }
+                                tracing::debug!(request_id = request_id.as_str(), %error, "Continuation affinity 查询失败，退化为外部续接");
+                                None
+                            }
+                            Err(error)
+                                if error.kind() == NativeContinuationStoreErrorKind::OwnershipMismatch =>
+                            {
+                                return Err(GatewayError::new(GatewayErrorKind::PolicyDenied, "Continuation does not belong to this client API key."));
+                            }
+                            Err(error) => {
+                                tracing::warn!(request_id = request_id.as_str(), %error, "Continuation affinity 记录无效，已拒绝续接");
+                                return Err(GatewayError::new(GatewayErrorKind::Internal, "Continuation state is invalid."));
+                            }
+                        },
+                        _ = timeout => {
+                            if strict_continuation {
+                                return Err(GatewayError::new(GatewayErrorKind::Internal, "Thread store is unavailable.").with_client_code("muxrelay_thread_store_unavailable"));
+                            }
+                            None
+                        },
+                    };
+                    Some(match pin {
+                        Some(pin) if !pin.matches_client(request.client.policy.key_id()) => {
+                            return Err(GatewayError::new(GatewayErrorKind::PolicyDenied, "Continuation does not belong to this client API key."));
+                        }
+                        Some(pin) if !authorization.account_scope.allows(pin.account()) => {
+                            return Err(GatewayError::new(GatewayErrorKind::PolicyDenied, "Continuation account is outside the client account scope."));
+                        }
+                        Some(pin)
+                            if !plan.candidates().iter().any(|candidate| candidate.provider() == pin.provider()) =>
+                        {
+                            return Err(GatewayError::new(GatewayErrorKind::NoAvailableProvider, "Continuation provider is not available."));
+                        }
+                        Some(pin) if strict_continuation && pin.provider().as_str() != "anthropic" => {
+                            return Err(GatewayError::new(GatewayErrorKind::PolicyDenied, "Thread provider does not match this endpoint."));
+                        }
+                        Some(pin) => {
+                            attach_continuation_session_state(&mut request.operation, &pin);
+                            ContinuationBinding::Pinned(pin)
+                        }
+                        None if strict_continuation => {
+                            return Err(GatewayError::new(GatewayErrorKind::ModelNotFound, "Thread was not found; create a new thread with full history.").with_client_code("thread_not_found"));
+                        }
+                        None => ContinuationBinding::External(previous.clone()),
+                    })
+                }
+                None => None,
+            };
+            if start_guard.is_none() {
+                start_guard = Some(
+                    self.prepare_execution_start(&request, &request_id, &mut authorization)
+                        .await?,
+                );
+            }
+            let extensions = CoordinationContext::new(continuation)
+                .with_prompt_guard(self.prompt_guard.clone())
+                .with_response_control(authorization.response_control.clone())
+                .with_request_scope(authorization.request_scope.clone());
+            entered_execution = true;
+            self.start_without_continuation(
+                request,
+                PreparedExecutionStart {
+                    request_id: request_id.clone(),
+                    started_at,
+                    plan,
+                    extensions,
+                    authorization,
+                    guard: start_guard
+                        .take()
+                        .expect("execution start guard was prepared"),
+                },
+            )
+            .await
+        }
+        .await;
+        if !entered_execution && let Err(error) = &result {
+            tracing::warn!(
+                request_id = request_id.as_str(),
+                key_id = budget_key_id.as_str(),
+                failure_kind = error.kind().as_str(),
+                "请求在执行前被拒绝"
+            );
+            let rejection = crate::engine::EntryRejection {
+                request_id: request_id.clone(),
+                client_key_id: budget_key_id.clone(),
+                error: error.clone(),
+                latency: started_at.elapsed().unwrap_or_default(),
+            };
+            let write = self.observations.record_entry_rejection(rejection).fuse();
+            let timeout = Delay::new(COORDINATION_TIMEOUT).fuse();
+            pin_mut!(write, timeout);
+            select_biased! {
+                result = write => {
+                    if let Err(error) = result {
+                        tracing::warn!(request_id = request_id.as_str(), operation = "record_entry_rejection", error_kind = ?error.kind(), "入口拒绝观测写入失败");
+                    }
+                },
+                _ = timeout => tracing::warn!(request_id = request_id.as_str(), operation = "record_entry_rejection", "入口拒绝观测写入超时"),
+            }
+        }
+        if result.is_err()
+            && let Some(guard) = start_guard.take()
+        {
+            guard
+                .release_failed(
+                    self.budget.as_deref(),
+                    request_id,
+                    budget_key_id,
+                    self.diagnostics.as_ref(),
+                )
+                .await;
+        }
+        result
+    }
+
+    async fn prepare_execution_start(
+        &self,
+        request: &PendingStartExecution,
+        request_id: &ModelRequestId,
+        authorization: &mut AuthorizedExecution,
+    ) -> Result<ExecutionStartGuard, GatewayError> {
+        let admission_started_at = Instant::now();
+        let admission = self
+            .acquire_client_admission(
+                &request.client,
+                request_id,
+                authorization.deadline_at,
+                authorization.cancellation.clone(),
+            )
+            .await?;
+        let key_queue_wait_ms = admission.queue_wait_ms;
+        let admission = ExecutionAdmission::Client(admission);
+        let admission_decision_ms = Some(duration_ms(admission_started_at.elapsed()));
+        let budget = match &self.budget {
+            Some(budget) => match budget
+                .admit_observed(request.client.policy.key_id().clone())
+                .await
+            {
+                Ok(observation) => observation,
+                Err(error) => {
+                    admission.release().await;
+                    return Err(error);
+                }
+            },
+            None => None,
+        };
+        Ok(ExecutionStartGuard {
+            admission,
+            admission_decision_ms,
+            observation: crate::engine::history::AdmissionObservation {
+                started_at: admission_started_at,
+                observed_at: SystemTime::now(),
+                key_queue_wait_ms,
+                gateway_preparation_ms: None,
+                budget,
+            },
+        })
+    }
+
+    async fn start_without_continuation(
+        &self,
+        request: PendingStartExecution,
+        prepared: PreparedExecutionStart,
+    ) -> Result<StartedExecution, GatewayError> {
+        let PreparedExecutionStart {
+            request_id,
+            started_at,
+            plan,
+            extensions,
+            authorization,
+            guard: start_guard,
+        } = prepared;
+        let PendingStartExecution {
+            client,
+            target,
+            operation,
+            metadata,
+        } = request;
+        let providers = self.providers.clone();
+        let ExecutionStartGuard {
+            admission,
+            admission_decision_ms,
+            observation: admission_observation,
+        } = start_guard;
+        let extensions = extensions.with_admission_observation(admission_observation);
+        let observation = plan
+            .candidates()
+            .first()
+            .map_or_else(Default::default, |candidate| {
+                providers.request_observation(
+                    candidate.provider(),
+                    &operation,
+                    client.policy.key_id(),
+                )
+            });
+        let new_request = NewModelRequest {
+            id: request_id.clone(),
+            client_api_key_name_snapshot: client.policy.name_snapshot().map(str::to_owned),
+            client_api_key_ref: client.policy.key_id().clone(),
+            config_revision: plan.config_revision(),
+            routing: authorization.account_scope.routing_snapshot(),
+            protocol: metadata.protocol,
+            operation: operation.kind(),
+            endpoint: metadata.endpoint,
+            client_transport: metadata.transport.as_str().to_owned(),
+            requested_model: target.into_public_model().or(observation.requested_model),
+            client_ip: metadata.client_ip,
+            user_agent: metadata.user_agent,
+            reasoning_effort: observation.reasoning_effort,
+            reasoning_preset: observation.reasoning_preset,
+            thinking_mode: observation.thinking_mode,
+            thinking_budget_tokens: observation.thinking_budget_tokens,
+            reasoning_observed: observation.reasoning_observed,
+            request_kind: observation.request_kind,
+            subagent_kind: observation.subagent_kind,
+            compact: observation.compact,
+            continuation: observation.continuation,
+            image_generation_requested: operation.image_generation_requested(),
+            admission_decision_ms,
+            started_at,
+            deadline_at: authorization.deadline_at,
+        };
+        let mut engine = GatewayEngine::new(self.observations.clone(), providers);
+        if let Some(store) = &self.client_retry {
+            engine = engine.with_client_retry_store(Arc::clone(store));
+        }
+        let coordinator = AttemptCoordinator::new(engine);
+        let core = match coordinator
+            .start_observed(
+                new_request,
+                operation,
+                plan,
+                None,
+                extensions,
+                authorization.cancellation,
+            )
+            .await
+        {
+            Ok(core) => core,
+            Err(error) => {
+                if let Some(budget) = &self.budget {
+                    settle_budget(
+                        budget.as_ref(),
+                        ClientBudgetCharge {
+                            key_id: client.policy.key_id().clone(),
+                            request_id: request_id.clone(),
+                            amount_usd: crate::metering::Decimal::ZERO,
+                            completed_at: SystemTime::now(),
+                        },
+                        self.diagnostics.as_ref(),
+                    )
+                    .await;
+                }
+                admission.release().await;
+                return Err(gateway_error_from_engine(&error));
+            }
+        };
+        Ok(StartedExecution {
+            request_id,
+            created_at: started_at,
+            stream: metadata.stream,
+            session: Box::new(DefaultExecutionSession::new(
+                core,
+                admission,
+                Arc::clone(&self.continuation),
+                self.budget.clone(),
+                self.diagnostics.clone(),
+            )),
+        })
+    }
+
+    async fn client_for_key_id(
+        &self,
+        client_key_id: &ClientApiKeyId,
+        settings: Option<RequestSettings>,
+    ) -> Result<AuthenticatedClient, GatewayError> {
+        let snapshot = settings
+            .as_ref()
+            .map(|settings| settings.snapshot())
+            .map_or_else(|| self.snapshots.acquire(), Ok)
+            .map_err(|_| {
+                GatewayError::new(
+                    GatewayErrorKind::Internal,
+                    "Gateway configuration is unavailable.",
+                )
+            })?;
+        let policy = snapshot
+            .client_policy(client_key_id)
+            .cloned()
+            .ok_or_else(|| {
+                GatewayError::new(
+                    GatewayErrorKind::Unauthorized,
+                    "Client API key no longer exists.",
+                )
+            })?;
+        policy.authorize().map_err(|_| {
+            GatewayError::new(
+                GatewayErrorKind::PolicyDenied,
+                "Client API key is disabled.",
+            )
+        })?;
+        Ok(AuthenticatedClient {
+            policy: match &settings {
+                Some(settings) => settings.apply_policy(policy),
+                None => RequestSettings::new(snapshot.clone()).apply_policy(policy),
+            },
+            settings,
+            snapshot,
+            authentication: None,
+        })
+    }
+
+    async fn acquire_client_admission(
+        &self,
+        client: &AuthenticatedClient,
+        request_id: &ModelRequestId,
+        deadline_at: Deadline,
+        cancellation: CancellationToken,
+    ) -> Result<AdmissionLease, GatewayError> {
+        let policy = client.snapshot.client_queue_policy();
+        let limits = client.policy.limits();
+        let key = client.policy.key_id();
+        let budget = ConcurrencyWaitBudget::default();
+        let mut waiting =
+            CapacityWait::new(&self.admission_waiting, policy, deadline_at.at(), &budget);
+        let mut admission = AdmissionLease {
+            queue_wait_ms: 0,
+            port: Arc::clone(&self.admissions),
+            diagnostics: self.diagnostics.clone(),
+            client_api_key_id: key.clone(),
+            model_request_id: request_id.clone(),
+            armed: false,
+            renewal: None,
+        };
+        loop {
+            let remaining = deadline_at.bounded(REQUEST_LEASE_TTL);
+            if remaining.is_zero() {
+                return Err(GatewayError::new(
+                    GatewayErrorKind::Timeout,
+                    "Request deadline elapsed.",
+                ));
+            }
+            // 在发送原子准入之前接管取消清理，覆盖 Redis 已取得租约但返回尚未被观察的窗口
+            admission.armed = true;
+            let acquire = self
+                .admissions
+                .admit(ClientAdmissionRequest {
+                    model_request_id: request_id.clone(),
+                    client_api_key_id: key.clone(),
+                    lease_ttl: remaining,
+                    allow_concurrency_acquire: limits.max_concurrency == 0 || waiting.can_try(key),
+                    limits,
+                })
+                .fuse();
+            let timeout = deadline_at.wait().fuse();
+            let cancelled = cancellation.cancelled().fuse();
+            pin_mut!(acquire, timeout, cancelled);
+            let decision = select_biased! {
+                () = cancelled => return Err(GatewayError::new(GatewayErrorKind::Cancelled, "Request admission was cancelled.")),
+                result = acquire => result.map_err(|source| GatewayError::new(GatewayErrorKind::NoAvailableProvider, "Request admission is temporarily unavailable.").with_source(source))?,
+                _ = timeout => return Err(GatewayError::new(GatewayErrorKind::Timeout, "Request deadline elapsed.")),
+            };
+            match decision {
+                ClientAdmissionDecision::Granted => {
+                    admission.queue_wait_ms = duration_ms(waiting.elapsed());
+                    admission.renewal = Some(self.admissions.maintain(
+                        key,
+                        request_id,
+                        deadline_at,
+                        cancellation.clone(),
+                    ));
+                    if !waiting.elapsed().is_zero() {
+                        tracing::info!(
+                            request_id = request_id.as_str(),
+                            queue_layer = "client_key",
+                            queue_wait_ms = duration_ms(waiting.elapsed()),
+                            "排队请求已取得 Key 并发槽位"
+                        );
+                    }
+                    return Ok(admission);
+                }
+                ClientAdmissionDecision::Rejected(reason) => {
+                    admission.armed = false;
+                    if reason == ClientAdmissionRejection::RateLimited || policy.max_waiting == 0 {
+                        return Err(GatewayError::new(
+                            GatewayErrorKind::RateLimited,
+                            "Request exceeds client API key limits.",
+                        ));
+                    }
+                    if waiting.elapsed().is_zero()
+                        && let Some(budget) = &self.budget
+                    {
+                        budget.admit(key.clone()).await?;
+                    }
+                    waiting.wait(std::slice::from_ref(key)).await.map_err(|error| {
+                        tracing::info!(request_id = request_id.as_str(), queue_layer = "client_key", queue_wait_ms = duration_ms(waiting.elapsed()), reason = %error, "Key 排队请求被拒绝");
+                        error.gateway_error()
+                    })?;
+                }
+            }
+        }
+    }
+
+    async fn probe_inner(
+        &self,
+        request: AccountProbeRequest,
+        frozen: Option<Arc<crate::routing::RuntimeSnapshot>>,
+        trace: &mut Option<crate::diagnostics::TraceContext>,
+    ) -> Result<AccountProbeResult, AccountProbeError> {
+        let AccountProbeRequest {
+            target,
+            provider_kind,
+            upstream_model,
+            operation,
+        } = request;
+        let warmup = matches!(&target, super::super::probe::AccountProbeTarget::Warmup(_));
+        let observed = ProbeObservation {
+            provider_kind: provider_kind.clone(),
+            account_id: target.account_id().clone(),
+            upstream_model: upstream_model.clone(),
+        };
+        let snapshot = frozen
+            .map_or_else(|| self.snapshots.acquire(), Ok)
+            .map_err(|_| {
+                GatewayError::new(
+                    GatewayErrorKind::Internal,
+                    "Gateway configuration is unavailable.",
+                )
+            })?;
+        let public_model =
+            PublicModelId::new(upstream_model.as_str().to_owned()).map_err(|_| {
+                GatewayError::new(GatewayErrorKind::Unsupported, "Requested model is invalid.")
+            })?;
+        let routing_context = RoutingContext {
+            required_provider: Some(provider_kind),
+            ..RoutingContext::default()
+        };
+        let plan = snapshot
+            .plan_diagnostic(&public_model, &operation, &routing_context)
+            .map_err(map_routing_error)?;
+        let started_at = SystemTime::now();
+        let deadline_at = started_at.checked_add(DIAGNOSTIC_TIMEOUT).ok_or_else(|| {
+            GatewayError::new(GatewayErrorKind::Internal, "System clock is invalid.")
+        })?;
+        let request_id = new_request_id()?;
+        let actor = ClientApiKeyId::new(if warmup {
+            "admin_account_warmup"
+        } else {
+            "admin_connection_test"
+        })
+        .map_err(|_| GatewayError::new(GatewayErrorKind::Internal, "Invalid admin actor."))?;
+        let new_request = NewModelRequest {
+            id: request_id,
+            client_api_key_name_snapshot: None,
+            client_api_key_ref: actor,
+            config_revision: plan.config_revision(),
+            routing: crate::routing::AccountRoutingSnapshot::all(),
+            protocol: if warmup {
+                "account_warmup"
+            } else {
+                "admin_connection_test"
+            }
+            .to_owned(),
+            operation: operation.kind(),
+            endpoint: if warmup {
+                "internal/account-warmup"
+            } else {
+                "/api/admin/accounts/connection-test"
+            }
+            .to_owned(),
+            client_transport: ClientTransport::InternalProbe.as_str().to_owned(),
+            requested_model: Some(public_model),
+            client_ip: None,
+            user_agent: None,
+            reasoning_effort: None,
+            reasoning_preset: None,
+            thinking_mode: None,
+            thinking_budget_tokens: None,
+            reasoning_observed: None,
+            request_kind: Some(
+                if warmup {
+                    "account_warmup"
+                } else {
+                    "account_connection_test"
+                }
+                .to_owned(),
+            ),
+            subagent_kind: None,
+            compact: false,
+            continuation: Default::default(),
+            image_generation_requested: false,
+            admission_decision_ms: None,
+            started_at,
+            deadline_at: deadline_at.into(),
+        };
+        let providers = self.providers.clone();
+        let transient: Arc<dyn ExecutionStore> = Arc::new(TransientExecutionStore);
+        let coordinator = AttemptCoordinator::new(GatewayEngine::new(transient, providers));
+        let mut session = match coordinator
+            .start_guarded_diagnostic(
+                new_request,
+                operation,
+                plan,
+                target,
+                CoordinationContext::new(None).with_prompt_guard(self.prompt_guard.clone()),
+                CancellationToken::new(),
+            )
+            .await
+        {
+            Ok(session) => session,
+            Err(error) => {
+                return Err(self
+                    .observe_probe_failure(&observed, started_at, &error)
+                    .await);
+            }
+        };
+        *trace = Some(session.trace());
+        let events = session.collect_uncommitted().await;
+        let events = match events {
+            Ok(events) => events,
+            Err(error) => {
+                return Err(self
+                    .observe_probe_failure(&observed, started_at, &error)
+                    .await);
+            }
+        };
+        if let Err(error) = session.commit_downstream(Some(200)).await {
+            return Err(self
+                .observe_probe_failure(&observed, started_at, &error)
+                .await);
+        }
+        Ok(AccountProbeResult {
+            text: events
+                .into_iter()
+                .flat_map(|event| event.into_parts().0)
+                .filter_map(|fact| match fact {
+                    GatewayEvent::TextDelta(delta) => Some(delta.text),
+                    _ => None,
+                })
+                .collect(),
+        })
+    }
+
+    /// 探测失败先记录脱敏分类事实，再把请求局部的原始上游响应交给认证管理端
+    async fn observe_probe_failure(
+        &self,
+        observed: &ProbeObservation,
+        started_at: SystemTime,
+        error: &EngineError,
+    ) -> AccountProbeError {
+        let (source, send_state, upstream_response) = match error {
+            EngineError::Provider(provider_error) => {
+                let upstream_response = provider_error
+                    .client_visible_upstream_response()
+                    .map(AccountProbeUpstreamResponse::from_client_response);
+                let has_upstream_facts = provider_error.send_state() != UpstreamSendState::NotSent
+                    || provider_error.upstream_status().is_some()
+                    || provider_error.upstream_code().is_some()
+                    || provider_error.client_visible_upstream_error().is_some()
+                    || upstream_response.is_some();
+                let source = if has_upstream_facts {
+                    AccountProbeErrorSource::Upstream
+                } else {
+                    AccountProbeErrorSource::Provider
+                };
+                (source, Some(provider_error.send_state()), upstream_response)
+            }
+            _ => (AccountProbeErrorSource::Gateway, None, None),
+        };
+        let mut failure = AccountProbeError::new(
+            gateway_error_from_engine(error),
+            source,
+            send_state,
+            upstream_response,
+        );
+        if let EngineError::Provider(provider_error) = error {
+            if source == AccountProbeErrorSource::Provider {
+                failure.proxy_hint = provider_error
+                    .diagnostic()
+                    .and_then(|diagnostic| diagnostic.proxy_hint());
+            }
+            let latency = started_at.elapsed().unwrap_or_default();
+            let latency_ms = u64::try_from(latency.as_millis()).unwrap_or(u64::MAX);
+            tracing::warn!(
+                target: "gateway_probe",
+                provider_kind = observed.provider_kind.as_str(),
+                account_id = observed.account_id.as_str(),
+                upstream_model = observed.upstream_model.as_str(),
+                failure_kind = provider_error.kind().as_str(),
+                send_state = ?provider_error.send_state(),
+                upstream_status = ?provider_error.upstream_status(),
+                diagnostic_stage = ?provider_error.diagnostic().and_then(|diagnostic| diagnostic.stage()),
+                diagnostic_code = ?provider_error.diagnostic().and_then(|diagnostic| diagnostic.code()),
+                latency_ms,
+                "账号连接测试失败"
+            );
+            if let Err(store_error) = self
+                .observations
+                .record_probe_failure(ProbeFailure {
+                    provider_kind: observed.provider_kind.clone(),
+                    account_id: observed.account_id.clone(),
+                    upstream_model_id: observed.upstream_model.clone(),
+                    error: provider_error.stable_snapshot(),
+                    latency,
+                })
+                .await
+            {
+                tracing::warn!(
+                    operation = "record_probe_failure",
+                    provider_kind = observed.provider_kind.as_str(),
+                    account_id = observed.account_id.as_str(),
+                    error_kind = ?store_error.kind(),
+                    "账号连接测试观测写入失败，测试结果不受影响"
+                );
+            }
+        }
+        failure
+    }
+}
+
+impl ExecutionService for DefaultExecutionService {
+    fn request_settings(&self) -> Option<RequestSettings> {
+        self.snapshots.acquire().ok().map(RequestSettings::new)
+    }
+
+    fn authenticate(
+        &self,
+        plaintext: &str,
+    ) -> Result<AuthenticatedClient, ClientAuthenticationError> {
+        let client = self.authenticate_without_usage(plaintext)?;
+        self.client_api_key_usage
+            .record_used(client.policy().key_id());
+        Ok(client)
+    }
+
+    fn authenticate_request(
+        &self,
+        request: ClientAuthenticationRequest,
+    ) -> BoxFuture<'_, Result<AuthenticatedClient, ClientAuthenticationError>> {
+        Box::pin(async move {
+            let client = self.authenticate_request_without_usage(request).await?;
+            self.client_api_key_usage
+                .record_used(client.policy().key_id());
+            Ok(client)
+        })
+    }
+
+    fn verify_request(
+        &self,
+        request: ClientAuthenticationRequest,
+    ) -> BoxFuture<'_, Result<AuthenticatedClient, ClientAuthenticationError>> {
+        Box::pin(self.authenticate_request_without_usage(request))
+    }
+
+    fn public_models(&self, client: &AuthenticatedClient) -> Vec<PublicModelId> {
+        client
+            .snapshot
+            .public_models_for_scope(client.policy.account_scope())
+    }
+
+    fn client_model_catalog<'a>(
+        &'a self,
+        client: &'a AuthenticatedClient,
+        protocol: &'a str,
+        client_version: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<PublicModelDescriptor>, ProviderCatalogUnavailable>> {
+        Box::pin(async move {
+            let scope = client.policy.account_scope();
+            let providers = &self.providers;
+            let mut result = Vec::new();
+            let mut seen = BTreeSet::new();
+            for kind in scope.provider_kinds() {
+                let provider = providers.get(kind).ok_or(ProviderCatalogUnavailable)?;
+                let Some(models) = provider
+                    .query_client_model_catalog(
+                        client.policy.key_id(),
+                        scope,
+                        protocol,
+                        client_version,
+                    )
+                    .await?
+                else {
+                    for profile in client.snapshot.profiles_for_provider_scope(kind, scope) {
+                        if seen.insert(profile.model().clone()) {
+                            result.push(PublicModelDescriptor::Adapted(profile));
+                        }
+                    }
+                    continue;
+                };
+                // 保留上游顺序；映射只选择完整的目标对象，不能跨账号/模型混拼字段
+                let by_id = models
+                    .iter()
+                    .map(|entry| (entry.model.as_str(), entry))
+                    .collect::<BTreeMap<_, _>>();
+                for entry in &models {
+                    let target = client.snapshot.mapped_model(kind, entry.model.as_str());
+                    if !scope.allows_provider_model(kind, &target) {
+                        continue;
+                    }
+                    let Some(source) = by_id.get(target.as_str()) else {
+                        continue;
+                    };
+                    let model = PublicModelId::new(entry.model.as_str().to_owned())
+                        .map_err(|_| ProviderCatalogUnavailable)?;
+                    // 原生目录可能比路由快照更新，不能向客户端公布当前已知不可路由的模型
+                    if !client
+                        .snapshot
+                        .contains_public_model_for_provider(&model, kind)
+                    {
+                        continue;
+                    }
+                    if seen.insert(model.clone()) {
+                        result.push(source.content.for_public_model(model));
+                    }
+                }
+                for model in client.snapshot.public_models_for_provider(kind) {
+                    let target = client.snapshot.mapped_model(kind, model.as_str());
+                    if !scope.allows_provider_model(kind, &target) {
+                        continue;
+                    }
+                    if target == model.as_str() || seen.contains(&model) {
+                        continue;
+                    }
+                    if !client
+                        .snapshot
+                        .contains_public_model_for_provider(&model, kind)
+                    {
+                        continue;
+                    }
+                    if let Some(source) = by_id.get(target.as_str()) {
+                        seen.insert(model.clone());
+                        result.push(source.content.for_public_model(model));
+                    }
+                }
+            }
+            Ok(result)
+        })
+    }
+
+    fn inspect_client_model_catalog<'a>(
+        &'a self,
+        key: &'a ClientApiKeyId,
+        protocol: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<PublicModelDescriptor>, GatewayError>> {
+        Box::pin(async move {
+            let client = self.client_for_key_id(key, None).await?;
+            self.client_model_catalog(&client, protocol, "")
+                .await
+                .map_err(|_| {
+                    GatewayError::new(
+                        GatewayErrorKind::ProviderInfrastructureUnavailable,
+                        "model catalog unavailable",
+                    )
+                })
+        })
+    }
+
+    fn contains_public_model(&self, client: &AuthenticatedClient, model: &PublicModelId) -> bool {
+        client
+            .snapshot
+            .contains_public_model_for_scope(model, client.policy.account_scope())
+    }
+
+    fn prepare_execution(
+        &self,
+        client: AuthenticatedClient,
+    ) -> BoxFuture<'_, Result<PreparedRootExecution, GatewayError>> {
+        Box::pin(async move { self.prepare_root_execution_inner(client).await })
+    }
+
+    fn start_prepared(
+        &self,
+        prepared: PreparedRootExecution,
+        request: PreparedExecutionRequest,
+    ) -> BoxFuture<'_, Result<StartedExecution, GatewayError>> {
+        Box::pin(async move {
+            self.start_prepared_with_target(
+                prepared,
+                ExecutionTarget::Model(request.public_model),
+                request.operation,
+                request.metadata,
+            )
+            .await
+        })
+    }
+
+    fn start_prepared_provider_endpoint(
+        &self,
+        prepared: PreparedRootExecution,
+        provider: ProviderKind,
+        upstream_model: Option<UpstreamModelId>,
+        operation: Operation,
+        metadata: ExecutionRequestMetadata,
+    ) -> BoxFuture<'_, Result<StartedExecution, GatewayError>> {
+        Box::pin(async move {
+            self.start_prepared_with_target(
+                prepared,
+                ExecutionTarget::ProviderEndpoint {
+                    provider,
+                    upstream_model,
+                },
+                operation,
+                metadata,
+            )
+            .await
+        })
+    }
+
+    fn start(
+        &self,
+        request: StartExecution,
+    ) -> BoxFuture<'_, Result<StartedExecution, GatewayError>> {
+        Box::pin(async move { self.start_inner(request).await })
+    }
+
+    fn start_provider_endpoint(
+        &self,
+        request: StartProviderExecution,
+    ) -> BoxFuture<'_, Result<StartedExecution, GatewayError>> {
+        Box::pin(async move { self.start_provider_endpoint_inner(request).await })
+    }
+
+    fn live_gateway(&self) -> Option<Arc<dyn crate::live::LiveGateway>> {
+        self.providers
+            .iter()
+            .find_map(|provider| provider.live_gateway())
+    }
+}
+
+impl ClientKeyVerifier for DefaultExecutionService {
+    fn verify_client_key(
+        &self,
+        plaintext: &str,
+    ) -> Result<ClientApiKeyId, ClientAuthenticationError> {
+        self.authenticate_without_usage(plaintext)
+            .map(|client| client.policy().key_id().clone())
+    }
+}
+
+impl AccountProbe for DefaultExecutionService {
+    fn probe_report(
+        &self,
+        request: AccountProbeRequest,
+    ) -> BoxFuture<'_, super::super::probe::AccountProbeReport> {
+        Box::pin(async move {
+            let mut trace = None;
+            let result = self.probe_inner(request, None, &mut trace).await;
+            let snapshot = trace.and_then(|trace| trace.snapshot());
+            // 只投影 Provider 明确定义的阶段事实，不把整个内部诊断对象暴露给页面。
+            let stages = snapshot
+                .as_ref()
+                .and_then(|value| value["events"].as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|event| {
+                    let stage = event["stage"].as_str()?;
+                    if !matches!(
+                        stage,
+                        "anthropic.privacy_ready"
+                            | "anthropic.selection"
+                            | "anthropic.identity"
+                            | "anthropic.prompt_guard"
+                            | "anthropic.redaction"
+                            | "anthropic.credential"
+                            | "anthropic.upstream"
+                            | "anthropic.restoration"
+                    ) {
+                        return None;
+                    }
+                    Some(super::super::probe::AccountProbeStage {
+                        stage: stage.to_owned(),
+                        elapsed_ms: event["elapsedMs"].as_u64()?,
+                        duration_ms: event["data"]["durationMs"].as_u64()?,
+                        succeeded: event["data"]["succeeded"].as_bool()?,
+                        guard: serde_json::from_value(event["data"]["guard"].clone()).ok(),
+                        client_profile: serde_json::from_value(
+                            event["data"]["clientProfile"].clone(),
+                        )
+                        .ok(),
+                    })
+                })
+                .collect();
+            super::super::probe::AccountProbeReport { result, stages }
+        })
+    }
+
+    fn probe(
+        &self,
+        request: AccountProbeRequest,
+        snapshot: Option<Arc<crate::routing::RuntimeSnapshot>>,
+    ) -> BoxFuture<'_, Result<AccountProbeResult, AccountProbeError>> {
+        Box::pin(async move { self.probe_inner(request, snapshot, &mut None).await })
+    }
+}
+
+fn constant_time_equal(left: &str, right: &str) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    left.as_bytes()
+        .iter()
+        .zip(right.as_bytes())
+        .fold(0_u8, |difference, (left, right)| {
+            difference | (left ^ right)
+        })
+        == 0
+}
+
+fn native_policy(
+    snapshot: &RuntimeSnapshot,
+    authentication: &ClientAuthenticationRequest,
+) -> Result<ClientPolicy, ClientAuthenticationError> {
+    let plaintext = authentication
+        .native_bearer()
+        .ok_or(ClientAuthenticationError::InvalidKey)?
+        .expose_for_auth();
+    snapshot
+        .client_policies()
+        .filter(|policy| constant_time_equal(plaintext, policy.plaintext_key().expose_for_auth()))
+        .find(|policy| policy.authorize().is_ok())
+        .cloned()
+        .ok_or(ClientAuthenticationError::InvalidKey)
+}
+
+fn attach_continuation_session_state(operation: &mut Operation, pin: &NativeContinuationPin) {
+    let Some(state) = pin.session_state() else {
+        return;
+    };
+    if state.provider() != pin.provider().as_str()
+        || operation.provider_session_state(state.provider()).is_some()
+    {
+        return;
+    }
+    operation.set_provider_session_state(state.clone());
+}

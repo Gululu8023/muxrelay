@@ -1,0 +1,184 @@
+<script setup lang="ts">
+import { useDebouncedSearch } from '@/composables/useDebouncedSearch'
+import { useRoute } from 'vue-router'
+import { keyAvailability } from '@/domain/key/keyAvailability'
+import { ChartColumn, Copy, Ellipsis, Pencil, Plus, Power, RotateCcw, Search, Trash2, SquareTerminal } from '@lucide/vue'
+import { computed, ref, watch, onScopeDispose } from 'vue'
+import { ACTION_TONE, UButton, UColumnSettings, UDialog, UEmpty, UIconButton, UInput, UMenu, UNotice, UPagination, USelect, UTable, UUnlimited } from '@/ui'
+import type { MenuItem, TableColumn } from '@/ui'
+import PageHeader from '@/layout/PageHeader.vue'
+import StatusText from '@/domain/shared/StatusText.vue'
+import EnumChip from '@/domain/shared/EnumChip.vue'
+import GroupSwatches from '@/domain/shared/GroupSwatches.vue'
+import { useToast } from '@/composables/useToast'
+import { fmtCompact, fmtRelative } from '@/utils/format'
+import KeyFormDialog from '@/domain/key/KeyFormDialog.vue'
+import KeyUseDialog from '@/domain/key/KeyUseDialog.vue'
+import KeyQuotaInline from '@/domain/key/KeyQuotaInline.vue'
+import KeyBatchDialog from '@/domain/key/KeyBatchDialog.vue'
+import KeyStatisticsDialog from '@/domain/key/KeyStatisticsDialog.vue'
+import BulkBar from '@/patterns/BulkBar.vue'
+import ListPanel from '@/patterns/ListPanel.vue'
+import ListToolbar from '@/patterns/ListToolbar.vue'
+import { useColumnVisibility } from '@/composables/useColumnVisibility'
+import { useRemoteData } from '@/composables/useRemoteData'
+import { ApiError } from '@/api/request'
+import { getApiKeys, mutateApiKey, revealApiKey } from '@/api/modules/keys'
+import type { ApiKey, BudgetPeriod, KeyAction } from '@/api/modules/keys'
+import { operationError } from '@/utils/errors'
+import { formatDate, formatNumber, formatUsd, t } from '@/i18n'
+
+const route = useRoute()
+const search = ref(typeof route.query.q === 'string' ? route.query.q : '')
+const status = ref(typeof route.query.status === 'string' && ['ok','limited','disabled','near'].includes(route.query.status) ? route.query.status : 'all'), sort = ref('createdAt')
+const page = ref(1), pageSize = ref(20)
+const { query: searchQuery, submit: submitSearch } = useDebouncedSearch(search)
+watch([searchQuery, status, sort, pageSize], () => { page.value = 1 }, { flush: 'sync' })
+const { data, loading, error, refresh } = useRemoteData(signal => getApiKeys({
+  page: page.value, pageSize: pageSize.value, search: searchQuery.value.trim() || undefined,
+  availability: ['ok', 'limited', 'disabled'].includes(status.value) ? status.value as 'ok' | 'limited' | 'disabled' : undefined,
+  nearLimit: status.value === 'near', sortBy: sort.value as 'createdAt' | 'lastUsedAt' | 'name',
+  sortDirection: sort.value === 'name' ? 'asc' : 'desc',
+}, { signal, silent: true }))
+watch(data, value => { if (value) page.value = Math.min(page.value, Math.max(1, Math.ceil(value.total / pageSize.value))) })
+const rows = computed(() => data.value?.items ?? [])
+const selection = ref(new Map<string, ApiKey>())
+const selected = computed(() => new Set(selection.value.keys()))
+const allSelected = computed(() => rows.value.length > 0 && rows.value.every(row => selection.value.has(row.id)))
+const someSelected = computed(() => rows.value.some(row => selection.value.has(row.id)))
+function toggle(id: string) { if (!selection.value.delete(id)) selection.value.set(id, rows.value.find(row => row.id === id)!) }
+function toggleAll() { const remove = allSelected.value; for (const row of rows.value) { if (remove) selection.value.delete(row.id); else selection.value.set(row.id, row) } }
+const statusOptions = computed(() => [
+  { value: 'all', label: t('console.key.allStatus') }, { value: 'ok', label: t('console.key.availability.available') }, { value: 'limited', label: t('console.key.availability.limited') },
+  { value: 'disabled', label: t('console.disabled') }, { value: 'near', label: t('console.key.near') },
+])
+const allColumns = computed<TableColumn[]>(() => [
+  { key: 'name', label: t('console.key.name'), minWidth: '200px' },
+  { key: 'prefix', label: t('console.key.prefix'), width: '210px' },
+  { key: 'status', label: t('console.key.status'), width: '120px' },
+  { key: 'groups', label: t('console.key.scope'), width: '200px' },
+  { key: 'quota', label: t('console.key.quota'), width: '220px' },
+  { key: 'limits', label: t('console.key.liveConcurrency'), width: '110px', kind: 'number' },
+  { key: 'today', label: t('console.key.today'), width: '120px', kind: 'number' },
+  { key: 'lastUsedAt', label: t('console.key.lastUsedAt'), width: '100px', kind: 'time' },
+  { key: 'createdAt', label: t('console.key.createdAt'), width: '190px', kind: 'time' },
+  { key: 'actions', label: t('console.actions'), width: '150px', kind: 'actions' },
+])
+const { columns, options: columnOptions, toggle: toggleColumn, reset: resetColumns } = useColumnVisibility('keys', () => allColumns.value, ['name', 'prefix', 'status', 'groups', 'quota', 'limits', 'today', 'lastUsedAt', 'actions'], ['name'])
+const form = ref<{ open: boolean, key: ApiKey | null }>({ open: false, key: null })
+const using = ref<ApiKey | null>(null)
+const statistics = ref<ApiKey | null>(null), batch = ref<ApiKey[] | null>(null), resetPeriod = ref<BudgetPeriod>('all')
+const menu = (): MenuItem[] => [
+  { key: 'statistics', label: t('console.key.statistics.open'), icon: ChartColumn },
+  { key: 'reset-budget', label: t('console.key.reset'), icon: RotateCcw },
+  { key: 'delete', label: t('console.delete'), icon: Trash2, danger: true, divider: true },
+]
+const pending = ref<{ action: KeyAction, items: ApiKey[] } | null>(null)
+const busy = ref(false), stopped = ref(false), resultOpen = ref(false)
+type Outcome = { id: string, name: string, state: 'pending' | 'success' | 'failed' | 'skipped' | 'unknown', message?: string }
+const outcomes = ref<Outcome[]>([])
+const controller = new AbortController()
+onScopeDispose(() => controller.abort())
+function requestAction(action: KeyAction, items: ApiKey[]) { if (!busy.value) { pending.value = { action, items }; resetPeriod.value = 'all' } }
+function menuAction(action: string, item: ApiKey) { if (action === 'statistics') statistics.value = item; else requestAction(action as KeyAction, [item]) }
+function batchSaved(ids: string[]) { for (const id of ids) selection.value.delete(id); refresh() }
+async function confirm() {
+  if (!pending.value || busy.value) return
+  const { action, items } = pending.value
+  pending.value = null; resultOpen.value = true; busy.value = true; stopped.value = false
+  outcomes.value = items.map(item => ({ id: item.id, name: item.name, state: 'pending' }))
+  for (const [index, item] of items.entries()) {
+    const result = outcomes.value[index]!
+    if (stopped.value || controller.signal.aborted) { result.state = 'skipped'; continue }
+    try {
+      await mutateApiKey(action, item.id, { signal: controller.signal, silent: true }, resetPeriod.value)
+      result.state = 'success'; selection.value.delete(item.id)
+    } catch (cause) {
+      const rejected = cause instanceof ApiError && cause.status && cause.status >= 400 && cause.status < 500 && cause.status !== 408
+      result.state = rejected ? 'failed' : 'unknown'; result.message = operationError(cause)
+      // 未确认提交结果时停止后续操作；保留未成功项，要求核对当前服务端状态后再发新命令。
+      if (!rejected) stopped.value = true
+    }
+  }
+  busy.value = false
+  if (!controller.signal.aborted) refresh()
+}
+const toast = useToast()
+const copying = ref(new Set<string>())
+async function copySecret(item: ApiKey) {
+  if (copying.value.has(item.id)) return
+  copying.value.add(item.id)
+  try {
+    // 完整密钥仅在复制意图中读取，不进入列表、预览或持久化状态。
+    const result = await revealApiKey(item.id, { signal: controller.signal, silent: true })
+    if (controller.signal.aborted) return
+    await navigator.clipboard.writeText(result.plaintextKey)
+    if (!controller.signal.aborted) toast.push(t('console.copied'), 'success')
+  } catch (cause) { if (!controller.signal.aborted) toast.push(operationError(cause), 'danger') }
+  finally { copying.value.delete(item.id) }
+}
+function saved() { if (form.value.key) selection.value.delete(form.value.key.id); refresh() }
+</script>
+<template>
+  <div class="page-fill">
+    <PageHeader :title="t('console.nav.keys')" :description="t('console.key.pageHint')" />
+    <UNotice v-if="error" tone="danger">{{ error }} <UButton size="sm" @click="refresh">{{ t('console.retry') }}</UButton></UNotice>
+    <ListPanel>
+      <template #toolbar><ListToolbar>
+        <template #filters><UInput v-model="search" @keydown.enter="submitSearch" :placeholder="t('console.key.search')" :aria-label="t('console.key.search')" clearable><template #icon><Search :size="14" /></template></UInput><USelect v-model="status" :options="statusOptions" :aria-label="t('console.key.status')" /></template>
+        <template #actions><UColumnSettings :options="columnOptions" @toggle="toggleColumn" @reset="resetColumns" /><UButton variant="primary" @click="form = { open: true, key: null }"><template #icon><Plus :size="15" /></template>{{ t('console.key.create') }}</UButton></template>
+      </ListToolbar></template>
+      <template v-if="selection.size" #bulk><BulkBar :count="selection.size" @clear="selection.clear()">
+        <UButton size="sm" :disabled="busy" @click="batch = [...selection.values()]">{{ t('console.key.bulk.edit') }}</UButton>
+        <UButton v-for="action in (['enable', 'disable', 'reset-budget', 'delete'] as const)" :key="action" size="sm" :disabled="busy" :variant="action === 'delete' ? 'danger' : 'secondary'" @click="requestAction(action, [...selection.values()])">{{ t('console.key.action.' + action) }}</UButton>
+      </BulkBar></template>
+      <UTable :columns="columns" :rows="rows" :loading="loading" selectable row-tier="double" :row-dim="row => !row.enabled" :selected="selected" :all-selected="allSelected" :some-selected="someSelected" @toggle="toggle" @toggle-all="toggleAll" :interactive="false">
+        <template #cell-name="{ row }"><div class="keys__name"><b>{{ row.name }}</b><span class="faint">{{ row.label }}</span></div></template>
+        <template #cell-prefix="{ row }"><span class="keys__secret" @click.stop><span class="mono">{{ row.prefix }}<span class="faint">••••••••</span></span><UIconButton :label="t('console.key.copySecret')" size="sm" :disabled="copying.has(row.id)" @click="copySecret(row)"><Copy :size="13" /></UIconButton></span></template>
+        <template #cell-status="{ row }"><div class="keys__state" :title="keyAvailability(row).reason"><StatusText :tone="keyAvailability(row).tone">{{ keyAvailability(row).label }}</StatusText><span v-if="keyAvailability(row).recover" class="keys__recover">{{ keyAvailability(row).recover }}</span></div></template>
+        <template #cell-groups="{ row }"><GroupSwatches v-if="row.groups.length" :groups="row.groups" labeled /><EnumChip v-else :label="t('console.key.allAccounts')" :title="t('console.key.v5a4901b0a6')" /></template>
+        <template #cell-quota="{ row }"><KeyQuotaInline :key-item="row" /></template>
+        <template #cell-limits="{ row }"><div class="keys__stack mono"><span>{{ row.liveConcurrency === null ? t('console.unknown') : formatNumber(row.liveConcurrency) }} / <UUnlimited v-if="row.maxConcurrency === 0" /><template v-else>{{ formatNumber(row.maxConcurrency) }}</template></span><span class="faint">RPM {{ row.requestsPerMinute === 0 ? '∞' : formatNumber(row.requestsPerMinute) }}</span></div></template>
+        <template #cell-today="{ row }"><div class="keys__stack" :title="t('console.key.todayHint')"><span>{{ row.today ? t('console.key.requestCount', { count: fmtCompact(row.today.requests) }) : t('console.unknown') }}</span><span class="faint" :title="formatUsd(row.today?.costUsd ?? null, 'exact')">{{ formatUsd(row.today?.costUsd ?? null) }}<small v-if="row.today?.unknownCostCount || row.today?.hasMissingContributionCost" class="is-warnc" :title="t('console.key.missingCost')"> †</small><small v-if="row.today?.pendingCount" :title="t('console.key.pendingCost')"> …</small><small v-if="row.today?.contributionCount" :title="t('console.key.contributedCost')"> ‡</small></span></div></template>
+        <template #cell-lastUsedAt="{ row }"><span :title="row.lastUsedAt ? formatDate(row.lastUsedAt) : undefined">{{ row.lastUsedAt ? fmtRelative(Date.parse(row.lastUsedAt)) : t('console.key.never') }}</span></template>
+        <template #cell-createdAt="{ row }">{{ formatDate(row.createdAt) }}</template>
+        <template #cell-actions="{ row }"><div class="row-actions" @click.stop>
+          <UIconButton :label="t('console.key.use')" size="sm" :tone="ACTION_TONE.use" @click="using = row"><SquareTerminal :size="15" /></UIconButton>
+          <UIconButton :label="t('console.edit')" size="sm" :tone="ACTION_TONE.edit" @click="form = { open: true, key: row }"><Pencil :size="15" /></UIconButton>
+          <UIconButton :label="t(row.enabled ? 'console.disable' : 'console.enable')" size="sm" :disabled="busy" :tone="ACTION_TONE.toggle" @click="requestAction(row.enabled ? 'disable' : 'enable', [row])"><Power :size="15" /></UIconButton>
+          <UMenu :items="menu()" @select="action => menuAction(action, row)"><template #trigger="{ toggle: toggleMenu, open }"><UIconButton :label="t('console.actions')" size="sm" :pressed="open" @click="toggleMenu"><Ellipsis :size="16" /></UIconButton></template></UMenu>
+        </div></template>
+        <template #empty><UEmpty v-if="search || status !== 'all'" :title="t('console.key.vc770b3f6e6')" :hint="t('common.v4c80675db4')" /><UEmpty v-else :title="t('console.key.v701dea2a58')" :hint="t('console.key.vf9fed62022')"><template #action><UButton variant="primary" size="sm" @click="form = { open: true, key: null }">{{ t('console.key.create') }}</UButton></template></UEmpty></template>
+      </UTable>
+      <template #footer><UPagination v-model:page="page" v-model:page-size="pageSize" :total="data?.total ?? 0" /></template>
+    </ListPanel>
+    <KeyFormDialog :open="form.open" :key-item="form.key" @close="form.open = false" @saved="saved" />
+    <KeyUseDialog :key-item="using" @close="using = null" />
+    <KeyStatisticsDialog :key-item="statistics" @close="statistics = null" />
+    <KeyBatchDialog :items="batch" @close="batch = null" @saved="batchSaved" />
+    <UDialog :open="!!pending" :title="t('console.key.action.' + (pending?.action ?? 'delete'))" @close="pending = null">
+      <p>{{ pending?.items.map(item => item.name).join(', ') }}</p>
+      <UNotice tone="warn">{{ t('console.key.actionHint.' + (pending?.action ?? 'delete')) }}</UNotice>
+      <USelect v-if="pending?.action === 'reset-budget'" v-model="resetPeriod" :aria-label="t('console.key.quota')" :options="(['daily', 'weekly', 'all'] as const).map(value => ({ value, label: t(value === 'all' ? 'console.all' : 'console.key.' + value) }))" />
+      <template #footer><UButton @click="pending = null">{{ t('console.cancel') }}</UButton><UButton variant="primary" @click="confirm">{{ t('console.confirm') }}</UButton></template>
+    </UDialog>
+    <UDialog :open="resultOpen" :title="t('console.key.results')" @close="!busy && (resultOpen = false)">
+      <UNotice v-if="outcomes.some(item => item.state === 'unknown')" tone="warn">{{ t('console.unknownResult') }}</UNotice>
+      <div v-for="item in outcomes" :key="item.id" class="keys__result"><b>{{ item.name }}</b><span>{{ t('console.' + item.state) }}</span><p v-if="item.message">{{ item.message }}</p></div>
+      <template #footer><UButton v-if="busy" :disabled="stopped" @click="stopped = true">{{ t('console.key.stop') }}</UButton><UButton v-else @click="resultOpen = false">{{ t('console.close') }}</UButton></template>
+    </UDialog>
+  </div>
+</template>
+<style scoped>
+.keys__name { display: grid; line-height: 1.35; min-width: 0; }
+.keys__name span { font-size: var(--text-xs); overflow: hidden; text-overflow: ellipsis; }
+.keys__secret { display: inline-flex; align-items: center; gap: 4px; font-size: var(--text-sm); }
+.keys__stack { display: inline-grid; justify-items: end; gap: 2px; line-height: 1.35; font-variant-numeric: tabular-nums; }
+.keys__stack > span:last-child { font-size: var(--text-xs); }
+.kl { display: inline-flex; align-items: center; gap: 4px; }
+.kl b { font-weight: 600; }
+
+.keys__result { display: grid; grid-template-columns: 1fr auto; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--line); }.keys__result p { grid-column: 1 / -1; margin: 0; }
+.keys__state { display: grid; gap: 2px; }
+.keys__recover { font-size: var(--text-xs); color: var(--text-2); }
+</style>

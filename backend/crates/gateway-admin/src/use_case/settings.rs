@@ -1,0 +1,520 @@
+//! Runtime settings 与管理员 API Key 用例
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use gateway_core::runtime::SnapshotControl;
+use rand_core::{OsRng, RngCore as _};
+
+use crate::{
+    model::{
+        AdminError, MutationContext,
+        settings::{
+            AdminApiKey, AdminApiKeyMutation, RegeneratedAdminApiKey, ReplaceRuntimeSettings,
+            RuntimeSettings,
+        },
+    },
+    ports::store::SettingsStore,
+};
+
+use super::{map_store_error, publish_committed};
+
+/// API 消费的 Runtime settings 管理服务
+#[async_trait]
+pub trait SettingsService: Send + Sync {
+    async fn update_domain(
+        &self,
+        context: &MutationContext,
+        expected_revision: crate::model::Revision,
+        update: crate::model::settings::DomainSettingsUpdate,
+    ) -> Result<RuntimeSettings, AdminError> {
+        let mut current = self.load().await?;
+        if current.config_revision != expected_revision {
+            return Err(AdminError::conflict(
+                "运行设置已更改，请保留草稿并重新读取版本",
+            ));
+        }
+        match update {
+            crate::model::settings::DomainSettingsUpdate::ClaudePublicUrl(url) => {
+                current.values.claude_public_url = url
+            }
+            crate::model::settings::DomainSettingsUpdate::PromptGuard(config) => {
+                current.values.prompt_guard = *config
+            }
+        }
+        self.replace(
+            context,
+            ReplaceRuntimeSettings {
+                expected_revision,
+                values: current.values,
+                request_profile_updates: Default::default(),
+                model_mappings: current.model_mappings,
+                rotation_strategy: current.rotation_strategy,
+            },
+        )
+        .await
+    }
+
+    async fn preview_pricing_sync(
+        &self,
+    ) -> Result<crate::model::pricing::PricingSyncPreview, AdminError>;
+    async fn sync_pricing(
+        &self,
+        context: &MutationContext,
+        command: crate::model::pricing::SyncPricing,
+    ) -> Result<crate::model::Revision, AdminError>;
+    async fn pricing(&self) -> Result<crate::model::pricing::PricingCatalog, AdminError>;
+    async fn pricing_directory(
+        &self,
+    ) -> Result<Arc<crate::model::pricing::PricingDirectory>, AdminError> {
+        self.pricing().await.map(|catalog| Arc::new(catalog.into()))
+    }
+    async fn update_pricing(
+        &self,
+        context: &MutationContext,
+        command: crate::model::pricing::UpdatePricing,
+    ) -> Result<crate::model::Revision, AdminError>;
+    async fn client_profile_options(
+        &self,
+        _provider: &str,
+    ) -> Result<gateway_core::account::OpaqueProviderData, AdminError> {
+        Err(AdminError::invalid("该服务商不支持客户端身份配置"))
+    }
+    async fn preview_client_profile(
+        &self,
+        _provider: &str,
+        _configuration: Option<&gateway_core::account::OpaqueProviderData>,
+    ) -> Result<gateway_core::account::OpaqueProviderData, AdminError> {
+        Err(AdminError::invalid("该服务商不支持客户端身份配置"))
+    }
+    async fn load(&self) -> Result<RuntimeSettings, AdminError>;
+    async fn replace(
+        &self,
+        context: &MutationContext,
+        command: ReplaceRuntimeSettings,
+    ) -> Result<RuntimeSettings, AdminError>;
+    async fn admin_api_key_exists(&self) -> Result<bool, AdminError>;
+    async fn regenerate_admin_api_key(
+        &self,
+        context: &MutationContext,
+    ) -> Result<RegeneratedAdminApiKey, AdminError>;
+    async fn delete_admin_api_key(
+        &self,
+        context: &MutationContext,
+    ) -> Result<AdminApiKeyMutation, AdminError>;
+}
+
+pub(crate) struct DefaultSettingsService {
+    providers: crate::ports::provider::ProviderAdminRegistry,
+    pricing_source: Arc<dyn crate::ports::pricing::PricingSource>,
+    pricing_directory: tokio::sync::Mutex<Option<Arc<crate::model::pricing::PricingDirectory>>>,
+    store: Arc<dyn SettingsStore>,
+    snapshot: Arc<dyn SnapshotControl>,
+}
+
+impl DefaultSettingsService {
+    fn profile_provider(
+        &self,
+        provider: &str,
+    ) -> Result<std::sync::Arc<dyn crate::ports::provider::ProviderAdmin>, AdminError> {
+        let kind = gateway_core::routing::ProviderKind::new(provider)
+            .map_err(|_| AdminError::invalid("服务商无效"))?;
+        self.providers
+            .require(&kind)
+            .map_err(|error| super::map_provider_error(error, "client profile"))
+    }
+
+    #[must_use]
+    pub(crate) fn new(
+        store: Arc<dyn SettingsStore>,
+        snapshot: Arc<dyn SnapshotControl>,
+        providers: crate::ports::provider::ProviderAdminRegistry,
+        pricing_source: Arc<dyn crate::ports::pricing::PricingSource>,
+    ) -> Self {
+        Self {
+            providers,
+            pricing_source,
+            pricing_directory: Default::default(),
+            store,
+            snapshot,
+        }
+    }
+}
+
+fn validate_settings(command: &ReplaceRuntimeSettings) -> Result<(), AdminError> {
+    crate::model::settings::validate_model_mappings(
+        command
+            .model_mappings
+            .iter()
+            .map(|(requested, upstream)| (requested.as_str(), upstream.as_str())),
+    )
+    .map_err(|_| AdminError::invalid("运行时设置不满足约束"))?;
+    command
+        .values
+        .validate()
+        .map_err(|_| AdminError::invalid("运行时设置不满足约束"))
+}
+
+#[async_trait]
+impl SettingsService for DefaultSettingsService {
+    async fn preview_pricing_sync(
+        &self,
+    ) -> Result<crate::model::pricing::PricingSyncPreview, AdminError> {
+        self.pricing_source.fetch().await
+    }
+
+    async fn sync_pricing(
+        &self,
+        context: &MutationContext,
+        command: crate::model::pricing::SyncPricing,
+    ) -> Result<crate::model::Revision, AdminError> {
+        let count = command
+            .models
+            .values()
+            .map(std::collections::BTreeSet::len)
+            .sum::<usize>();
+        if count == 0
+            || count > 10_000
+            || command
+                .models
+                .values()
+                .any(std::collections::BTreeSet::is_empty)
+        {
+            return Err(AdminError::invalid("请选择 1 至 10000 个模型"));
+        }
+        let providers = self.providers.pricing_catalog();
+        if command
+            .models
+            .keys()
+            .any(|provider| !providers.contains_key(provider))
+        {
+            return Err(AdminError::invalid("该服务商不支持价目管理"));
+        }
+        let mut current = self.pricing_source.fetch().await?;
+        if current != command.preview {
+            return Err(AdminError::invalid(
+                "models.dev 价目已变化，请重新预览后确认",
+            ));
+        }
+        let stored = self
+            .store
+            .load_pricing()
+            .await
+            .map_err(|error| map_store_error(error, "model pricing"))?;
+        let mut changes = crate::model::pricing::PricingSyncChanges::new();
+        for (provider, models) in command.models {
+            let selected = changes.entry(provider.clone()).or_default();
+            for model in models {
+                let price = current
+                    .prices
+                    .get_mut(&provider)
+                    .and_then(|prices| prices.remove(&model));
+                if price.is_none()
+                    && !stored
+                        .synced
+                        .get(&provider)
+                        .is_some_and(|prices| prices.contains_key(&model))
+                {
+                    return Err(AdminError::invalid("所选模型不在来源价目中，请重新预览"));
+                }
+                selected.insert(model, price);
+            }
+        }
+        let revision = self
+            .store
+            .sync_pricing(changes, command.config_revision, context)
+            .await
+            .map_err(|error| map_store_error(error, "model pricing sync"))?;
+        publish_committed(self.snapshot.as_ref(), revision).await?;
+        Ok(revision)
+    }
+
+    async fn pricing(&self) -> Result<crate::model::pricing::PricingCatalog, AdminError> {
+        Ok(self.pricing_directory().await?.catalog.clone())
+    }
+
+    async fn pricing_directory(
+        &self,
+    ) -> Result<Arc<crate::model::pricing::PricingDirectory>, AdminError> {
+        let stored = self
+            .store
+            .load_pricing()
+            .await
+            .map_err(|error| map_store_error(error, "model pricing"))?;
+        let mut cached = self.pricing_directory.lock().await;
+        // 每次核对数据库版本，其他实例的写入也立即失效；仅保留一个版本，不用 TTL 隐藏更新。
+        if let Some(directory) = cached
+            .as_ref()
+            .filter(|directory| directory.catalog.config_revision == stored.config_revision)
+        {
+            return Ok(directory.clone());
+        }
+        let directory = Arc::new(crate::model::pricing::PricingDirectory::from(
+            crate::model::pricing::PricingCatalog {
+                config_revision: stored.config_revision,
+                defaults: self.providers.pricing_catalog(),
+                overrides: stored.overrides,
+                synced: stored.synced,
+                synced_at: stored.synced_at,
+            },
+        ));
+        *cached = Some(directory.clone());
+        Ok(directory)
+    }
+
+    async fn update_pricing(
+        &self,
+        context: &MutationContext,
+        command: crate::model::pricing::UpdatePricing,
+    ) -> Result<crate::model::Revision, AdminError> {
+        use crate::model::pricing::PricingChange;
+        let catalog = self.pricing().await?;
+        if !catalog.defaults.contains_key(&command.provider)
+            || command.models.is_empty()
+            || command.models.len() > 500
+            || command.models.iter().any(|model| {
+                model.is_empty()
+                    || model.len() > 128
+                    || model.trim() != model
+                    || model.chars().any(char::is_whitespace)
+                    || model.chars().any(char::is_control)
+            })
+        {
+            return Err(AdminError::invalid("服务商、模型 ID 或批量数量不合法"));
+        }
+        if command.change == PricingChange::Delete
+            && command.models.iter().any(|model| {
+                catalog
+                    .defaults
+                    .get(&command.provider)
+                    .is_some_and(|models| models.contains_key(model))
+            })
+        {
+            return Err(AdminError::invalid("内置价目只能覆盖，不能删除"));
+        }
+        let defaults = gateway_core::metering::merge_pricing(catalog.defaults, &catalog.synced);
+        let defaults = defaults.get(&command.provider);
+        match &command.change {
+            PricingChange::Replace(pricing) => {
+                pricing.validate().map_err(AdminError::invalid)?;
+                // Anthropic 原生计费没有 OpenAI 的 Flex、Ultrafast 或独立图像档，不能接收不会生效的覆盖。
+                if command.provider == "anthropic"
+                    && pricing.bands.keys().any(|band| {
+                        !matches!(
+                            band.as_str(),
+                            "standard" | "fast" | "long_standard" | "long_fast"
+                        )
+                    })
+                {
+                    return Err(AdminError::invalid("pricing.unsupported_provider_band"));
+                }
+                if !pricing.bands.contains_key("standard")
+                    && command
+                        .models
+                        .iter()
+                        .any(|model| !defaults.is_some_and(|p| p.contains_key(model)))
+                {
+                    return Err(AdminError::invalid("未知模型必须提供标准档价格"));
+                }
+            }
+            PricingChange::Multiplier(bps) if *bps > 1_000_000 => {
+                return Err(AdminError::invalid("倍率必须在 0 至 100 倍之间"));
+            }
+            PricingChange::Multiplier(_)
+                if command.models.iter().any(|model| {
+                    !defaults.is_some_and(|p| p.contains_key(model))
+                        && !catalog
+                            .overrides
+                            .get(&command.provider)
+                            .and_then(|p| p.get(model))
+                            .is_some_and(|p| p.bands.contains_key("standard"))
+                }) =>
+            {
+                return Err(AdminError::invalid("请先为未知模型配置标准档价格"));
+            }
+            _ => {}
+        }
+        let revision = self
+            .store
+            .update_pricing(command, context)
+            .await
+            .map_err(|error| map_store_error(error, "model pricing"))?;
+        publish_committed(self.snapshot.as_ref(), revision).await?;
+        Ok(revision)
+    }
+
+    async fn client_profile_options(
+        &self,
+        provider: &str,
+    ) -> Result<gateway_core::account::OpaqueProviderData, AdminError> {
+        let profile_provider = self.profile_provider(provider)?;
+        let mut options = profile_provider
+            .client_profile_options()
+            .map_err(|error| super::map_provider_error(error, "client profile"))?
+            .into_inner();
+        let configuration = self
+            .load()
+            .await?
+            .client_profile(provider)
+            .cloned()
+            .or_else(|| profile_provider.default_client_profile())
+            .ok_or_else(|| AdminError::internal("通用客户端身份尚未初始化"))?;
+        options.insert(
+            "globalConfiguration".to_owned(),
+            serde_json::Value::Object(configuration.into_inner()),
+        );
+        Ok(gateway_core::account::OpaqueProviderData::new(options))
+    }
+
+    async fn preview_client_profile(
+        &self,
+        provider: &str,
+        configuration: Option<&gateway_core::account::OpaqueProviderData>,
+    ) -> Result<gateway_core::account::OpaqueProviderData, AdminError> {
+        let profile_provider = self.profile_provider(provider)?;
+        let independent = configuration.filter(|key| {
+            gateway_core::settings::request_profiles::inherited_fields(key).is_none()
+        });
+        let preview = if let Some(key) = independent {
+            profile_provider.preview_key_client_profile(key, None)
+        } else {
+            let global = self
+                .load()
+                .await?
+                .client_profile(provider)
+                .cloned()
+                .or_else(|| profile_provider.default_client_profile())
+                .ok_or_else(|| AdminError::internal("通用客户端身份尚未初始化"))?;
+            if let Some(key) = configuration {
+                profile_provider.preview_key_client_profile(key, Some(&global))
+            } else {
+                profile_provider.preview_client_profile(&global)
+            }
+        }
+        .map_err(|error| super::map_provider_error(error, "client profile"))?;
+        let mut preview = preview.into_inner();
+        preview.insert(
+            "source".to_owned(),
+            serde_json::Value::from(if independent.is_some() {
+                "override"
+            } else {
+                "global"
+            }),
+        );
+        Ok(gateway_core::account::OpaqueProviderData::new(preview))
+    }
+
+    async fn load(&self) -> Result<RuntimeSettings, AdminError> {
+        self.store
+            .load_runtime_settings()
+            .await
+            .map_err(|error| map_store_error(error, "runtime settings"))
+    }
+
+    async fn replace(
+        &self,
+        context: &MutationContext,
+        mut command: ReplaceRuntimeSettings,
+    ) -> Result<RuntimeSettings, AdminError> {
+        // 空缺密钥表示保留，显式空字符串表示清除；revision CAS 防止并发覆盖
+        if command.values.prompt_guard.review_api_key.is_none() {
+            command.values.prompt_guard.review_api_key =
+                self.load().await?.values.prompt_guard.review_api_key;
+        }
+        if command
+            .values
+            .prompt_guard
+            .review_api_key
+            .as_ref()
+            .is_some_and(|key| key.expose().is_empty())
+        {
+            command.values.prompt_guard.review_api_key = None;
+        }
+        validate_settings(&command)?;
+        if command
+            .request_profile_updates
+            .values()
+            .any(Option::is_some)
+        {
+            let current = self
+                .store
+                .load_runtime_settings()
+                .await
+                .map_err(|error| map_store_error(error, "runtime settings"))?;
+            command.request_profile_updates.retain(|provider, update| {
+                !update
+                    .as_ref()
+                    .is_some_and(|profile| current.request_profiles.get(provider) == Some(profile))
+            });
+        }
+        if command
+            .request_profile_updates
+            .values()
+            .any(Option::is_some)
+        {
+            let providers = &self.providers;
+            for (provider, profile) in &command.request_profile_updates {
+                let Some(profile) = profile else {
+                    continue;
+                };
+                providers
+                    .require(provider)
+                    .and_then(|provider| provider.preview_client_profile(profile))
+                    .map_err(|error| super::map_provider_error(error, "client profile"))?;
+            }
+        }
+        let settings = self
+            .store
+            .replace_runtime_settings(command, context)
+            .await
+            .map_err(|error| {
+                if matches!(
+                    error.kind(),
+                    crate::ports::store::AdminStoreErrorKind::Conflict
+                        | crate::ports::store::AdminStoreErrorKind::StaleRevision
+                ) {
+                    AdminError::conflict("运行设置已变更，请刷新核对后提交")
+                } else {
+                    map_store_error(error, "runtime settings")
+                }
+            })?;
+        publish_committed(self.snapshot.as_ref(), settings.config_revision).await?;
+        Ok(settings)
+    }
+
+    async fn admin_api_key_exists(&self) -> Result<bool, AdminError> {
+        self.store
+            .admin_api_key_exists()
+            .await
+            .map_err(|error| map_store_error(error, "administrator API key"))
+    }
+
+    async fn regenerate_admin_api_key(
+        &self,
+        context: &MutationContext,
+    ) -> Result<RegeneratedAdminApiKey, AdminError> {
+        let mut bytes = [0_u8; 32];
+        OsRng.fill_bytes(&mut bytes);
+        let key = AdminApiKey::new(format!("admin-{}", hex::encode(bytes)));
+        let mutation = self
+            .store
+            .replace_admin_api_key(key.clone(), context)
+            .await
+            .map_err(|error| map_store_error(error, "administrator API key"))?;
+        publish_committed(self.snapshot.as_ref(), mutation.config_revision).await?;
+        Ok(RegeneratedAdminApiKey { mutation, key })
+    }
+
+    async fn delete_admin_api_key(
+        &self,
+        context: &MutationContext,
+    ) -> Result<AdminApiKeyMutation, AdminError> {
+        let mutation = self
+            .store
+            .delete_admin_api_key(context)
+            .await
+            .map_err(|error| map_store_error(error, "administrator API key"))?;
+        publish_committed(self.snapshot.as_ref(), mutation.config_revision).await?;
+        Ok(mutation)
+    }
+}

@@ -1,0 +1,57 @@
+*,
+*::before,
+*::after { box-sizing: border-box; }
+
+html, body, #app { height: 100%; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 400 var(--text-md) / 1.5 var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+
+h1, h2, h3, h4, p { margin: 0; }
+button { font: inherit; color: inherit; }
+a { color: var(--accent-text); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+/* 数字与标识符一律等宽并对齐 */
+.mono, code { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.num { font-variant-numeric: tabular-nums; }
+.muted { color: var(--text-2); }
+.faint { color: var(--text-3); }
+
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+  border-radius: var(--radius-sm);
+}
+
+/* 原生滚动条全部隐藏（仍可滚轮、键盘、触摸滚动），由 ui/overlayScroll.ts 画浮层滚动条：不占宽高，纵横各一个 */
+* { scrollbar-width: none; }
+::-webkit-scrollbar { display: none; }
+.os-track { position: fixed; z-index: 10000; opacity: 0; pointer-events: none; transition: opacity var(--dur) var(--ease); }
+.os-track.is-on, .os-track.is-drag { opacity: 1; pointer-events: auto; }
+.os-thumb { position: absolute; border-radius: var(--radius-pill); background: color-mix(in srgb, var(--text) 30%, transparent); transition: background var(--dur-fast) var(--ease); }
+.os-track--y .os-thumb { top: 0; right: 0; width: 6px; }
+.os-track--x .os-thumb { left: 0; bottom: 0; height: 6px; }
+.os-track:hover .os-thumb, .os-track.is-drag .os-thumb { background: color-mix(in srgb, var(--text) 50%, transparent); }
+.os-track--y:hover .os-thumb, .os-track--y.is-drag .os-thumb { width: 8px; }
+.os-track--x:hover .os-thumb, .os-track--x.is-drag .os-thumb { height: 8px; }
+
+.sr-only {
+  position: absolute; width: 1px; height: 1px; overflow: hidden;
+  clip: rect(0 0 0 0); white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
+}
+
+/* 深浅模式切换：整页交叉淡化，见 ThemeToggle */
+::view-transition-old(root),
+::view-transition-new(root) { animation-duration: 240ms; animation-timing-function: ease-out; }

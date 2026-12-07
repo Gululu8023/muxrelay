@@ -1,0 +1,14 @@
+<svg width="256" height="256" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="title">
+  <!-- 与 src/brand/BrandLogo.vue 同一标志：#1A6A63 底块（界面主色同色相压暗）+ 暖橙交叉折线与中转节点；修改品牌时两处同步 -->
+  <title id="title">MuxRelay</title>
+  <defs>
+    <linearGradient id="muxrelayGradient" x1="8" y1="10" x2="56" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#E7A96B"/>
+      <stop offset="1" stop-color="#C97A2B"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="#1A6A63"/>
+  <path d="M8 14L22 32L32 18L42 32L56 14M8 50L22 32L32 46L42 32L56 50M22 32H42" stroke="url(#muxrelayGradient)" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="22" cy="32" r="4.2" fill="url(#muxrelayGradient)"/>
+  <circle cx="42" cy="32" r="4.2" fill="url(#muxrelayGradient)"/>
+</svg>

@@ -1,0 +1,166 @@
+<script setup lang="ts">
+import { useDebouncedSearch } from '@/composables/useDebouncedSearch'
+import { useTimeRange } from '@/composables/useTimeRange'
+import { getTimeRange } from '@/api/modules/settings/system'
+import { Search } from '@lucide/vue'
+import { computed, ref, watch } from 'vue'
+import { UButton, UEmpty, UInput, UNotice, UPagination, USelect, UTable } from '@/ui'
+import type { TableColumn } from '@/ui'
+import PageHeader from '@/layout/PageHeader.vue'
+import ListPanel from '@/patterns/ListPanel.vue'
+import ListToolbar from '@/patterns/ListToolbar.vue'
+import RecordDialog from '@/patterns/RecordDialog.vue'
+import CopyText from '@/domain/shared/CopyText.vue'
+import EnumChip from '@/domain/shared/EnumChip.vue'
+import StatusText from '@/domain/shared/StatusText.vue'
+import { getAuditDetail, getAuditEvents } from '@/api/modules/audit'
+import type { AuditResult, AuditSummary } from '@/api/modules/audit'
+import { useRemoteData } from '@/composables/useRemoteData'
+import { i18n, t } from '@/i18n'
+import { fmtDateTime } from '@/utils/format'
+
+const { query: timeQuery } = useTimeRange()
+const page = ref(1), pageSize = ref(20), selectedId = ref<string | null>(null)
+const search = ref(''), category = ref(''), result = ref<'' | AuditResult>('')
+const { query: searchQuery, submit: submitSearch } = useDebouncedSearch(search)
+watch([searchQuery, category, result, pageSize, timeQuery], () => { page.value = 1; selectedId.value = null }, { flush: 'sync' })
+const columns = computed<TableColumn[]>(() => [
+  { key: 'createdAt', label: t('console.audit.fields.createdAt'), width: '190px', nowrap: true, kind: 'time' },
+  { key: 'actorRef', label: t('console.audit.fields.actorRef'), width: '110px' },
+  { key: 'action', label: t('console.audit.fields.action'), width: '24%' },
+  { key: 'entityKind', label: t('console.audit.fields.entityKind'), width: '110px', kind: 'tag' },
+  { key: 'entityRef', label: t('console.audit.fields.entityRef'), width: '30%' },
+  { key: 'result', label: t('console.audit.fields.result'), width: '110px' },
+])
+const tones = { succeeded: 'ok', failed: 'danger', conflict: 'warn' } as const
+const categoryTint: Record<string, string> = { provider_account: 'tint-blue', client_api_key: 'tint-purple', outbound_proxy: 'tint-green', account_group: 'tint-cyan', prompt_guard_candidate: 'tint-orange', prompt_guard_lock: 'tint-orange' }
+function label(kind: 'categories' | 'actions' | 'actors' | 'changeFields' | 'values', value: string) {
+  if (kind === 'actions' && /^http\.\d{3}$/.test(value)) return t('console.audit.httpFailure', { status: value.slice(5) })
+  const key = 'console.audit.' + kind + '.' + value
+  return i18n.global.te(key) ? t(key) : value
+}
+function actor(row: AuditSummary) {
+  // 只翻译身份类型；管理员名称及未知标识保留原值，完整审计标识仍可悬停核对。
+  if (row.actorKind === 'admin_session' && row.actorRef.startsWith('admin:')) return row.actorRef.slice(6)
+  if (['anonymous', 'admin_api_key', 'system'].includes(row.actorRef)) return label('actors', row.actorRef)
+  return row.actorRef
+}
+function entity(row: AuditSummary) {
+  if (row.entityKind === 'admin_session' && row.entityRef === 'login') return label('actions', 'admin.login')
+  return row.entityRef
+}
+const { data: bounds, loading: boundsLoading, error: boundsError, refresh: refreshBounds } = useRemoteData(signal => getTimeRange(timeQuery.value, { signal, silent: true }))
+const { data, loading, error, refresh } = useRemoteData(signal => {
+  // 同一时间选择只解析一次；翻页、搜索和排序复用服务端边界。
+  const params = { page: page.value, pageSize: pageSize.value, search: searchQuery.value.trim() || undefined, entityKind: category.value || undefined, result: result.value || undefined }
+  if (!bounds.value) return Promise.resolve(null)
+  return getAuditEvents({ ...params, start: bounds.value.start, end: bounds.value.end }, { signal, silent: true })
+})
+const position = ref(0), pendingPosition = ref<number | null>(null)
+const summary = computed(() => data.value?.items.find(row => row.id === selectedId.value) ?? null)
+function open(id: string) { selectedId.value = id; position.value = data.value?.items.findIndex(row => row.id === id) ?? 0 }
+const { data: detail, loading: detailLoading, error: detailError, refresh: retryDetail } = useRemoteData(signal => selectedId.value ? getAuditDetail(selectedId.value, { signal, silent: true }) : Promise.resolve(null))
+const facts = computed(() => {
+  const row = detail.value
+  if (!row) return []
+  // 两列排布：成对的短字段在前，较长的标识独占一行放最后。
+  return ['actorRef', 'actorKind', 'entityKind', 'entityRef', 'sourceIp', 'configRevision', 'requestId', 'id'].map(key => ({
+    key, label: t('console.audit.fields.' + key), value: row[key as keyof typeof row],
+    text: key === 'actorRef' ? actor(row) : key === 'actorKind' ? label('actors', row.actorKind) : key === 'entityKind' ? label('categories', row.entityKind) : key === 'entityRef' ? entity(row) : display(row[key as keyof typeof row]),
+  }))
+})
+// 副标题只放时间；操作者、对象等在下方事件信息里各出现一次，不在副标题、摘要条和标签页间重复。
+const dialogSubtitle = computed(() => {
+  const row = detail.value ?? summary.value
+  return row ? fmtDateTime(Date.parse(row.createdAt)) ?? '' : ''
+})
+const changes = computed(() => {
+  const row = detail.value
+  if (!row) return []
+  return [...new Set([...Object.keys(row.beforeValues), ...Object.keys(row.afterValues)])].sort().map(field => ({ field, before: row.beforeValues[field], after: row.afterValues[field] }))
+})
+function display(value: unknown) {
+  if (value === null || value === undefined) return t('common.values.unknown')
+  if (typeof value === 'boolean') return t(value ? 'console.audit.yes' : 'console.audit.no')
+  return typeof value === 'object' ? JSON.stringify(value, null, 2) : String(value)
+}
+function changeValue(field: string, value: unknown): string {
+  if (typeof value === 'string') {
+    const key = field + '.' + value
+    const translated = label('values', key)
+    return translated === key ? value : translated
+  }
+  return display(value)
+}
+function move(offset: number) {
+  if (loading.value) return
+  const target = position.value + offset
+  if (data.value?.items[target]) { position.value = target; selectedId.value = data.value.items[target]!.id }
+  else if (offset < 0 && page.value > 1) { pendingPosition.value = pageSize.value - 1; page.value-- }
+  else if (offset > 0 && page.value * pageSize.value < (data.value?.total ?? 0)) { pendingPosition.value = 0; page.value++ }
+}
+watch(data, value => { if (value && pendingPosition.value !== null) { position.value = Math.min(pendingPosition.value, value.items.length - 1); selectedId.value = value.items[position.value]?.id ?? null; pendingPosition.value = null } })
+</script>
+
+<template><div class="page-fill">
+  <PageHeader :title="t('console.audit.title')" :description="t('console.audit.description')" />
+  <UNotice v-if="error || boundsError" tone="danger">{{ error || boundsError }} <UButton @click="refreshBounds(); refresh()">{{ t('console.retry') }}</UButton></UNotice>
+  <ListPanel><template #toolbar><ListToolbar><template #filters>
+    <UInput v-model="search" @keydown.enter="submitSearch" :placeholder="t('console.audit.v96dfe0a3b0')" :aria-label="t('console.audit.ve824b6c907')" maxlength="512" clearable><template #icon><Search :size="14" /></template></UInput>
+    <USelect v-model="category" :options="[{ label: t('console.guard.allCategories'), value: '' }, ...(data?.entityKinds ?? []).map(value => ({ value, label: label('categories', value) }))]" :aria-label="t('console.guard.ruleFields.category')" />
+    <USelect v-model="result" :options="['', 'succeeded', 'failed', 'conflict'].map(value => ({ value, label: t('console.audit.results.' + (value || 'all')) }))" :aria-label="t('console.audit.fields.result')" />
+  </template></ListToolbar></template>
+  <UTable :columns="columns" :rows="data?.items ?? []" :loading="loading || boundsLoading" @row-click="row => open(row.id)">
+    <template #cell-createdAt="{ row }"><span class="mono muted">{{ fmtDateTime(Date.parse(row.createdAt)) }}</span></template>
+    <template #cell-actorRef="{ row }"><span :title="row.actorRef">{{ actor(row) }}</span></template>
+    <template #cell-action="{ row }"><b :title="row.action">{{ label('actions', row.action) }}</b></template>
+    <template #cell-entityKind="{ row }"><span v-if="categoryTint[row.entityKind]" class="au__cat" :class="categoryTint[row.entityKind]">{{ label('categories', row.entityKind) }}</span><EnumChip v-else :label="label('categories', row.entityKind)" /></template>
+    <template #cell-entityRef="{ row }"><span :title="row.entityRef">{{ entity(row) }}</span></template>
+    <template #cell-result="{ row }"><StatusText :tone="tones[row.result]">{{ t('console.audit.results.' + row.result) }}</StatusText></template>
+    <template #empty><UEmpty :title="t('console.audit.empty')" :hint="t('console.audit.noRecordsHint')" /></template>
+  </UTable><template #footer><UPagination v-model:page="page" v-model:page-size="pageSize" :total="data?.total ?? 0" :disabled="loading" /></template></ListPanel>
+  <RecordDialog :open="!!selectedId" :title="label('actions', detail?.action ?? summary?.action ?? '')" :subtitle="dialogSubtitle" :index="(page - 1) * pageSize + position" :total="data?.total ?? 0" size="lg" @close="selectedId = null" @prev="move(-1)" @next="move(1)">
+    <template #status><StatusText v-if="detail || summary" :tone="tones[(detail ?? summary)!.result]">{{ t('console.audit.results.' + (detail ?? summary)!.result) }}</StatusText></template>
+    <!-- 审计详情内容少，单页显示：事件信息（两列）+ 变更内容；不用摘要条与标签页 -->
+    <template #main>
+      <UNotice v-if="detailError" tone="danger">{{ detailError }} <UButton @click="retryDetail">{{ t('console.retry') }}</UButton></UNotice>
+      <p v-if="detailLoading" class="faint">{{ t('console.loading') }}</p>
+      <template v-if="detail">
+        <dl class="au__facts">
+          <div v-for="fact in facts" :key="fact.key" :class="{ 'is-wide': ['id', 'requestId'].includes(fact.key) }">
+            <dt>{{ fact.label }}</dt>
+            <dd><CopyText v-if="['id', 'requestId'].includes(fact.key)" :text="display(fact.value)" /><span v-else class="au__v" :title="display(fact.value)">{{ fact.text }}</span></dd>
+          </div>
+        </dl>
+        <section class="au__changes">
+          <h4>{{ t('console.audit.detailTabs.changes') }}<span v-if="changes.length" class="au__count">{{ changes.length }}</span></h4>
+          <p v-if="!changes.length" class="faint">{{ t('console.audit.v304984912b') }}</p>
+          <table v-else class="au__d">
+            <thead><tr><th>{{ t('console.audit.changeHead.field') }}</th><th>{{ t('console.audit.changeHead.before') }}</th><th>{{ t('console.audit.changeHead.after') }}</th></tr></thead>
+            <tbody><tr v-for="change in changes" :key="change.field"><th scope="row" :title="change.field">{{ label('changeFields', change.field) }}</th><td class="mono faint">{{ changeValue(change.field, change.before) }}</td><td class="mono">{{ changeValue(change.field, change.after) }}</td></tr></tbody>
+          </table>
+        </section>
+      </template>
+    </template>
+    <template #footer><UButton @click="selectedId = null">{{ t('console.close') }}</UButton></template>
+  </RecordDialog>
+</div></template>
+<style scoped>
+.au__cat { display: inline-flex; align-items: center; height: 22px; padding: 0 9px; border-radius: var(--radius-pill); font-size: var(--text-xs); font-weight: 600; white-space: nowrap; background: var(--tint-bg); color: var(--tint-fg); }
+.au__d { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: var(--text-sm); }
+.au__d th, .au__d td { padding: 9px var(--space-3) 9px 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+.au__d thead th { padding-top: 0; color: var(--text-3); font-size: var(--text-xs); font-weight: 600; }
+.au__d thead th:first-child { width: 30%; }
+.au__d tbody th { font-weight: 600; color: var(--text); }
+.au__d td { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.au__facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3) var(--space-5); margin: 0; padding: var(--space-4); border-radius: var(--radius-md); background: var(--surface-2); }
+.au__facts > div { display: grid; gap: 2px; min-width: 0; }
+.au__facts > div.is-wide { grid-column: 1 / -1; }
+.au__facts dt { font-size: var(--text-xs); color: var(--text-3); }
+.au__facts dd { display: flex; min-width: 0; margin: 0; font-size: var(--text-sm); color: var(--text); }
+.au__v { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.au__changes h4 { margin: 0 0 var(--space-2); font-size: var(--fs-section); font-weight: 650; color: var(--text); }
+.au__count { margin-left: 6px; font-weight: 500; color: var(--text-3); }
+.au__changes > p { margin: 0; font-size: var(--text-sm); }
+
+</style>

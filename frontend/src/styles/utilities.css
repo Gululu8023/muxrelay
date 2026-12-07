@@ -1,0 +1,63 @@
+/* 少量跨组件的工具类。样式合同写在这里，组件内不重复定义。 */
+
+/* 表格行右侧的操作图标组：常显，不依赖悬停（触屏与首次使用都能发现） */
+.row-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+/*
+ * 页面骨架。每个页面以 PageHeader（标题、厂商范围、说明）开头，其后是页面内容。
+ *  .page-fill  列表型页面：占满视口高度，列表面板在内部滚动、底部固定分页
+ *  .page-flow  混合型页面：整页滚动，各卡片按内容撑开
+ */
+.page-fill {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  height: 100%;
+  min-height: 0;
+  padding: var(--space-5);
+}
+.page-flow {
+  display: grid;
+  gap: var(--space-4);
+  align-content: start;
+  padding: var(--space-5);
+}
+
+/*
+ * 卡片行：同一行并排的卡片一律等高（拉伸到本行最高者），卡内正文超出时内部滚动。
+ * 列数由 --cols 指定，默认等分。--scroll 用于行内展开区：高度上限取 340px 与视口 45% 的较小者。
+ * 并排的卡片应内容量相近；差距很大时不要并排，而不是用空白撑高。
+ */
+.card-row {
+  display: grid;
+  gap: var(--space-4);
+  align-items: stretch;
+  grid-template-columns: var(--cols, repeat(auto-fit, minmax(0, 1fr)));
+}
+.card-row > .u-card { min-height: 0; }
+.card-row > .u-card > .u-card__body { min-height: 0; overflow: auto; }
+.card-row--scroll { gap: var(--space-3); }
+.card-row--scroll > .u-card { max-height: min(340px, 45vh); }
+.card-row--cap > .u-card { max-height: var(--card-cap, 480px); }
+/* 跟随卡：尺寸包含使其不参与行高计算，由网格拉伸到同行其他卡片的高度 */
+.card-row--follow > .u-card:last-child { contain: size; }
+/* 卡内表格不自带滚动容器：由卡片正文统一滚动，表头才能相对正文吸顶 */
+.card-row > .u-card .u-table { overflow: visible; }
+
+/*
+ * 配置页卡片布局：两列网格，同一行外框等高，卡内允许留白；.cfg-span 的大卡跨两列单独成行。
+ * 一列里有多张卡时用 .cfg-col 包起来：卡片纵向堆叠并平分多出的高度，使两列总高度一致。
+ * 与列表页共用 AppShell 的容器（撑满内容区）。1280 以下单列。
+ */
+.cfg-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-4); align-items: stretch; align-content: start; }
+.cfg-grid > .cfg-span { grid-column: 1 / -1; }
+.cfg-grid > .sc, .cfg-col > .sc { display: flex; }
+.cfg-grid > .sc > .u-card, .cfg-col > .sc > .u-card { flex: 1; min-width: 0; }
+.cfg-col { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
+.cfg-col > .sc { flex: 1 1 auto; }
+@media (max-width: 1280px) { .cfg-grid { grid-template-columns: 1fr; } }
