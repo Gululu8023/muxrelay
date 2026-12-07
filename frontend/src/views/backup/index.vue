@@ -1,0 +1,231 @@
+<script setup lang="ts">
+import { Database, Download, Eye, EyeOff, Trash2 } from '@lucide/vue'
+import { computed, onScopeDispose, ref, watch } from 'vue'
+import { onBeforeRouteLeave } from 'vue-router'
+import { useConfirm } from '@/composables/useConfirm'
+import { ACTION_TONE, UButton, UCard, UIconButton, UMenu, UDialog, UEmpty, UInput, UNotice, UPagination, USwitch, UTable } from '@/ui'
+import type { TableColumn } from '@/ui'
+import PageHeader from '@/layout/PageHeader.vue'
+import ListPanel from '@/patterns/ListPanel.vue'
+import SettingGrid from '@/patterns/SettingGrid.vue'
+import SettingRow from '@/patterns/SettingRow.vue'
+import ConfigComparison from '@/patterns/ConfigComparison.vue'
+import EnumChip from '@/domain/shared/EnumChip.vue'
+import { fmtRelative } from '@/utils/format'
+import StatusText from '@/domain/shared/StatusText.vue'
+import { createBackup, deleteBackup, getBackupDownloadUrl, getBackupRecords, getBackupSettings, testBackupStorage, updateBackupSchedule, updateBackupStorage } from '@/api/modules/backups'
+import type { BackupArtifact, BackupRecord, BackupSettingsView, BackupStatus, BackupTriggerKind, DownloadUrlResult } from '@/api/modules/backups'
+import { ApiError } from '@/api/request'
+import { useRemoteData } from '@/composables/useRemoteData'
+import { backupActive, useTaskState } from '@/composables/useTaskState'
+import { useToast } from '@/composables/useToast'
+import { operationError } from '@/utils/errors'
+import { formatDate, formatNumber, t } from '@/i18n'
+
+const toast = useToast(), controller = new AbortController(), options = { signal: controller.signal, silent: true }
+const baseline = ref<BackupSettingsView | null>(null), latest = ref<BackupSettingsView | null>(null)
+const storage = ref({ endpoint: '', region: '', bucket: '', accessKeyId: '', prefix: '', forcePathStyle: false }), secret = ref('')
+const schedule = ref({ scheduleEnabled: false, cronExpression: '0 2 * * *', retentionDays: 0, retentionCount: 0 })
+const toneUse = ACTION_TONE.use, toneDelete = ACTION_TONE.delete
+const showSecret = ref(false)
+const busy = ref(false), loading = ref(false), error = ref(''), blocked = ref(false)
+const storageFrom = (v: BackupSettingsView) => ({ endpoint: v.endpoint ?? '', region: v.region ?? '', bucket: v.bucket ?? '', accessKeyId: v.accessKeyId ?? '', prefix: v.prefix ?? '', forcePathStyle: v.forcePathStyle })
+const scheduleFrom = (v: BackupSettingsView) => ({ scheduleEnabled: v.scheduleEnabled, cronExpression: v.cronExpression ?? '0 2 * * *', retentionDays: v.retentionDays, retentionCount: v.retentionCount })
+const storageDirty = computed(() => !!baseline.value && (JSON.stringify(storage.value) !== JSON.stringify(storageFrom(baseline.value)) || !!secret.value))
+const scheduleDirty = computed(() => !!baseline.value && JSON.stringify(schedule.value) !== JSON.stringify(scheduleFrom(baseline.value)))
+const ready = computed(() => !!baseline.value?.verified && !storageDirty.value)
+const validCount = (n: number) => Number.isInteger(n) && n >= 0 && n <= 4294967295
+const scheduleValid = computed(() => schedule.value.cronExpression.trim().split(/\s+/).length === 5 && validCount(schedule.value.retentionDays) && validCount(schedule.value.retentionCount) && (!schedule.value.scheduleEnabled || ready.value))
+function mergeDraft<T extends object>(draft: T, before: T, after: T): T {
+  return Object.fromEntries(Object.keys(after).map(key => { const k = key as keyof T; return [key, draft[k] === before[k] ? after[k] : draft[k]] })) as T
+}
+function accept(value: BackupSettingsView, preserve: 'all' | 'storage' | 'schedule' | 'none') {
+  if (baseline.value && (preserve === 'all' || preserve === 'storage')) storage.value = mergeDraft(storage.value, storageFrom(baseline.value), storageFrom(value))
+  else { storage.value = storageFrom(value); secret.value = '' }
+  if (baseline.value && (preserve === 'all' || preserve === 'schedule')) schedule.value = mergeDraft(schedule.value, scheduleFrom(baseline.value), scheduleFrom(value))
+  else schedule.value = scheduleFrom(value)
+  baseline.value = value; latest.value = null; blocked.value = false
+}
+async function load(check = false) {
+  if (busy.value || loading.value) return
+  loading.value = true; error.value = ''
+  try { const value = await getBackupSettings(options); if (!controller.signal.aborted) { if (check) latest.value = value; else accept(value, 'all') } }
+  catch (cause) { if (!controller.signal.aborted) error.value = operationError(cause) }
+  finally { if (!controller.signal.aborted) loading.value = false }
+}
+void load()
+function reconcile(keep: boolean) { if (latest.value) { accept(latest.value, keep ? 'all' : 'none'); error.value = '' } }
+const unknown = (cause: unknown) => !(cause instanceof ApiError && cause.status >= 400 && cause.status < 500 && ![408, 409].includes(cause.status))
+async function save(kind: 'storage' | 'schedule') {
+  if (!baseline.value || busy.value || loading.value || blocked.value || (kind === 'schedule' && !scheduleValid.value)) return
+  busy.value = true; error.value = ''
+  try {
+    const expectedRevision = baseline.value.settingsRevision
+    // Secret 从不进入基线或核对视图；留空省略表示保留，只有用户输入时才替换。
+    const result = kind === 'storage'
+      ? await updateBackupStorage({ expectedRevision, ...storage.value, ...(secret.value ? { secretAccessKey: secret.value } : {}) }, options)
+      : await updateBackupSchedule({ expectedRevision, ...schedule.value }, options)
+    if (!controller.signal.aborted) { accept(result, kind === 'storage' ? 'schedule' : 'storage'); toast.push(t('console.saved'), 'success') }
+  } catch (cause) { if (!controller.signal.aborted) { error.value = operationError(cause); blocked.value = unknown(cause) } }
+  finally { if (!controller.signal.aborted) busy.value = false }
+}
+async function probe() {
+  if (busy.value || loading.value || storageDirty.value || blocked.value) return
+  busy.value = true; error.value = ''
+  try {
+    const result = await testBackupStorage(options)
+    if (controller.signal.aborted) return
+    if (!result.ok) error.value = t('console.backup.probeFailed', { stage: result.stage, code: result.code ?? 'unknown' })
+    else toast.push(t('console.backup.probePassed'), 'success')
+    const value = await getBackupSettings(options)
+    if (!controller.signal.aborted) accept(value, 'all')
+  } catch (cause) { if (!controller.signal.aborted) { error.value = operationError(cause); blocked.value = unknown(cause) } }
+  finally { if (!controller.signal.aborted) busy.value = false }
+}
+
+const page = ref(1), pageSize = ref(20), status = ref(''), trigger = ref(''), recordBusy = ref(false), recordError = ref(''), uncertain = ref(false), checked = ref(false)
+watch([status, trigger], () => { page.value = 1 })
+let checkRequested = false
+const { data: records, loading: recordsLoading, error: recordsError, refresh } = useRemoteData(signal => {
+  const checking = checkRequested; checkRequested = false
+  return getBackupRecords({ page: page.value, pageSize: pageSize.value, status: (status.value || undefined) as BackupStatus | undefined, trigger: (trigger.value || undefined) as BackupTriggerKind | undefined }, { signal, silent: true }).then(value => {
+    // 只有用户主动核对所触发的成功读取才解锁确认；轮询、翻页和普通刷新不能代替核对。
+    if (checking && !signal.aborted && uncertain.value) checked.value = true
+    return value
+  })
+})
+// 摘要独立查询全局最近记录，不能取当前分页；计划以服务端已保存配置为准。
+const { data: summary, error: summaryError, refresh: refreshSummary } = useRemoteData(async signal => {
+  const opts = { signal, silent: true }
+  const [done, failed, settings] = await Promise.all([getBackupRecords({ page: 1, pageSize: 1, status: 'completed' }, opts), getBackupRecords({ page: 1, pageSize: 1, status: 'failed' }, opts), getBackupSettings(opts)])
+  return { done: done.items[0] ?? null, failed: failed.items[0] ?? null, settings }
+})
+// 保存、核对或验证后接受的新配置也要同步摘要，不能只等待备份任务变化。
+watch(baseline, refreshSummary)
+const taskState = useTaskState()
+const active = computed(() => taskState.backups.value.some(backupActive))
+watch(taskState.backupRevision, () => { refresh(); refreshSummary() })
+const failedActive = computed(() => !!summary.value?.failed && (!summary.value.done || Date.parse(summary.value.failed.createdAt) > Date.parse(summary.value.done.createdAt)))
+function checkRecords() { checkRequested = true; checked.value = false; page.value = 1; status.value = ''; trigger.value = ''; refresh() }
+function acknowledge() { if (!checked.value) return; uncertain.value = false; checked.value = false; recordError.value = ''; pendingDelete.value = null }
+const pendingDelete = ref<BackupRecord | null>(null), createOpen = ref(false), expiresInDays = ref(0), download = ref<(DownloadUrlResult & { expiresAt: number }) | null>(null), now = ref(Date.now())
+const downloadClock = window.setInterval(() => { now.value = Date.now() }, 1000)
+const downloadValid = computed(() => !!download.value && now.value < download.value.expiresAt)
+async function run(action: 'create' | 'delete') {
+  if (recordBusy.value || uncertain.value || (action === 'create' && (!ready.value || !validCount(expiresInDays.value)))) return
+  recordBusy.value = true; recordError.value = ''
+  try {
+    const record = action === 'create'
+      ? await createBackup({ expiresInDays: expiresInDays.value }, options)
+      : pendingDelete.value ? await deleteBackup({ backupId: pendingDelete.value.id }, options) : null
+    if (record && !controller.signal.aborted) taskState.trackBackup(record)
+    if (!controller.signal.aborted) { toast.push(t(action === 'create' ? 'console.backup.queued' : 'console.backup.deleteAccepted'), 'success'); createOpen.value = false; pendingDelete.value = null; refresh(); refreshSummary() }
+  } catch (cause) { if (!controller.signal.aborted) { recordError.value = operationError(cause); uncertain.value = unknown(cause); checked.value = false } }
+  finally { if (!controller.signal.aborted) recordBusy.value = false }
+}
+async function prepareDownload(row: BackupRecord, artifact: BackupArtifact) {
+  if (recordBusy.value) return
+  recordBusy.value = true; recordError.value = ''; download.value = null
+  try { const result = await getBackupDownloadUrl({ backupId: row.id, artifact }, options); if (!controller.signal.aborted) { now.value = Date.now(); download.value = { ...result, expiresAt: now.value + result.expiresInSeconds * 1000 } } }
+  catch (cause) { if (!controller.signal.aborted) recordError.value = operationError(cause) }
+  finally { if (!controller.signal.aborted) recordBusy.value = false }
+}
+const columns = computed<TableColumn[]>(() => ['id', 'status', 'objectKey', 'sizeBytes', 'expiresAt', 'triggerKind', 'createdAt', 'actions'].map(key => ({ key, label: key === 'actions' ? '' : key === 'id' ? t('console.backup.records') : t('console.backup.columns.' + key), width: key === 'id' ? '14%' : key === 'status' ? '96px' : key === 'sizeBytes' || key === 'expiresAt' ? '90px' : key === 'triggerKind' ? '80px' : key === 'createdAt' ? '190px' : key === 'actions' ? '104px' : undefined, kind: key === 'actions' ? 'actions' : key === 'sizeBytes' ? 'number' : key === 'createdAt' ? 'time' : undefined })))
+const { confirm } = useConfirm()
+onBeforeRouteLeave(async () => !busy.value && !recordBusy.value && (!(storageDirty.value || scheduleDirty.value) || await confirm(t('console.backup.unsaved'))))
+onScopeDispose(() => { controller.abort(); clearInterval(downloadClock); secret.value = ''; download.value = null })
+</script>
+<template>
+  <div class="page-flow"><div class="bk">
+    <PageHeader :title="t('console.backup.title')" :description="t('console.backup.description')" />
+    <UNotice v-if="error || summaryError" tone="danger">{{ error || summaryError }}</UNotice>
+    <section class="bk__sum" :aria-label="t('console.backup.title')">
+      <div :class="summary?.done ? 'is-ok' : 'is-warn'"><span>{{ t('console.backup.lastSuccess') }}</span><b>{{ summary ? summary.done ? fmtRelative(Date.parse(summary.done.createdAt)) : t('console.backup.noBackup') : '—' }}</b><small v-if="summary?.done" class="mono">{{ summary.done.objectKey }} · {{ summary.done.sizeBytes == null ? '—' : formatNumber(Math.round(summary.done.sizeBytes / 104857.6) / 10) + ' MB' }}</small></div>
+      <div :class="failedActive ? 'is-danger' : 'is-plain'"><span>{{ t('console.backup.lastFailure') }}</span><b>{{ summary ? summary.failed ? fmtRelative(Date.parse(summary.failed.createdAt)) : t('console.backup.noFailure') : '—' }}</b><small v-if="summary?.failed">{{ failedActive ? summary.failed.errorMessage ?? summary.failed.errorCode : t('console.backup.successSince') }}</small></div>
+      <div :class="summary?.settings?.nextRunAt ? 'is-plain' : 'is-warn'"><span>{{ t('console.backup.nextBackup') }}</span><b>{{ summary?.settings ? summary?.settings.nextRunAt ? formatDate(summary?.settings.nextRunAt) : t('console.backup.notEnabled') : '—' }}</b><small v-if="summary?.settings?.nextRunAt">{{ t('console.backup.savedSchedule', { cron: summary?.settings.cronExpression ?? '—', days: summary?.settings.retentionDays || '∞' }) }}</small></div>
+    </section>
+    <div v-if="blocked"><UNotice tone="warn">{{ t('console.backup.reconcile') }}</UNotice><UButton :loading="loading" @click="load(true)">{{ t('console.group.checkLatest') }}</UButton><template v-if="latest"><ConfigComparison kind="backup" :before="{ ...storage, ...schedule }" :after="{ ...storageFrom(latest), ...scheduleFrom(latest) }" /><UButton @click="reconcile(false)">{{ t('console.group.useLatest') }}</UButton><UButton @click="reconcile(true)">{{ t('console.group.keepDraft') }}</UButton></template></div>
+    <UButton v-if="!baseline" :loading="loading" @click="load()">{{ t('console.retry') }}</UButton>
+    <template v-if="baseline">
+      <UCard :title="t('console.backup.storage')" :description="t('console.backup.v3d117d904e')" flush>
+        <template #actions>
+          <EnumChip>{{ t('console.backup.v8597c61e5f') }}</EnumChip>
+          <StatusText v-if="baseline.verified" tone="ok">{{ t('console.backup.verified') }}</StatusText>
+          <StatusText v-else tone="warn">{{ t('console.backup.v675109292d') }}</StatusText>
+          <UButton size="sm" :loading="busy" :disabled="storageDirty || loading || blocked" @click="probe">{{ t('console.backup.probe') }}</UButton>
+          <UButton size="sm" variant="primary" :disabled="!storageDirty || busy || loading || blocked" @click="save('storage')">{{ t('console.save') }}</UButton>
+        </template>
+        <!-- 外部存储凭据独立归属；保存仍由显式按钮执行，阻止原生表单提交。 -->
+        <form id="backup-storage" name="backup-storage" autocomplete="off" novalidate @submit.prevent>
+        <fieldset :disabled="busy || loading"><SettingGrid>
+        <SettingRow id="st-ep" :label="t('console.backup.fields.endpoint')" :description="t('console.backup.v28a6ed959c')" required full>
+          <UInput v-model="storage.endpoint" name="backup-s3-endpoint" type="url" class="is-xl" placeholder="https://<account_id>.r2.cloudflarestorage.com" :aria-label="t('console.backup.fields.endpoint')" mono />
+        </SettingRow>
+        <SettingRow id="st-region" :label="t('console.backup.fields.region')" :description="t('console.backup.va3f33c928b')"><UInput v-model="storage.region" name="backup-s3-region" class="is-wide" :aria-label="t('console.backup.fields.region')" mono /></SettingRow>
+        <SettingRow id="st-bucket" :label="t('console.backup.fields.bucket')" required><UInput v-model="storage.bucket" name="backup-s3-bucket" class="is-wide" :aria-label="t('console.backup.fields.bucket')" mono /></SettingRow>
+        <SettingRow id="st-prefix" :label="t('console.backup.fields.prefix')" :description="t('console.backup.v831da35cad')"><UInput v-model="storage.prefix" name="backup-s3-object-prefix" class="is-wide" :aria-label="t('console.backup.fields.prefix')" mono /></SettingRow>
+        <SettingRow id="st-key" :label="t('console.backup.fields.accessKeyId')" required><UInput v-model="storage.accessKeyId" name="backup-s3-access-key-id" class="is-wide" :aria-label="t('console.backup.fields.accessKeyId')" mono /></SettingRow>
+        <SettingRow id="st-secret" :label="t('console.backup.fields.secret')" required>
+          <UInput v-model="secret" name="backup-s3-secret-access-key" class="is-wide" :type="showSecret ? 'text' : 'password'" autocomplete="new-password" :placeholder="t(baseline!.hasSecretAccessKey ? 'console.backup.secretKeep' : 'console.backup.secretRequired')" :aria-label="t('console.backup.fields.secret')" mono><template #suffix><button type="button" class="bk__eye" :aria-label="showSecret ? t('console.auth.hide') : t('console.auth.show')" @click="showSecret = !showSecret"><EyeOff v-if="showSecret" :size="14" /><Eye v-else :size="14" /></button></template></UInput>
+        </SettingRow>
+        <SettingRow id="st-path" :label="t('console.backup.fields.forcePathStyle')" :description="t('console.backup.vddd9e897d4')"><USwitch v-model="storage.forcePathStyle" :label="t('console.backup.fields.forcePathStyle')" /></SettingRow>
+        </SettingGrid></fieldset>
+        </form>
+      </UCard>
+
+      <UCard :title="t('console.backup.schedule')" :description="t('console.backup.vce3645a804')" flush>
+        <template #actions>
+          <EnumChip>{{ t('console.backup.v8597c61e5f') }}</EnumChip>
+          <UButton size="sm" variant="primary" :disabled="!scheduleDirty || !scheduleValid || busy || loading || blocked" @click="save('schedule')">{{ t('console.save') }}</UButton>
+        </template>
+        <fieldset :disabled="busy || loading"><SettingGrid>
+        <SettingRow id="pl-on" :label="t('console.backup.fields.scheduleEnabled')" :description="ready ? t('console.backup.v695d010426') : t('console.backup.v99ae2d14f2')"><USwitch v-model="schedule.scheduleEnabled" :label="t('console.backup.fields.scheduleEnabled')" :disabled="!ready && !schedule.scheduleEnabled" /></SettingRow>
+        <SettingRow id="pl-cron" :label="t('console.backup.fields.cronExpression')" :description="!scheduleValid ? t('console.backup.cronHint') : (schedule.scheduleEnabled ? t('console.backup.v04958e8e98') : t('console.backup.v1537e88a8a'))" :dimmed="!schedule.scheduleEnabled"><UInput v-model="schedule.cronExpression" class="is-wide" :disabled="!schedule.scheduleEnabled" :aria-label="t('console.backup.fields.cronExpression')" mono /></SettingRow>
+        <SettingRow id="pl-days" :label="t('console.backup.fields.retentionDays')" :description="t('console.backup.v50e9908153')"><UInput :model-value="String(schedule.retentionDays)" type="number" align="end" :unit="t('console.units.days')" unlimited-hint :aria-label="t('console.backup.fields.retentionDays')" mono @update:model-value="v => (schedule.retentionDays = v.trim() ? Number(v) : NaN)" /></SettingRow>
+        <SettingRow id="pl-copies" :label="t('console.backup.fields.retentionCount')" :description="t('console.backup.vfbfdf5b65c')"><UInput :model-value="String(schedule.retentionCount)" type="number" align="end" :unit="t('console.units.copies')" unlimited-hint :aria-label="t('console.backup.fields.retentionCount')" mono @update:model-value="v => (schedule.retentionCount = v.trim() ? Number(v) : NaN)" /></SettingRow>
+        </SettingGrid></fieldset>
+      </UCard>
+
+    </template>
+    <UNotice v-if="recordError || recordsError" tone="danger">{{ recordError || recordsError }}</UNotice>
+    <UNotice v-if="uncertain" tone="warn">{{ t('console.backup.unknownResult') }} <UButton :loading="recordsLoading" @click="checkRecords">{{ t('console.group.checkLatest') }}</UButton><UButton v-if="checked" @click="acknowledge">{{ t('console.backup.checked') }}</UButton></UNotice>
+    <ListPanel :fill="false" height="auto" :title="t('console.backup.records')" :count="records?.page.total" :description="t('console.backup.recordsHint')">
+      <template #actions><UButton variant="primary" size="sm" :disabled="recordBusy || active || !ready || uncertain" @click="createOpen = true">{{ t('console.backup.create') }}</UButton></template>
+      <UTable :columns="columns" :rows="records?.items ?? []" :loading="recordsLoading" :interactive="false">
+        <template #cell-id="{ row }"><span class="mono">{{ row.id }}</span></template><template #cell-status="{ row }"><StatusText :tone="row.status === 'completed' ? 'ok' : row.status === 'failed' ? 'danger' : 'warn'">{{ t('console.backup.status.' + row.status) }}</StatusText><p v-if="row.errorCode" class="faint">{{ row.errorCode }}</p><p v-if="row.status === 'deleting' && row.errorMessage" class="bk__err">{{ row.errorMessage }} · {{ formatDate(row.updatedAt) }}</p></template>
+        <template #cell-objectKey="{ row }"><div class="bk__f"><span v-if="row.status === 'failed'" class="bk__err">{{ row.errorMessage ?? row.errorCode ?? '—' }}</span><span v-else class="mono">{{ row.objectKey }}</span><span v-if="row.privacyStore && row.status === 'completed'" class="faint">{{ t('console.backup.hasPrivacy') }}</span></div></template>
+        <template #cell-sizeBytes="{ row }">{{ row.sizeBytes === null ? t('common.values.unknown') : formatNumber(Math.round(row.sizeBytes / 104857.6) / 10) + ' MB' }}</template>
+        <template #cell-expiresAt="{ row }">{{ row.expiresAt ? formatDate(row.expiresAt) : t('console.backup.noExpiry') }}</template>
+        <template #cell-createdAt="{ row }"><span :title="formatDate(row.createdAt)">{{ fmtRelative(Date.parse(row.createdAt)) }}</span></template>
+        <template #cell-triggerKind="{ row }">{{ t('console.backup.trigger.' + row.triggerKind) }}</template>
+        <template #cell-actions="{ row }"><div class="row-actions"><UMenu v-if="row.status === 'completed' && row.privacyStore" :items="[{ key: 'database', label: t('console.backup.downloadDatabase'), icon: Database }, { key: 'privacyStore', label: t('console.backup.downloadPrivacy'), icon: EyeOff }]" @select="artifact => prepareDownload(row, artifact as BackupArtifact)"><template #trigger="{ toggle, open }"><UIconButton :label="t('console.backup.download')" size="sm" :tone="toneUse" :disabled="recordBusy" :pressed="open" @click="toggle"><Download :size="15" /></UIconButton></template></UMenu><UIconButton v-else :label="t('console.backup.downloadDatabase')" size="sm" :tone="toneUse" :disabled="row.status !== 'completed' || recordBusy" @click="prepareDownload(row, 'database')"><Download :size="15" /></UIconButton><UIconButton :label="t('console.delete')" size="sm" :tone="toneDelete" :disabled="!['completed', 'failed'].includes(row.status) || recordBusy || uncertain" @click="pendingDelete = row"><Trash2 :size="15" /></UIconButton></div></template>
+        <template #empty><UEmpty :title="t('console.backup.empty')" /></template>
+      </UTable><template #footer><UPagination v-model:page="page" v-model:page-size="pageSize" :total="records?.page.total ?? 0" :disabled="recordsLoading" /></template>
+    </ListPanel>
+    <UDialog :open="createOpen" :title="t('console.backup.create')" @close="!recordBusy && (createOpen = false)"><SettingRow id="backup-expiry" :label="t('console.backup.fields.expiresInDays')" :description="t('console.backup.retentionHint')"><UInput :model-value="Number.isFinite(expiresInDays) ? String(expiresInDays) : ''" type="number" min="0" :aria-label="t('console.backup.fields.expiresInDays')" @update:model-value="value => expiresInDays = value.trim() ? Number(value) : NaN" /></SettingRow><UNotice v-if="recordError" tone="danger">{{ recordError }}</UNotice><template #footer><UButton :disabled="recordBusy" @click="createOpen = false">{{ t('console.cancel') }}</UButton><UButton variant="primary" :loading="recordBusy" :disabled="uncertain || !validCount(expiresInDays)" @click="run('create')">{{ t('console.backup.create') }}</UButton></template></UDialog>
+    <UDialog :open="!!pendingDelete" :title="t('console.backup.delete')" @close="!recordBusy && (pendingDelete = null)"><UNotice tone="warn">{{ t('console.backup.deleteHint') }}</UNotice><p class="mono">{{ pendingDelete?.objectKey }}</p><UNotice v-if="recordError" tone="danger">{{ recordError }}</UNotice><template #footer><UButton :disabled="recordBusy" @click="pendingDelete = null">{{ t('console.cancel') }}</UButton><UButton variant="danger" :loading="recordBusy" :disabled="uncertain" @click="run('delete')">{{ t('console.delete') }}</UButton></template></UDialog>
+    <UDialog :open="!!download" :title="t('console.backup.download')" @close="download = null"><p>{{ t('console.backup.downloadHint') }}</p><a v-if="downloadValid && download" :href="download.url" target="_blank" rel="noreferrer noopener" :download="download.fileName">{{ download.fileName }}</a><UNotice v-else tone="warn">{{ t('console.backup.downloadExpired') }}</UNotice><template #footer><UButton @click="download = null">{{ t('console.close') }}</UButton></template></UDialog>
+  </div></div>
+</template>
+<style scoped>
+.bk { width: 100%; display: grid; gap: var(--space-4); align-content: start; }
+.bk__g { margin-top: var(--space-3); }
+.bk__eye { display: grid; place-items: center; border: 0; background: none; color: var(--text-3); cursor: pointer; }
+.bk__f { display: grid; line-height: 1.35; }
+.bk__f .faint { font-size: var(--text-xs); }
+fieldset { border: 0; margin: 0; padding: 0; min-width: 0; } pre { max-height: 240px; overflow: auto; font-size: var(--text-xs); }
+.bk__err { color: var(--danger); font-size: var(--text-sm); }
+/* 状态摘要：按状态着色的面板（成功绿、待处理黄、失败红，普通信息用浅填充） */
+.bk__sum { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-3); }
+.bk__sum > div { display: grid; gap: 4px; align-content: start; padding: var(--space-3) var(--space-4); border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--shadow-1); }
+.bk__sum > div > span { font-size: var(--text-sm); color: var(--text-2); }
+.bk__sum b { font-size: 16px; font-weight: 650; }
+.bk__sum small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-xs); color: var(--text-2); }
+.bk__sum .is-ok { background: var(--ok-soft); }
+.bk__sum .is-ok b { color: var(--ok); }
+.bk__sum .is-warn { background: var(--warn-soft); }
+.bk__sum .is-warn b { color: var(--warn); }
+.bk__sum .is-danger { background: var(--danger-soft); }
+.bk__sum .is-danger b, .bk__sum .is-danger small { color: var(--danger); }
+</style>
+

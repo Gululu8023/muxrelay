@@ -1,0 +1,97 @@
+<script setup lang="ts">
+import { useDebouncedSearch } from '@/composables/useDebouncedSearch'
+import { Pencil, Search } from '@lucide/vue'
+import { computed, ref, watch, onScopeDispose } from 'vue'
+import { ACTION_TONE, UButton, UEmpty, UIconButton, UInput, UNotice, UPagination, USelect, USwitch, UTable } from '@/ui'
+import type { TableColumn } from '@/ui'
+import { getGuardCandidates, getGuardRules, getGuardSettings, saveGuardSettings } from '@/api/modules/guard'
+import type { GuardPolicy } from '@/api/modules/guard'
+import { operationError } from '@/utils/errors'
+import { useRemoteData } from '@/composables/useRemoteData'
+import { useToast } from '@/composables/useToast'
+import { useGuardState } from './state'
+import { t, formatNumber } from '@/i18n'
+import ListPanel from '@/patterns/ListPanel.vue'
+import ListToolbar from '@/patterns/ListToolbar.vue'
+import GuardCandidateDialog from './GuardCandidateDialog.vue'
+const state = useGuardState(), toast = useToast(), search = ref(''), category = ref(''), source = ref(''), page = ref(1), pageSize = ref(20)
+const candidate = ref<number | null>(null), busy = ref(false), actionError = ref(''), needsCheck = ref(false), controller = new AbortController()
+onScopeDispose(() => controller.abort())
+const { query: searchQuery, submit: submitSearch } = useDebouncedSearch(search)
+watch([searchQuery, category, source, pageSize], () => { page.value = 1 })
+const { data, loading, error, refresh } = useRemoteData(async signal => {
+  void state.asOf.value
+  const value = await getGuardRules({ page: page.value, pageSize: pageSize.value, search: searchQuery.value.trim() || undefined, category: category.value || undefined, source: source.value || undefined }, { signal, silent: true })
+  if (!signal.aborted) needsCheck.value = false
+  return value
+})
+const columns = computed<TableColumn[]>(() => [
+  { key: 'name', label: t('console.guard.ruleFields.name'), width: '34%' },
+  { key: 'category', label: t('console.guard.ruleFields.category'), width: '120px', kind: 'tag' },
+  { key: 'weight', label: t('console.guard.ruleFields.weight'), width: '140px', kind: 'number' },
+  { key: 'traits', label: t('console.guard.ruleFields.effect'), width: '160px', kind: 'tag' },
+  { key: 'source', label: t('console.guard.ruleFields.source'), width: '96px', kind: 'tag' },
+  { key: 'enabled', label: t('console.guard.ruleFields.enabled'), width: '70px', kind: 'tag' },
+  { key: 'actions', label: '', width: '56px', kind: 'actions' },
+])
+async function toggle(row: GuardPolicy['rules'][number], value: boolean) {
+  if (busy.value || loading.value || needsCheck.value || !data.value) return
+  const revision = data.value.configRevision, signal = controller.signal; busy.value = true; actionError.value = ''
+  try {
+    const settings = await getGuardSettings({ signal, silent: true })
+    if (signal.aborted) return
+    if (settings.configRevision !== revision) { actionError.value = t('console.conflict'); needsCheck.value = true; return }
+    const config = settings.config
+    config.disabledRules = value ? config.disabledRules.filter(id => id !== row.id) : [...new Set([...config.disabledRules, row.id])]
+    await saveGuardSettings({ configRevision: revision, config }, { signal, silent: true })
+    if (!signal.aborted) { toast.push(t('console.saved'), 'success'); refresh(); state.refresh() }
+  } catch (cause) { if (!signal.aborted) { actionError.value = operationError(cause); needsCheck.value = true } }
+  finally { if (!signal.aborted) busy.value = false }
+}
+async function editMetadata(row: GuardPolicy['rules'][number]) {
+  if (busy.value) return
+  const signal = controller.signal; busy.value = true; actionError.value = ''
+  try {
+    const value = await getGuardCandidates({ page: 1, pageSize: 1, status: 'published', ruleId: row.id }, { signal, silent: true })
+    if (signal.aborted) return
+    if (value.total !== 1) { actionError.value = t('console.guard.ruleChanged'); return }
+    candidate.value = value.items[0]!.id
+  } catch (cause) { if (!signal.aborted) actionError.value = operationError(cause) }
+  finally { if (!signal.aborted) busy.value = false }
+}
+</script>
+<template><div class="rules">
+  <UNotice v-if="error || actionError" tone="danger">{{ error || actionError }}</UNotice>
+  <UNotice v-if="needsCheck" tone="warn">{{ t('console.guard.recheckOperation') }} <UButton :loading="loading" @click="refresh">{{ t('console.group.checkLatest') }}</UButton></UNotice>
+  <ListPanel><template #toolbar><ListToolbar><template #filters>
+    <UInput v-model="search" @keydown.enter="submitSearch" :placeholder="t('console.guard.ruleSearch')" :aria-label="t('console.guard.ruleSearch')" clearable><template #icon><Search :size="14" /></template></UInput>
+    <USelect v-model="source" :options="['', 'builtin', 'custom'].map(value => ({ value, label: t('console.guard.ruleSource.' + (value || 'all')) }))" :aria-label="t('console.guard.ruleFields.source')" />
+    <USelect v-model="category" :options="[{ value: '', label: t('console.guard.allCategories') }, ...(data?.categories ?? []).map(value => ({ value, label: value }))]" :aria-label="t('console.guard.ruleFields.category')" />
+  </template></ListToolbar></template>
+  <UNotice v-if="data && !data.localTerminationEnabled" tone="info" class="gr__notice">{{ t('console.guard.v478252ed16') }}</UNotice>
+  <UTable :columns="columns" :rows="data?.items ?? []" :loading="loading" :interactive="false">
+    <template #cell-name="{ row }"><div class="gr__name"><b>{{ row.name || row.id }}</b><span class="faint">{{ row.summary }}</span></div></template>
+    <template #cell-category="{ row }"><span class="gr__chip is-neutral" :title="row.category">{{ row.category }}</span></template>
+    <template #cell-weight="{ row }"><span class="gr__weight"><span class="mono">{{ formatNumber(row.weight) }}</span><i class="gr__bar"><i :style="{ width: Math.min(100, row.weight) + '%' }" /></i></span></template>
+    <template #cell-traits="{ row }"><div class="gr__traits"><span v-if="row.localTermination" class="gr__chip is-neutral is-strict" :title="t('console.guard.v5d856c0606')"><i class="gr__dot" />{{ t('console.settings.affinity.strict') }}</span><span v-if="row.signalOnly" class="gr__chip is-neutral" :title="t('console.guard.signalOnly')">{{ t('console.guard.vf9ef695d77') }}</span><span v-if="row.observationOnly" class="gr__chip is-neutral" :title="t('console.guard.observationOnly')">{{ t('console.guard.vf262badacb') }}</span><span v-if="!row.localTermination && !row.signalOnly && !row.observationOnly" class="gr__chip is-neutral">{{ t('console.guard.vde907d10df') }}</span></div></template>
+    <template #cell-source="{ row }"><span class="gr__chip is-neutral">{{ t('console.guard.ruleSource.' + row.source) }}</span></template>
+    <template #cell-enabled="{ row }"><USwitch :model-value="row.enabled" :disabled="busy || loading || needsCheck" :label="row.name || row.id" @update:model-value="value => toggle(row, value)" /></template>
+    <template #cell-actions="{ row }"><UIconButton v-if="row.source === 'custom'" :label="t('console.guard.editMetadata')" size="sm" :tone="ACTION_TONE.edit" :disabled="busy" @click="editMetadata(row)"><Pencil :size="15" /></UIconButton></template>
+    <template #empty><UEmpty :title="t('console.guard.noRules')" :hint="t('console.guard.v5b106073e5')" /></template>
+  </UTable><template #footer><UPagination v-model:page="page" v-model:page-size="pageSize" :total="data?.total ?? 0" :disabled="loading" /></template></ListPanel>
+  <GuardCandidateDialog :id="candidate" metadata-only @close="candidate = null" @saved="refresh(); state.refresh()" />
+</div></template>
+<style scoped>
+.gr__notice { margin: var(--space-3); }
+.gr__name { display: grid; line-height: 1.4; min-width: 0; }
+.gr__name .faint { font-size: var(--text-xs); overflow: hidden; text-overflow: ellipsis; }
+.gr__traits { display: inline-flex; gap: 4px; }
+.gr__dot { width: 6px; height: 6px; margin-right: 5px; border-radius: 50%; background: var(--danger-solid); }
+.gr__chip.is-neutral.is-strict { color: var(--text); }
+.gr__chip { display: inline-flex; align-items: center; height: 22px; padding: 0 9px; border-radius: var(--radius-pill); font-size: var(--text-xs); font-weight: 600; white-space: nowrap; background: var(--tint-bg); color: var(--tint-fg); }
+.gr__chip.is-neutral { background: var(--surface-2); color: var(--text-2); }
+.gr__weight { display: inline-flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.gr__bar { display: block; width: 56px; height: 4px; border-radius: 2px; background: var(--surface-2); overflow: hidden; }
+.gr__bar > i { display: block; height: 100%; background: var(--accent); }
+.rules { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: var(--space-3); }
+</style>

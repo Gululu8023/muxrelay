@@ -1,0 +1,51 @@
+/*
+ * 登录类页面的卡片（管理员登录、密钥用量查询输入页）共用样式，以 <style scoped src> 引入。
+ * 卡片不用控制台的不透明白卡：在带色温、有光晕的背景上，纯白卡片像外来者。
+ * 也不能完全透明（会和背景融成一片）：用「表面色混入少量强调色」的实色底，自上而下由浅到略深，只留约 8% 透明度
+ * 让背后的光晕隐约透出；加发丝级渐变描边（左上带强调色），阴影带一点强调色；
+ * 输入框同样半透明，聚焦时才变实。浅色、深色都只引用主题令牌。
+ * 点缀（只在卡片上，背景节点不再垫卡片）：
+ *  - ::before 内部渐变：右上角一团强调色、左下角一团淡蓝，让卡片本身有光源方向；
+ *  - ::after 星点：右上与左下两组四角星 + 小圆点，用遮罩画形状、强调色填充（随主题变化），缓慢闪烁；
+ *    只放在角落，不压住标题与输入框。「减少动态效果」时不闪烁。
+ */
+.auth-card {
+  --card-top: color-mix(in srgb, color-mix(in srgb, var(--surface) 93%, var(--accent)) 92%, transparent);
+  --card-bottom: color-mix(in srgb, color-mix(in srgb, var(--surface) 78%, var(--accent)) 92%, transparent);
+  position: relative; isolation: isolate; overflow: hidden; display: grid; gap: var(--space-5); padding: 32px;
+  border: 1px solid transparent; border-radius: 14px;
+  background:
+    linear-gradient(180deg, var(--card-top), var(--card-bottom)) padding-box,
+    linear-gradient(140deg, color-mix(in srgb, var(--accent) 55%, transparent), color-mix(in srgb, var(--line) 60%, transparent) 40%, color-mix(in srgb, var(--accent) 25%, transparent)) border-box;
+  backdrop-filter: blur(20px) saturate(1.15); -webkit-backdrop-filter: blur(20px) saturate(1.15);
+  box-shadow: 0 30px 60px -30px color-mix(in srgb, var(--accent) 45%, transparent), 0 1px 0 0 color-mix(in srgb, var(--surface) 80%, transparent) inset;
+}
+.auth-card::before {
+  content: ''; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+  background:
+    radial-gradient(420px 260px at 100% 0%, color-mix(in srgb, var(--accent) 22%, transparent), transparent 70%),
+    radial-gradient(360px 220px at 0% 100%, color-mix(in srgb, var(--c-blue-solid) 12%, transparent), transparent 70%);
+}
+.auth-card::after {
+  --star: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 0C12.8 8 16 11.2 24 12C16 12.8 12.8 16 12 24C11.2 16 8 12.8 0 12C8 11.2 11.2 8 12 0Z'/%3E%3C/svg%3E");
+  --dot: radial-gradient(circle, #000 45%, transparent 55%);
+  content: ''; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+  background: var(--accent);
+  -webkit-mask-image: var(--star), var(--star), var(--star), var(--dot), var(--dot), var(--dot), var(--dot), var(--star), var(--dot), var(--dot);
+  mask-image: var(--star), var(--star), var(--star), var(--dot), var(--dot), var(--dot), var(--dot), var(--star), var(--dot), var(--dot);
+  -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat;
+  -webkit-mask-position: 90% 7%, 80% 15%, 95% 21%, 72% 5%, 97% 11%, 86% 27%, 66% 13%, 5% 94%, 12% 87%, 3% 82%;
+  mask-position: 90% 7%, 80% 15%, 95% 21%, 72% 5%, 97% 11%, 86% 27%, 66% 13%, 5% 94%, 12% 87%, 3% 82%;
+  -webkit-mask-size: 16px 16px, 9px 9px, 7px 7px, 4px 4px, 3px 3px, 4px 4px, 3px 3px, 11px 11px, 3px 3px, 4px 4px;
+  mask-size: 16px 16px, 9px 9px, 7px 7px, 4px 4px, 3px 3px, 4px 4px, 3px 3px, 11px 11px, 3px 3px, 4px 4px;
+  opacity: 0.75; animation: auth-twinkle 4.5s ease-in-out infinite alternate;
+}
+@keyframes auth-twinkle { from { opacity: 0.35; } to { opacity: 0.85; } }
+@media (prefers-reduced-motion: reduce) { .auth-card::after { animation: none; } }
+
+.auth-card :deep(.u-input) { height: 40px; background: color-mix(in srgb, var(--surface) 72%, transparent); border-color: color-mix(in srgb, var(--accent) 16%, var(--line-strong)); }
+.auth-card :deep(.u-input:focus-within) { background: var(--surface); }
+.auth-card__eye { display: grid; place-items: center; padding: 0; border: 0; background: none; color: var(--text-3); cursor: pointer; }
+.auth-card__eye:hover { color: var(--text); }
+.auth-card__submit { height: 40px; justify-content: center; font-size: var(--text-md); box-shadow: 0 12px 24px -14px color-mix(in srgb, var(--accent) 70%, transparent); }
+.auth-card__submit:disabled { box-shadow: none; }

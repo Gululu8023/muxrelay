@@ -1,0 +1,15 @@
+MuxRelay
+Copyright 2026 Gululu8023 and MuxRelay contributors
+
+This product is derived from codex-proxy-rs
+(https://github.com/zyycn/codex-proxy-rs) by zyycn, licensed under the
+Apache License, Version 2.0, and has been substantially modified.
+
+This product includes the following third-party components. Their license
+texts and notices are in the licenses/ directory:
+
+- Veil (https://github.com/Mouseww/veil), Apache License 2.0, built from
+  source with a compatibility patch. See licenses/veil/.
+- Prompt guard rules, context rules and review prompts adapted from
+  codex2api (https://github.com/james-6-23/codex2api), MIT License.
+  See licenses/codex2api/.

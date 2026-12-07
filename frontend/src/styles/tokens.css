@@ -1,0 +1,228 @@
+/*
+ * 设计令牌。组件只引用语义令牌（--bg、--surface、--text、--accent 等），
+ * 明暗切换由主题单例统一应用，页面不重复定义这些角色。
+ *
+ * 运行时由 theme/useTheme.ts 写入：
+ *   html[data-theme]    light | dark
+ *   html[data-density]  standard
+ *   html[data-radius]   md
+ *   --accent / --accent-contrast   固定强调色及其上的文字色
+ */
+
+:root {
+  /* 圆角：基准值随 data-radius 变化，组件只用 sm/md/lg/pill */
+  --radius-base: 8px;
+  --radius-sm: calc(var(--radius-base) * 0.6);
+  --radius-md: var(--radius-base);
+  --radius-lg: calc(var(--radius-base) * 1.6);
+  --radius-pill: 999px;
+
+  /* 密度：控件高度、表格行高、间距 */
+  --control-h: 32px;
+  --row-h: 48px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 28px;
+  --pad-card: var(--space-4);
+
+  /* 字体 */
+  --font-sans: 'Inter Variable', system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --font-mono: 'JetBrains Mono Variable', ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  /* 字号一律整数：小数字号在 Windows 100%/150% 缩放下会让中文字形落在半像素上而发虚。
+     档位与业务 UI 一致：基础 13，sm 12，xs 11 */
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-md: 13px;
+  --text-lg: 16px;
+  --text-xl: 20px;
+  --text-page: 32px;
+  --text-num: 26px;
+
+  /* 标题体系：卡片 / 分段 / 说明 / 提示，全站统一，组件不得自定字号。
+     层级逐级递减：页面标题 32 > 卡片标题 18 > 页面说明 16 > 说明 13，说明不得大于卡片标题 */
+  --fs-title: 18px;
+  --fw-title: 700;
+  --fs-section: 12px;
+  --fs-desc: 13px;
+  --fs-hint: 11px;
+
+  /* 单元格语言：次要文字与行内数值 */
+  --cell-muted: var(--text-3);
+  --cell-text: var(--text-2);
+  --row-h-2: 64px; /* 双行档：名称有第二行或有上下两行数据的列表（账号、密钥、分组、代理） */
+  --row-h-account: var(--row-h-2);
+
+  /* 动效 */
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --dur-fast: 120ms;
+  --dur: 180ms;
+
+  /* 布局 */
+  --sidebar-w: 248px;
+  --sidebar-w-collapsed: 68px;
+  --topbar-h: 52px;
+  --drawer-w: 440px;
+  /* 展开区底色：带一点强调色，与隔行灰底区分；表格行展开、状态条展开等所有展开区共用，内放白底小面板（ExpandSection） */
+  --expand-bg: color-mix(in srgb, var(--accent) 5%, var(--surface));
+
+  /* 层级 */
+  --z-sticky: 10;
+  --z-drawer: 40;
+  --z-overlay: 60;
+  --z-toast: 80;
+
+  /* 强调色派生：主题单例提供 --accent 与 --accent-contrast */
+  --accent: #0d9488;
+  --accent-contrast: #ffffff;
+  --accent-hover: color-mix(in oklab, var(--accent) 88%, black);
+  --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
+  --accent-soft-strong: color-mix(in srgb, var(--accent) 22%, transparent);
+  --focus-ring: color-mix(in srgb, var(--accent) 55%, transparent);
+
+  /* 厂商标识色：只用于小图标与图表系列，不承担状态语义 */
+  --brand-openai: #10a37f;
+  --brand-anthropic: #d97757;
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+  /* 中性表面分 4 档，相邻两档必须看得出差别（旧值页面底 #f5f6fa 与灰面板 #f1f3f8 几乎同色，
+     放在页面上的分段控件、灰面板里的彩色图标块都因此「消失」）：
+       页面底 bg → 卡片 surface（白）→ 卡片内面板 surface-2 → 控件轨道 track（分段、开关底，另加 1px 描边） */
+  /* 色温：中性表面混入少量强调色（随主题强调色变化），整页有统一的色调倾向，不是冷冰冰的纯蓝灰 */
+  --bg: color-mix(in srgb, var(--accent) 4%, #edf0f5);
+  --surface: #ffffff;
+  --surface-2: color-mix(in srgb, var(--accent) 3%, #f4f6f9);
+  --track: color-mix(in srgb, var(--accent) 5%, #e7eaf0);
+  --surface-hover: color-mix(in srgb, var(--accent) 5%, #eef1f5);
+  /* 表格隔行差色：介于表面与悬停之间，悬停仍能在两种行上看出 */
+  --row-alt: color-mix(in srgb, var(--accent) 3%, #f6f8fa);
+  --line: #e2e6ee;
+  /* 输入框、分段轨道等需要看清边界的描边 */
+  --line-strong: #c4cad7;
+  /* 文字三档：正文用于所有「值」；次要用于标签、表头、单位（约 8:1）；
+     弱化只用于占位符、禁用、时间戳等可忽略信息（约 4.7:1，仍达到正文可读下限，不再用 3:1 的浅灰承载要读的内容） */
+  --text: #171a26;
+  --text-2: #4b5263;
+  --text-3: #6b7385;
+  --accent-text: color-mix(in oklab, var(--accent) 82%, black);
+  --shadow-1: 0 1px 2px rgb(16 24 40 / 5%);
+  --shadow-2: 0 8px 28px rgb(16 24 40 / 10%), 0 1px 3px rgb(16 24 40 / 6%);
+  --scrim: rgb(16 24 40 / 28%);
+
+  /* 色阶沿用 Ant Design 调色板：
+     solid=第 6 阶（小面积实色），text=第 7 阶（浅色）/第 8 阶（深色），
+     淡底=surface 混入 solid 的 8%（浅）/18%（深），边框 40%/46%。
+     语义色 ok/warn/danger/info 种子 #12B981 #F59E0B #EF4444 #5983F4；其余为预设色相，供头像、套餐、分组等取色。 */
+  --c-ok-solid: #12b981;
+  --c-ok-text: #07946a;
+  --c-warn-solid: #f59e0b;
+  --c-warn-text: #cf7c00;
+  --c-danger-solid: #ef4444;
+  --c-danger-text: #c92e34;
+  --c-info-solid: #5983f4;
+  --c-info-text: #4061cf;
+  --c-blue-solid: #1677ff;
+  --c-blue-text: #0958d9;
+  --c-cyan-solid: #13c2c2;
+  --c-cyan-text: #08979c;
+  --c-green-solid: #52c41a;
+  --c-green-text: #389e0d;
+  --c-orange-solid: #fa8c16;
+  --c-orange-text: #d46b08;
+  --c-purple-solid: #722ed1;
+  --c-purple-text: #531dab;
+  --c-red-solid: #f5222d;
+  --c-red-text: #cf1322;
+  --cmix: 8%;
+  --cmix-border: 40%;
+  --tile-mix: 14%;
+
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: color-mix(in srgb, var(--accent) 4%, #0b0d12);
+  --surface: #13161d;
+  --surface-2: color-mix(in srgb, var(--accent) 4%, #1a1e27);
+  --track: color-mix(in srgb, var(--accent) 6%, #222733);
+  --surface-hover: #212632;
+  --row-alt: #181b23;
+  --line: #262b37;
+  --line-strong: #353c4b;
+  --text: #e8eaf1;
+  --text-2: #aab1c0;
+  --text-3: #858da0;
+  --accent-text: color-mix(in oklab, var(--accent) 72%, white);
+  --shadow-1: none;
+  --shadow-2: 0 12px 36px rgb(0 0 0 / 55%), 0 0 0 1px rgb(255 255 255 / 5%);
+  --scrim: rgb(0 0 0 / 55%);
+
+  --c-ok-solid: #12a172;
+  --c-ok-text: #56cb9c;
+  --c-warn-solid: #d38a0e;
+  --c-warn-text: #f3c559;
+  --c-danger-solid: #ce3d3e;
+  --c-danger-text: #f39993;
+  --c-info-solid: #4f73d4;
+  --c-info-text: #a5c0f4;
+  --c-blue-solid: #1668dd;
+  --c-blue-text: #65a9f4;
+  --c-cyan-solid: #13a8a9;
+  --c-cyan-text: #58d1ca;
+  --c-green-solid: #49aa1a;
+  --c-green-text: #8fd460;
+  --c-orange-solid: #d77a17;
+  --c-orange-text: #f3b865;
+  --c-purple-solid: #642ab6;
+  --c-purple-text: #ab7ae1;
+  --c-red-solid: #d3202b;
+  --c-red-text: #f37371;
+  --cmix: 18%;
+  --tile-mix: 24%;
+  --cmix-border: 46%;
+}
+
+/* 状态色与取色类：全部由上面的色阶派生，不随强调色变化 */
+:root {
+  --ok: var(--c-ok-text); --ok-solid: var(--c-ok-solid);
+  --warn: var(--c-warn-text); --warn-solid: var(--c-warn-solid);
+  --danger: var(--c-danger-text); --danger-solid: var(--c-danger-solid);
+  --info: var(--c-info-text); --info-solid: var(--c-info-solid);
+  --ok-soft: color-mix(in srgb, var(--c-ok-solid) var(--cmix), var(--surface));
+  --warn-soft: color-mix(in srgb, var(--c-warn-solid) var(--cmix), var(--surface));
+  --danger-soft: color-mix(in srgb, var(--c-danger-solid) var(--cmix), var(--surface));
+  --info-soft: color-mix(in srgb, var(--c-info-solid) var(--cmix), var(--surface));
+}
+/* 取色类必须自带派生值：自定义属性里的 var() 在声明处求值，写在 :root 会拿不到元素上的色相 */
+[class*='tint-'] {
+  --tint-bg: color-mix(in srgb, var(--tint-solid) var(--cmix), var(--surface));
+  --tint-fg: var(--tint-text);
+}
+/* 头像、套餐、分组等按色相名取色：class="tint-blue" */
+.tint-blue { --tint-solid: var(--c-blue-solid); --tint-text: var(--c-blue-text); }
+.tint-cyan { --tint-solid: var(--c-cyan-solid); --tint-text: var(--c-cyan-text); }
+.tint-green { --tint-solid: var(--c-green-solid); --tint-text: var(--c-green-text); }
+.tint-orange { --tint-solid: var(--c-orange-solid); --tint-text: var(--c-orange-text); }
+.tint-purple { --tint-solid: var(--c-purple-solid); --tint-text: var(--c-purple-text); }
+.tint-red { --tint-solid: var(--c-red-solid); --tint-text: var(--c-red-text); }
+
+:root[data-density='compact'] {
+  --control-h: 28px;
+  --row-h: 40px;
+  --row-h-2: 56px;
+  --pad-card: var(--space-3);
+}
+:root[data-density='relaxed'] {
+  --control-h: 36px;
+  --row-h: 56px;
+  --row-h-2: 72px;
+  --pad-card: var(--space-5);
+}
+
+:root[data-radius='sm'] { --radius-base: 4px; }
+:root[data-radius='md'] { --radius-base: 8px; }
+:root[data-radius='lg'] { --radius-base: 12px; }

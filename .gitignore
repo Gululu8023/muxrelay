@@ -1,0 +1,70 @@
+# Rust
+/backend/**/target/
+*.profraw
+*.profdata
+
+# Frontend
+/frontend/**/node_modules/
+/frontend/**/dist/
+*.tsbuildinfo
+
+# Release artifacts
+/dist/
+
+# Runtime data
+/.runtime/
+*.log
+
+# Only reviewed distribution files are versioned from deploy/.
+# Instance configuration and private deployment experiments stay local.
+/deploy/*
+!/deploy/Dockerfile
+!/deploy/Dockerfile.dockerignore
+!/deploy/README.md
+!/deploy/compose.yaml
+!/deploy/config.example.yaml
+!/deploy/install.sh
+
+# Build support scripts are reviewed source, not a home for local experiments.
+/scripts/*
+!/scripts/prepare-veil.sh
+!/scripts/prepare-veil.ps1
+!/scripts/patches/
+/scripts/patches/*
+!/scripts/patches/veil-library.patch
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+
+# Editors and operating systems
+/.idea/
+/.vscode/
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+
+# Personal runbooks, validation output, and machine-specific tool settings.
+/.local/
+/dev.ps1
+/.codex/
+/.mcp.json
+/.aws/
+/.ssh/
+/local.yaml
+/local.yml
+
+# Local tools and worktrees
+/.deps/
+/.codegraph/
+/.playwright-cli/
+/.codex-ws-audit/
+/.reasonix/
+/.claude
+/.worktrees/
+/worktrees/
+/.cargo/
+*.tmp

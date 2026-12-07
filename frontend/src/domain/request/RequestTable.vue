@@ -1,0 +1,264 @@
+<script setup lang="ts">
+import { CornerDownRight, RotateCw } from '@lucide/vue'
+import { UEmpty, UPopover, UTable, UValue } from '@/ui'
+import type { TableColumn } from '@/ui'
+import type { UsageListRecord } from '@/api/modules/usage'
+import { formatMoney, formatNumber, t } from '@/i18n'
+import { fmtCompact, fmtDateTime, fmtMs, fmtPercent } from '@/utils/format'
+import PlatformCell from '@/domain/shared/PlatformCell.vue'
+import PlanTag from '@/domain/shared/PlanTag.vue'
+import StatusText from '@/domain/shared/StatusText.vue'
+import RequestCostDetails from './RequestCostDetails.vue'
+import RequestLatencyDetails from './RequestLatencyDetails.vue'
+import { cacheRate as recordedCacheRate, count, milliseconds, outcomeLabel } from './requestColumns'
+const props = withDefaults(defineProps<{ columns: TableColumn[], rows: UsageListRecord[], loading?: boolean, sortKey?: string | null, sortDir?: 'asc' | 'desc' }>(), { sortKey: null, sortDir: 'desc' })
+const emit = defineEmits<{ rowClick: [row: UsageListRecord], sort: [key: string] }>()
+type Transport = 'sse' | 'ws' | 'http' | 'unknown'
+const TRANSPORT: Record<Transport, string> = { sse: 'SSE', ws: 'WS', http: 'HTTP', unknown: '—' }
+const TRANSPORT_TINT: Record<Transport, string> = { sse: 'tint-cyan', ws: 'tint-purple', http: '', unknown: '' }
+const EFFORT_TINT: Record<string, string> = { minimal: 'tint-cyan', low: 'tint-cyan', medium: 'tint-blue', high: 'tint-orange', xhigh: 'tint-purple', max: 'tint-purple' }
+const transportOf = (value: string | null): Transport => value === 'http_sse' ? 'sse' : value === 'websocket' ? 'ws' : value === 'http_json' ? 'http' : 'unknown'
+function extra(row: UsageListRecord) { return {
+  outcome: row.logicalOutcome, retries: Math.max(0, row.attemptCount - 1), upstreamModel: row.upstreamModel && row.upstreamModel !== row.requestedModel ? row.upstreamModel : null,
+  effort: row.reasoningEffort, reasoning: row.thinkingMode === 'enabled' || row.thinkingMode === 'adaptive', fast: row.speed === 'fast',
+  clientTransport: transportOf(row.clientTransport), upstreamTransport: transportOf(row.upstreamTransport), endpoint: row.route,
+  cacheWrite: row.tokenDetails.cacheWriteInputTokens, clientIp: row.clientIp, userAgent: row.userAgent,
+} }
+const n = (value: number | null | undefined) => value == null ? '—' : formatNumber(value)
+const tokenCompact = (value: number | null | undefined) => value == null ? '—' : fmtCompact(value)
+const accountLabel = (row: UsageListRecord) => row.authenticationKind === 'oauth' ? row.accountEmail ?? row.accountName ?? row.accountId ?? '—' : row.accountName ?? row.accountId ?? '—'
+const failed = (row: UsageListRecord) => row.logicalOutcome === 'failed'
+const hasIssue = (row: UsageListRecord) => failed(row) || row.logicalOutcome === 'incomplete'
+const status = (row: UsageListRecord) => row.clientStatusCode ?? row.upstreamStatusCode
+const resultTone = (row: UsageListRecord) => hasIssue(row) ? (status(row) ?? 0) >= 500 ? 'danger' : 'warn' : row.logicalOutcome === 'succeeded' ? 'ok' : 'neutral'
+const issueTone = (row: UsageListRecord) => (status(row) ?? 0) >= 500 ? 'danger' : 'warn'
+const issueOf = (row: UsageListRecord) => ({ source: row.errorOrigin, code: row.errorCode, text: row.errorMessage ?? t('console.requests.unknownError') })
+const retryTitle = (row: UsageListRecord) => t('console.requests.retryOutcome', { count: extra(row).retries, outcome: outcomeLabel(row.logicalOutcome) })
+const sourceLabel = (source: string) => t('console.requests.origins.' + source)
+const cacheRate = (row: UsageListRecord) => { const rate = recordedCacheRate(row); return rate == null ? null : rate * 100 }
+function tokenBreakdown(row: UsageListRecord) {
+  const tokens = row.tokenDetails, openai = row.provider === 'openai'
+  // 账本输入已归一化为包含缓存读写的总输入；仅在三项均已知时还原 Anthropic 原生普通输入。
+  const input = openai ? tokens.inputTokens : tokens.inputTokens !== null && tokens.cachedInputTokens !== null && tokens.cacheWriteInputTokens !== null ? tokens.inputTokens - tokens.cachedInputTokens - tokens.cacheWriteInputTokens : null
+  return { openai, input, cacheRead: tokens.cachedInputTokens, cacheWrite: tokens.cacheWriteInputTokens, output: tokens.outputTokens, reasoning: tokens.reasoningOutputTokens, total: tokens.totalTokens }
+}
+// 总输入含缓存读写、输出含推理；五项均已知且拆分后不为负时才画互斥占比条，未知不按 0 补。
+function tokenMix(row: UsageListRecord) {
+  const k = row.tokenDetails
+  if ([k.inputTokens, k.cachedInputTokens, k.cacheWriteInputTokens, k.outputTokens, k.reasoningOutputTokens].some(value => value === null)) return []
+  const parts = [
+    { key: 'input', label: t('console.requests.v05f47276aa'), value: k.inputTokens! - k.cachedInputTokens! - k.cacheWriteInputTokens!, tone: 'var(--accent)' },
+    { key: 'cacheRead', label: t('console.pricing.prices.cacheRead'), value: k.cachedInputTokens!, tone: 'var(--info-solid)' },
+    { key: 'cacheWrite', label: t('console.pricing.prices.cacheWrite'), value: k.cacheWriteInputTokens!, tone: 'var(--line-strong)' },
+    { key: 'output', label: t('console.pricing.prices.output'), value: k.outputTokens! - k.reasoningOutputTokens!, tone: 'var(--warn-solid)' },
+    { key: 'reasoning', label: t('console.requests.v132411ba41'), value: k.reasoningOutputTokens!, tone: 'var(--text-3)' },
+  ]
+  const sum = parts.reduce((acc, part) => acc + part.value, 0)
+  if (sum <= 0 || parts.some(part => part.value < 0)) return []
+  return parts.filter(part => part.value > 0).map(part => ({ ...part, pct: part.value / sum * 100 }))
+}
+function latencyTone(value: number | null | undefined, kind: 'ttft' | 'total') { if (value == null) return null; const [a,b,c] = kind === 'ttft' ? [1500,4000,8000] : [15000,35000,60000]; return value < a! ? 'good' : value < b! ? 'warn' : value < c! ? 'slow' : 'critical' }
+const fmtNullableMs = (value: number | null | undefined) => value == null ? '—' : fmtMs(value)
+const highCost = (row: UsageListRecord) => row.aboveCostP95 === true
+</script>
+
+<template>
+  <UTable
+    :columns="columns" :rows="rows" :loading="loading" :sort-key="sortKey" :sort-dir="sortDir" row-height="56px"
+    @row-click="r => emit('rowClick', r)" @sort="k => emit('sort', k)"
+  >
+    <template #cell-time="{ row }"><span class="mono muted">{{ fmtDateTime(Date.parse(row.createdAt)) }}</span></template>
+
+    <template #cell-result="{ row }">
+      <span class="rt__result">
+        <StatusText v-if="extra(row).outcome === 'cancelled'" tone="neutral" :title="t('console.requests.vb1908da9c7')">{{ t('console.dashboard.trendFields.cancelledRequests') }}</StatusText>
+        <UPopover v-else-if="hasIssue(row)">
+          <template #trigger>
+            <StatusText :tone="failed(row) ? resultTone(row) : 'warn'" emphasis class="rt__issue-trigger">
+              <span v-if="failed(row)" class="mono">{{ status(row) }}</span><template v-else>{{ t('console.requests.vf9d19345a0') }}</template>
+            </StatusText>
+          </template>
+          <div class="rt__pop">
+            <div class="rt__pop-head">
+              <span class="rt__source" :class="`is-${issueTone(row)}`">{{ sourceLabel(issueOf(row).source) }}</span>
+              <span class="mono rt__code">{{ issueOf(row).code || (status(row) == null ? '—' : 'HTTP ' + status(row)) }}</span>
+            </div>
+            <p class="rt__pop-text">{{ issueOf(row).text }}</p>
+            <p v-if="extra(row).retries" class="rt__pop-meta">{{ retryTitle(row) }}</p>
+            <p class="rt__pop-meta">{{ t('console.requests.v98dd9452c4') }}</p>
+          </div>
+        </UPopover>
+        <StatusText v-else :tone="resultTone(row)"><span class="mono">{{ status(row) }}</span></StatusText>
+        <span v-if="extra(row).retries" class="rt__retry" :title="retryTitle(row)">
+          <RotateCw :size="11" />{{ extra(row).retries }}
+        </span>
+      </span>
+    </template>
+
+    <template #cell-key="{ row }"><span :title="row.clientApiKeyId">{{ row.clientApiKeyName ?? row.clientApiKeyId ?? '—' }}</span></template>
+
+    <template #cell-account="{ row }">
+      <span v-if="row.accountId" class="rt__line">
+        <!-- 完整邮箱；列宽不够时末尾截断，保住有区分度的前缀；API Key 账号没有邮箱，显示名称 -->
+        <span class="rt__name" :title="accountLabel(row)">{{ accountLabel(row) }}</span>
+      </span>
+      <span v-else class="faint">{{ t('console.deleted') }}</span>
+    </template>
+
+    <!-- 平台与认证方式合为一列：两者关联紧密，需要隐藏时一起隐藏；账号与模型格不再各带图标 -->
+    <template #cell-platform="{ row }">
+      <PlatformCell v-if="row.provider === 'openai' || row.provider === 'anthropic'" :provider="row.provider" :auth="row.authenticationKind === 'api_key' ? 'apikey' : 'oauth'" />
+    </template>
+
+    <template #cell-plan="{ row }">
+      <PlanTag v-if="row.accountPlanTypeDisplay" :plan="row.accountPlanTypeDisplay" />
+      <UValue v-else :value="null" :unknown-hint="t('console.requests.vf5506c1d16')" />
+    </template>
+
+    <template #cell-model="{ row }">
+      <span class="rt__line">
+        <span class="mono rt__name">{{ row.requestedModel ?? row.model ?? '—' }}</span>
+        <span v-if="extra(row).upstreamModel" class="rt__mapped" :title="t('console.requests.v4d16ab40ce', { value0: extra(row).upstreamModel ?? '' })"><CornerDownRight :size="13" /></span>
+        <span v-if="extra(row).effort" class="rt__flag" :class="EFFORT_TINT[extra(row).effort!]" :title="t('common.vc8c14507b2')">{{ extra(row).effort }}</span>
+        <span v-if="row.provider === 'anthropic' && extra(row).reasoning" class="rt__flag tint-blue" :title="t('console.requests.vc426b09b61')">thinking</span>
+        <!-- 只显示会改变行为的速度模式；服务档位（priority 等）属于计费信息，在费用明细里看 -->
+        <span v-if="extra(row).fast" class="rt__flag tint-orange" :title="t('console.requests.v5cb3b3b641')">fast</span>
+      </span>
+    </template>
+
+    <template #cell-transport="{ row }">
+      <span
+        v-if="extra(row).upstreamTransport === extra(row).clientTransport" class="rt__flag"
+        :class="TRANSPORT_TINT[extra(row).clientTransport] || 'is-neutral'"
+      >{{ TRANSPORT[extra(row).clientTransport] }}</span>
+      <span
+        v-else class="rt__flag" :class="TRANSPORT_TINT[extra(row).upstreamTransport] || 'is-neutral'"
+        :title="t('console.requests.v80fb71a0f1', { value0: TRANSPORT[extra(row).upstreamTransport], value1: TRANSPORT[extra(row).clientTransport] })"
+      >{{ TRANSPORT[extra(row).upstreamTransport] }}<span class="rt__arrow">→</span>{{ TRANSPORT[extra(row).clientTransport] }}</span>
+    </template>
+
+    <template #cell-tokens="{ row }">
+      <UPopover>
+        <template #trigger>
+          <span class="mono rt__tok"><span class="rt__in">↓{{ tokenCompact(row.tokenDetails.inputTokens) }}</span><span class="rt__out">↑{{ tokenCompact(row.tokenDetails.outputTokens) }}</span></span>
+        </template>
+        <div class="rt__detail">
+          <b class="rt__detail-title">{{ t('console.requests.tokenDetails') }}</b>
+          <div v-if="tokenMix(row).length" class="rt__mix" role="img" :aria-label="tokenMix(row).map(part => part.label + ' ' + fmtPercent(part.pct, 0)).join('，')">
+            <i v-for="part in tokenMix(row)" :key="part.key" :title="part.label + ' ' + fmtPercent(part.pct, 0)" :style="{ width: part.pct + '%', background: part.tone }" />
+          </div>
+          <template v-if="tokenBreakdown(row).openai">
+            <div class="rt__kv"><span>{{ t('console.pricing.prices.input') }}</span><b class="mono">{{ n(tokenBreakdown(row).input) }}</b></div>
+            <div class="rt__kv is-sub"><span>{{ t('console.requests.tokens.cachedInputTokens') }}</span><span class="mono">{{ tokenBreakdown(row).cacheRead == null ? '—' : n(tokenBreakdown(row).cacheRead!) }}</span></div>
+          </template>
+          <template v-else>
+            <div class="rt__kv"><span>{{ t('console.requests.v05f47276aa') }}</span><b class="mono">{{ n(tokenBreakdown(row).input) }}</b></div>
+            <div class="rt__kv"><span>{{ t('console.pricing.prices.cacheRead') }}</span><b class="mono">{{ tokenBreakdown(row).cacheRead == null ? '—' : n(tokenBreakdown(row).cacheRead!) }}</b></div>
+            <div class="rt__kv"><span>{{ t('console.pricing.prices.cacheWrite') }}</span><b class="mono">{{ tokenBreakdown(row).cacheWrite == null ? '—' : n(tokenBreakdown(row).cacheWrite!) }}</b></div>
+          </template>
+          <div class="rt__kv"><span>{{ t('console.pricing.prices.output') }}</span><b class="mono">{{ n(tokenBreakdown(row).output) }}</b></div>
+          <div class="rt__kv is-sub"><span>{{ t('console.requests.vd7a112821a') }}{{ tokenBreakdown(row).openai ? t('console.requests.v132411ba41') : ' thinking' }}</span><span class="mono">{{ tokenBreakdown(row).reasoning == null ? '—' : n(tokenBreakdown(row).reasoning!) }}</span></div>
+          <div class="rt__kv is-total"><span>{{ t('console.requests.billingFields.totalAmountDisplay') }}</span><b class="mono">{{ n(tokenBreakdown(row).total) }}</b></div>
+          <p class="rt__note">{{ tokenBreakdown(row).openai ? t('console.requests.v9daeb89efe') : t('console.requests.v1ab0a8ed6b') }}</p>
+        </div>
+      </UPopover>
+    </template>
+
+    <template #cell-cacheHitRate="{ row }">
+      <span
+        v-if="cacheRate(row) != null" class="num" :class="cacheRate(row)! >= 50 ? 'is-good' : cacheRate(row)! < 15 ? 'is-low' : ''"
+        :title="t('console.requests.v14f85c569c', { value0: tokenCompact(row.tokenDetails.cachedInputTokens), value1: extra(row).cacheWrite != null ? t('console.requests.v5c6cfde09a', { value0: tokenCompact(extra(row).cacheWrite) }) : '', value2: row.provider === 'openai' ? t('console.requests.vf9f6bdcaa2') : t('console.requests.v8a488653c5') })"
+      >{{ fmtPercent(cacheRate(row)!, 0) }}</span>
+      <UValue v-else :value="null" :unknown-hint="t('console.requests.v14fd0acfc4')" />
+    </template>
+
+    <template #cell-latency="{ row }">
+      <UPopover :hover-delay="200" wide>
+        <template #trigger>
+          <span class="rt__lat">
+            <span><i>{{ t('console.requests.columns.firstText') }}</i><b :class="`lt-${latencyTone(row.latencyDetails.firstTextMs, 'ttft')}`">{{ row.latencyDetails.firstTextMs == null ? '—' : fmtNullableMs(row.latencyDetails.firstTextMs) }}</b></span>
+            <span><i>{{ t('console.requests.metrics.latency') }}</i><b :class="`lt-${latencyTone(row.latencyMs, 'total')}`">{{ fmtNullableMs(row.latencyMs) }}</b></span>
+          </span>
+        </template>
+        <RequestLatencyDetails :row="row" />
+      </UPopover>
+    </template>
+
+    <template #cell-firstToken="{ row }">{{ milliseconds(row.firstTokenLatencyMs) }}</template>
+    <template #cell-firstText="{ row }">{{ milliseconds(row.latencyDetails.firstTextMs) }}</template>
+    <template #cell-attempts="{ row }">{{ count(row.attemptCount) }}</template>
+    <template #cell-cost="{ row }">
+      <UPopover :hover-delay="200" wide>
+        <template #trigger><b class="num rt__cost" :class="{ 'is-high': highCost(row) }" :title="row.costCurrency ? formatMoney(row.costAmount, row.costCurrency, 'exact') + (highCost(row) ? ' · ' + t('console.requests.aboveP95') : '') : undefined">{{ row.costAmount === null || !row.costCurrency ? '—' : formatMoney(row.costAmount, row.costCurrency, 'request') }}</b></template>
+        <RequestCostDetails :row="row" />
+      </UPopover>
+    </template>
+
+    <template #cell-endpoint="{ row }"><span class="mono">{{ extra(row).endpoint }}</span></template>
+    <template #cell-ip="{ row }"><span class="mono muted">{{ extra(row).clientIp }}</span></template>
+    <template #cell-ua="{ row }"><span class="mono muted" :title="extra(row).userAgent ?? undefined">{{ extra(row).userAgent }}</span></template>
+    <template #cell-id="{ row }"><span class="mono muted">{{ row.id }}</span></template>
+
+    <template #cell-error="{ row }">
+      <span v-if="hasIssue(row)" class="rt__issue">
+        <span class="rt__source" :class="`is-${issueTone(row)}`">{{ sourceLabel(issueOf(row).source) }}</span>
+        <span v-if="issueOf(row).code" class="mono rt__code">{{ issueOf(row).code }}</span>
+        <span class="rt__text">{{ issueOf(row).text }}</span>
+      </span>
+    </template>
+
+    <template #empty><slot name="empty"><UEmpty :title="t('console.requests.empty')" :hint="t('console.requests.emptyHint')" /></slot></template>
+  </UTable>
+</template>
+
+<style scoped>
+.rt__result, .rt__line { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; min-width: 0; }
+.rt__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.rt__retry { display: inline-flex; align-items: center; gap: 2px; color: var(--text-3); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
+.rt__mapped { display: inline-flex; color: var(--info); cursor: pointer; }
+.rt__flag { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: var(--radius-pill); font-family: var(--font-mono); font-size: var(--text-xs); font-weight: 600; background: var(--tint-bg); color: var(--tint-fg); }
+.rt__arrow { margin: 0 3px; color: var(--text-3); }
+.rt__tok { display: inline-flex; gap: 8px; cursor: pointer; }
+.rt__in { color: var(--ok); }
+.rt__out { color: var(--info); }
+.rt__flag.is-neutral { background: var(--surface-2); color: var(--text-2); }
+.num.is-good { color: var(--ok); }
+.num.is-low { color: var(--warn); }
+/* 延迟四档，与业务 UI 一致：慢档混入错误色，与警告档区分 */
+.lt-good { color: var(--ok); }
+.lt-warn { color: var(--warn); }
+.lt-slow { color: color-mix(in oklab, var(--warn) 60%, var(--danger)); }
+.lt-critical { color: var(--danger); }
+.rt__cost { font-weight: 650; color: var(--text); cursor: pointer; }
+.rt__cost.is-high { color: var(--warn); }
+.rt__lat { display: inline-grid; justify-items: end; gap: 2px; line-height: 1.3; cursor: pointer; font-variant-numeric: tabular-nums; }
+.rt__lat > span { display: inline-flex; gap: 6px; align-items: baseline; }
+.rt__lat i { font-style: normal; font-size: var(--text-xs); color: var(--text-3); }
+.rt__lat b { font-weight: 600; }
+.rt__sec { display: flex; justify-content: space-between; margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); font-weight: 600; color: var(--text); }
+.rt__sec em { font-style: normal; font-size: var(--text-xs); font-weight: 500; color: var(--text-3); }
+.rt__detail { display: grid; gap: 6px; min-width: 240px; font-size: var(--text-sm); user-select: text; }
+.rt__detail-title { margin-bottom: 2px; }
+.rt__mix { display: flex; height: 6px; margin-bottom: 4px; overflow: hidden; border-radius: var(--radius-pill); background: var(--surface-2); }
+.rt__kv { display: flex; justify-content: space-between; gap: 16px; color: var(--text-2); }
+.rt__kv b { color: var(--text); font-weight: 600; }
+.rt__kv.is-sub { padding-left: 12px; font-size: var(--text-xs); color: var(--text-3); }
+.rt__kv.is-total { padding-top: 6px; border-top: 1px solid var(--line); color: var(--text); }
+.rt__grid { display: grid; grid-template-columns: auto auto auto auto; gap: 4px 14px; font-size: var(--text-xs); }
+.rt__grid > span:not(:nth-child(4n + 1)) { text-align: right; }
+.rt__note { margin: 2px 0 0; max-width: 300px; color: var(--text-3); font-size: var(--text-xs); line-height: 1.5; }
+.rt__unpriced { color: var(--warn); font-size: var(--text-xs); font-weight: 600; cursor: pointer; }
+/* 有错误详情的结果加虚线下划线，提示可悬停 */
+.rt__issue-trigger { text-decoration: underline dotted; text-underline-offset: 3px; }
+.rt__issue { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: var(--text-xs); }
+.rt__source { flex: none; padding: 1px 7px; border-radius: var(--radius-sm); font-size: var(--text-xs); font-weight: 600; }
+.rt__source.is-warn { background: var(--warn-soft); color: var(--warn); }
+.rt__source.is-danger { background: var(--danger-soft); color: var(--danger); }
+.rt__code { flex: none; color: var(--text); font-weight: 600; }
+.rt__text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
+.rt__pop { display: grid; gap: 6px; user-select: text; }
+.rt__pop-head { display: flex; align-items: center; gap: 8px; }
+.rt__pop-text { margin: 0; color: var(--text); line-height: 1.5; word-break: break-word; }
+.rt__pop-meta { margin: 0; color: var(--text-3); font-size: var(--text-xs); }
+.u-unknown { color: var(--text-3); cursor: pointer; }
+</style>

@@ -1,0 +1,51 @@
+//! 单页 Key 用量的查询合同；身份范围不由调用方提供
+
+use super::{
+    client_keys::ClientKeyRecord,
+    observability::{
+        HealthTimeline, ObservabilityPageSize, RequestMetricPoint, TimeRange, UsageOverview,
+        UsagePage,
+    },
+};
+
+#[derive(Debug, Clone)]
+pub struct KeyUsageQuery {
+    pub range: TimeRange,
+    pub model: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum KeyUsageRecordKind {
+    Success,
+    Error,
+    All,
+}
+
+#[derive(Debug, Clone)]
+pub struct KeyUsageRecordsQuery {
+    pub usage: KeyUsageQuery,
+    pub kind: KeyUsageRecordKind,
+    pub current_page: u32,
+    pub page_size: ObservabilityPageSize,
+}
+
+pub struct KeyUsageOverview {
+    pub key: ClientKeyRecord,
+    pub overview: UsageOverview,
+    pub trend: Vec<RequestMetricPoint>,
+    pub health_timeline: HealthTimeline,
+}
+
+/// 门户只消费请求计数、Token 和费用；不承担管理员的分位数、错误归因或前周期比较合同。
+pub struct KeyUsageObservation {
+    pub overview: UsageOverview,
+    pub trend: Vec<RequestMetricPoint>,
+}
+
+pub type KeyUsageRecords = UsagePage;
+
+/// 客户端配置仅投影入口与当前 Key，不公开其他运行设置
+pub struct KeyUsageConfig {
+    pub secret: super::client_keys::ClientKeySecret,
+    pub claude_public_url: String,
+}

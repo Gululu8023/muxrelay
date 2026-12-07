@@ -1,0 +1,62 @@
+# Build outputs and dependency caches.
+**/target/
+**/node_modules/
+**/.pnpm-store/
+**/.pnpm-cache/
+frontend/dist/
+frontend/.vite/
+dist/*
+!dist/docker/
+!dist/docker/**
+
+# Application runtime state.
+.runtime/
+data/
+logs/
+*.log
+
+# Keep instance files out of the build context as well as Git.
+deploy/*
+!deploy/Dockerfile
+!deploy/Dockerfile.dockerignore
+!deploy/README.md
+!deploy/compose.yaml
+!deploy/config.example.yaml
+!deploy/install.sh
+
+# Only the pinned dependency preparation inputs enter build support.
+scripts/*
+!scripts/prepare-veil.sh
+!scripts/prepare-veil.ps1
+!scripts/patches/
+scripts/patches/*
+!scripts/patches/veil-library.patch
+
+# Local configuration.
+local.yaml
+local.yml
+.env
+.env.*
+config.yaml
+
+# Local workspaces and tooling state.
+.local/
+dev.ps1
+.codex/
+.mcp.json
+.aws/
+.ssh/
+.idea/
+.vscode/
+.claude/
+.playwright-cli/
+.git/
+.deps/
+.codegraph/
+.worktrees/
+worktrees/
+.codex-ws-audit/
+.agents/
+.cargo/
+.reasonix/
+*.tmp

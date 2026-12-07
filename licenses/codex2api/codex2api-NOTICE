@@ -1,0 +1,16 @@
+codex2api prompt filter assets
+
+Upstream: https://github.com/james-6-23/codex2api
+Path: security/promptfilter
+Commit: 811ad451e29d752cc01a13acaacc25074b515034
+License: MIT, as declared in the upstream README (see codex2api-LICENSE)
+
+The upstream repository does not include a license file at the referenced
+commit. codex2api-LICENSE reproduces the standard MIT License text that the
+upstream README declares.
+
+Adapted material: built-in prompt rules, source classification, context
+rules, candidate decisions and the cyber review prompts, located in
+backend/crates/gateway-host/src/prompt_guard/. MuxRelay re-implements the
+scorer, source extraction, budgets, thresholds and protocol handling in Rust;
+its decisions are not guaranteed to match the upstream Go filter.
