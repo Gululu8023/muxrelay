@@ -51,6 +51,8 @@ async fn pricing_accepts_ultrafast_for_openai() {
             .await;
         let context = MutationContext {
             source_ip: None,
+            client_ip: None,
+            ip_source: None,
             actor: gateway_admin::model::MutationActor::System,
             request_id: "request-ultrafast-pricing".to_owned(),
         };
@@ -90,6 +92,8 @@ async fn pricing_accepts_native_provider_and_rejects_unknown_sync_provider() {
         .await;
     let context = MutationContext {
         source_ip: None,
+        client_ip: None,
+        ip_source: None,
         actor: gateway_admin::model::MutationActor::System,
         request_id: "request-native-pricing".to_owned(),
     };
@@ -257,6 +261,8 @@ async fn settings_should_reject_zero_refresh_margin_before_store_call() {
         .replace(
             &MutationContext {
                 source_ip: None,
+                client_ip: None,
+                ip_source: None,
                 actor: gateway_admin::model::MutationActor::System,
                 request_id: "request-settings".to_owned(),
             },

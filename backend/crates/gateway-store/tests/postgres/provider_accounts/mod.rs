@@ -490,6 +490,8 @@ async fn profile_changes_survive_inflight_background_and_manual_token_refresh() 
             },
             &MutationContext {
                 source_ip: None,
+                client_ip: None,
+                ip_source: None,
                 actor: MutationActor::System,
                 request_id: "rename-before-refresh".to_owned(),
             },
@@ -1246,6 +1248,8 @@ async fn terminal_admin_mutations_keep_revision_account_and_audit_atomic() {
     let store = admin_account_store(&database.pool);
     let context = MutationContext {
         source_ip: None,
+        client_ip: None,
+        ip_source: None,
         actor: MutationActor::System,
         request_id: "request_terminal_mutation".to_owned(),
     };
@@ -1340,6 +1344,8 @@ async fn account_proxy_edits_preserve_credentials_and_clear_egress_without_audit
     let store = admin_account_store(&database.pool);
     let context = MutationContext {
         source_ip: None,
+        client_ip: None,
+        ip_source: None,
         actor: MutationActor::System,
         request_id: "proxy-edit".to_owned(),
     };
@@ -1445,6 +1451,8 @@ async fn account_rename_preserves_facts_and_is_searchable() {
     let store = admin_account_store(&database.pool);
     let context = MutationContext {
         source_ip: None,
+        client_ip: None,
+        ip_source: None,
         actor: MutationActor::System,
         request_id: "rename-account".to_owned(),
     };
@@ -1579,6 +1587,8 @@ async fn account_notes_round_trip_and_survive_import_and_scheduling_updates() {
     let store = admin_account_store(&database.pool);
     let context = MutationContext {
         source_ip: None,
+        client_ip: None,
+        ip_source: None,
         actor: MutationActor::System,
         request_id: "notes-edit".to_owned(),
     };
@@ -1786,6 +1796,8 @@ async fn invalid_account_notes_roll_back_scheduling_revision_and_audit() {
             },
             &MutationContext {
                 source_ip: None,
+                client_ip: None,
+                ip_source: None,
                 actor: MutationActor::System,
                 request_id: "notes-rejected".to_owned(),
             },
@@ -1922,6 +1934,8 @@ async fn account_enable_preserves_facts_and_explicit_recovery_clears_them() {
             Default::default(),
             &MutationContext {
                 source_ip: None,
+                client_ip: None,
+                ip_source: None,
                 actor: MutationActor::System,
                 request_id: "request_account_enable".to_owned(),
             },
@@ -1960,6 +1974,8 @@ async fn account_enable_preserves_facts_and_explicit_recovery_clears_them() {
             &ProviderAccountId::new("acct_recovery").expect("account ID"),
             &MutationContext {
                 source_ip: None,
+                client_ip: None,
+                ip_source: None,
                 actor: MutationActor::System,
                 request_id: "request_account_recovery".to_owned(),
             },
@@ -2032,6 +2048,8 @@ async fn terminal_batch_update_replaces_state_and_groups_once_or_rolls_back_ever
     let account_ids = vec!["acct_batch_a".to_owned(), "acct_batch_b".to_owned()];
     let context = MutationContext {
         source_ip: None,
+        client_ip: None,
+        ip_source: None,
         actor: MutationActor::System,
         request_id: "request_batch_update".to_owned(),
     };
@@ -2161,6 +2179,8 @@ async fn terminal_admin_delete_removes_enabled_accounts_in_one_transaction() {
             },
             &MutationContext {
                 source_ip: None,
+                client_ip: None,
+                ip_source: None,
                 actor: MutationActor::System,
                 request_id: "request_enabled_delete".to_owned(),
             },
@@ -2277,6 +2297,8 @@ async fn authorization_create_returns_existing_account_id_when_identity_is_upser
         .expect("seed existing authorized identity");
     let context = MutationContext {
         source_ip: None,
+        client_ip: None,
+        ip_source: None,
         actor: MutationActor::System,
         request_id: "request_authorization_upsert".to_owned(),
     };
@@ -2379,6 +2401,8 @@ async fn authorization_import_rejects_a_saved_proxy_changed_during_oauth() {
     let proxies = gateway_store::postgres::PgProxyRepository::new(database.pool.clone());
     let context = MutationContext {
         source_ip: None,
+        client_ip: None,
+        ip_source: None,
         actor: MutationActor::System,
         request_id: "oauth-proxy".to_owned(),
     };
@@ -3597,6 +3621,9 @@ pub(super) fn audit(id: &str, action: &str, entity_ref: &str) -> AdminAuditEvent
     AdminAuditEvent {
         result: Default::default(),
         source_ip: None,
+        client_ip: None,
+        ip_source: None,
+        attempted_username: None,
         before_values: Default::default(),
         after_values: Default::default(),
         id: id.to_owned(),
@@ -3756,6 +3783,8 @@ async fn proxy_edit_preserves_an_inflight_token_refresh() {
             },
             &MutationContext {
                 source_ip: None,
+                client_ip: None,
+                ip_source: None,
                 actor: MutationActor::System,
                 request_id: "review-proxy-change".to_owned(),
             },
@@ -3951,6 +3980,8 @@ async fn model_access_only_batch_update_preserves_other_settings_and_survives_re
     };
     let context = MutationContext {
         source_ip: None,
+        client_ip: None,
+        ip_source: None,
         actor: MutationActor::System,
         request_id: "request_model_access".to_owned(),
     };
@@ -4086,6 +4117,8 @@ async fn disabling_quota_credits_revokes_credit_only_access_even_with_a_late_obs
     let admin = admin_account_store(&database.pool);
     let context = MutationContext {
         source_ip: None,
+        client_ip: None,
+        ip_source: None,
         actor: MutationActor::System,
         request_id: "quota_credits".into(),
     };

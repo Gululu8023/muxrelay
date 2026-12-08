@@ -108,6 +108,8 @@ impl UsageErrorOrigin {
                     "model_not_found",
                     "no_available_provider",
                     "no_eligible_account",
+                    "account_pool_unavailable",
+                    "account_pool_quota_exhausted",
                     "account_capacity_unavailable",
                     "middleware_capacity_unavailable",
                     "concurrency_queue_full",
@@ -170,3 +172,6 @@ impl UsageErrorOrigin {
         ]
     };
 }
+
+#[cfg(test)]
+mod tests;

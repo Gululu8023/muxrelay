@@ -19,6 +19,7 @@ const section = ref<SettingSection>('runtime'), jump = ref(0), route = useRoute(
 watch(() => route.query.tab, value => { if (value === 'runtime' || value === 'upstream') section.value = value }, { immediate: true })
 const visited = ref(new Set<SettingSection>([section.value]))
 watch(section, value => visited.value.add(value), { immediate: true })
+watch(section, () => { state.readonlyRevision.value++ })
 const tabs = computed(() => (['runtime', 'upstream'] as const).map(value => ({ value, label: t('console.settings.' + value), count: sectionCount(value) || undefined })))
 async function locateNext() {
   const card = changedCards.value[jump.value++ % changedCards.value.length]

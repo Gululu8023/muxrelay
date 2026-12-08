@@ -67,10 +67,14 @@ fn fingerprint(body: &Value, version: &str) -> String {
         .to_owned()
 }
 
-/// All structural changes happen before Guard and veil. Helper/continue requests acquire no system.
+/// Prepare billing/CCH before Guard and veil; count/continue requests acquire no system.
+/// Ordinary Messages may omit system, so create only the protocol block without adding instructions.
 pub(crate) fn prepare(body: &mut Value, profile: &Effective, count: bool) -> Result<bool, ()> {
-    if count || body["thread"]["type"] == "continue" || body.get("system").is_none() {
+    if count || body["thread"]["type"] == "continue" {
         return Ok(false);
+    }
+    if body.get("system").is_none() {
+        body["system"] = json!([]);
     }
     let system = body.get_mut("system").ok_or(())?;
     if let Some(text) = system.as_str() {

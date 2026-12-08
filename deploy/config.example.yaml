@@ -88,6 +88,10 @@ api:
   cors_allowed_origins: []
   request_timeout_seconds: null
   request_id_header: 'x-request-id'
+  # 只填写确实受控的反向代理 IP / CIDR；默认空列表不信任转发头。
+  trusted_proxies: []
+  # 代理必须覆盖此头；多级 X-Forwarded-For 从右向左解析可信链。
+  client_ip_header: 'x-forwarded-for'
 
 openai:
   # 以下两项原样发送配置值；省略或设为 null 时删除对应请求头

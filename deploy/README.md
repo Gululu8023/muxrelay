@@ -164,6 +164,8 @@ Compose 默认只监听 `127.0.0.1`。要从其他设备访问，在前面加一
 
 反向代理需关闭缓存，并原样转发请求路径。客户端地址是部署地址加路径：Codex 用 `/v1`，Claude Code 用 `/claude`。
 
+管理员审计与登录来源限流默认使用连接对端地址。经过反向代理时，在 `api.trusted_proxies` 中列出确实受控的代理 IP 或 CIDR，并通过 `api.client_ip_header` 选择代理覆盖的来源头（默认 `x-forwarded-for`，也支持 `x-real-ip`、`cf-connecting-ip`）。多级 X-Forwarded-For 从右向左剥离可信代理，遇到首个不可信地址即停止；无可信对端、重复头或非法地址时使用连接对端。不要将任意来访地址配置为可信代理；代理必须覆盖外部传入的单地址头，或正确维护 X-Forwarded-For 链。修改配置后重启生效，历史审计不回填真实客户端地址。
+
 管理端登录支持 HTTP，但 HTTP 不加密，公网部署请用 HTTPS。
 
 ### 超时与保活
@@ -727,6 +729,8 @@ Compose 已预设好以下环境变量，一般不需要改：
 | `api.cors_allowed_origins` | 允许跨域访问的来源列表；同源部署保持为空 | `[]` |
 | `api.request_timeout_seconds` | HTTP 返回响应头之前的等待上限，`null` 不限制 | `null` |
 | `api.request_id_header` | 注入和回传请求 ID 的响应头名 | `x-request-id` |
+| `api.trusted_proxies` | 管理审计和登录限流使用的可信代理 IP / CIDR | `[]` |
+| `api.client_ip_header` | 可信代理提供的客户端地址头 | `x-forwarded-for` |
 | `openai.residency`、`openai.account_routing_override` | 原样发送的 OpenAI 请求头，`null` 删除该头，见[启动后的运行设置](#启动后的运行设置) | `us`、`null` |
 | `openai.ws_pool.*` | 上游 WebSocket 连接池：`enabled`、`max_age_ms`、`max_connecting`、`idle_timeout_ms`、`stream_idle_timeout_ms` | `true`、55 分钟、`8`、5 分钟、5 分钟 |
 | `services.*` | 供 Compose `extends` 使用的启动桥接，放应用环境变量和数据库、Redis 的密码参数，见[小内存优化](#小内存优化) | — |

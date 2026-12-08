@@ -404,6 +404,8 @@ async fn invalid_group_fields_are_rejected_before_store_mutations() {
         .await;
     let context = MutationContext {
         source_ip: None,
+        client_ip: None,
+        ip_source: None,
         actor: MutationActor::System,
         request_id: "invalid-group".to_owned(),
     };

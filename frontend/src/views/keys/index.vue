@@ -22,6 +22,7 @@ import ListPanel from '@/patterns/ListPanel.vue'
 import ListToolbar from '@/patterns/ListToolbar.vue'
 import { useColumnVisibility } from '@/composables/useColumnVisibility'
 import { useRemoteData } from '@/composables/useRemoteData'
+import { usePageScope, usePageState } from '@/composables/usePageCache'
 import { ApiError } from '@/api/request'
 import { getApiKeys, mutateApiKey, revealApiKey } from '@/api/modules/keys'
 import type { ApiKey, BudgetPeriod, KeyAction } from '@/api/modules/keys'
@@ -29,17 +30,30 @@ import { operationError } from '@/utils/errors'
 import { formatDate, formatNumber, formatUsd, t } from '@/i18n'
 
 const route = useRoute()
-const search = ref(typeof route.query.q === 'string' ? route.query.q : '')
-const status = ref(typeof route.query.status === 'string' && ['ok','limited','disabled','near'].includes(route.query.status) ? route.query.status : 'all'), sort = ref('createdAt')
-const page = ref(1), pageSize = ref(20)
+const search = usePageState('keys.search', ''), status = usePageState('keys.status', 'all'), sort = usePageState('keys.sort', 'createdAt')
+const page = usePageState('keys.page', 1), pageSize = usePageState('keys.size', 20)
+usePageScope('keys', () => JSON.stringify([route.query.q, route.query.status]), page)
+function applyRouteFilters(query: typeof route.query) {
+  const requestedStatus = typeof query.status === 'string' && ['all', 'ok', 'limited', 'disabled', 'near'].includes(query.status) ? query.status : undefined
+  if (typeof query.q !== 'string' && requestedStatus === undefined) return false
+  // 明确下钻替换整组筛选；普通返回恢复缓存，不能把旧搜索或状态叠加到链接条件上。
+  const nextSearch = typeof query.q === 'string' ? query.q : '', nextStatus = requestedStatus ?? 'all'
+  if (search.value !== nextSearch || status.value !== nextStatus) page.value = 1
+  search.value = nextSearch; status.value = nextStatus
+  return true
+}
+applyRouteFilters(route.query)
 const { query: searchQuery, submit: submitSearch } = useDebouncedSearch(search)
+watch(() => route.query, query => {
+  if (route.name === 'keys' && applyRouteFilters(query)) submitSearch()
+})
 watch([searchQuery, status, sort, pageSize], () => { page.value = 1 }, { flush: 'sync' })
 const { data, loading, error, refresh } = useRemoteData(signal => getApiKeys({
   page: page.value, pageSize: pageSize.value, search: searchQuery.value.trim() || undefined,
   availability: ['ok', 'limited', 'disabled'].includes(status.value) ? status.value as 'ok' | 'limited' | 'disabled' : undefined,
   nearLimit: status.value === 'near', sortBy: sort.value as 'createdAt' | 'lastUsedAt' | 'name',
   sortDirection: sort.value === 'name' ? 'asc' : 'desc',
-}, { signal, silent: true }))
+}, { signal, silent: true }), { cache: 'keys', key: () => JSON.stringify([searchQuery.value, status.value, sort.value, page.value, pageSize.value]) })
 watch(data, value => { if (value) page.value = Math.min(page.value, Math.max(1, Math.ceil(value.total / pageSize.value))) })
 const rows = computed(() => data.value?.items ?? [])
 const selection = ref(new Map<string, ApiKey>())
@@ -55,9 +69,10 @@ const statusOptions = computed(() => [
 const allColumns = computed<TableColumn[]>(() => [
   { key: 'name', label: t('console.key.name'), minWidth: '200px' },
   { key: 'prefix', label: t('console.key.prefix'), width: '210px' },
-  { key: 'status', label: t('console.key.status'), width: '120px' },
+  // 限流时第二行显示「预计 <日期时间> 恢复」，需容下完整时间
+  { key: 'status', label: t('console.key.status'), width: '220px' },
   { key: 'groups', label: t('console.key.scope'), width: '200px' },
-  { key: 'quota', label: t('console.key.quota'), width: '220px' },
+  { key: 'quota', label: t('console.key.quota'), width: '280px' },
   { key: 'limits', label: t('console.key.liveConcurrency'), width: '110px', kind: 'number' },
   { key: 'today', label: t('console.key.today'), width: '120px', kind: 'number' },
   { key: 'lastUsedAt', label: t('console.key.lastUsedAt'), width: '100px', kind: 'time' },
@@ -135,7 +150,7 @@ function saved() { if (form.value.key) selection.value.delete(form.value.key.id)
       <UTable :columns="columns" :rows="rows" :loading="loading" selectable row-tier="double" :row-dim="row => !row.enabled" :selected="selected" :all-selected="allSelected" :some-selected="someSelected" @toggle="toggle" @toggle-all="toggleAll" :interactive="false">
         <template #cell-name="{ row }"><div class="keys__name"><b>{{ row.name }}</b><span class="faint">{{ row.label }}</span></div></template>
         <template #cell-prefix="{ row }"><span class="keys__secret" @click.stop><span class="mono">{{ row.prefix }}<span class="faint">••••••••</span></span><UIconButton :label="t('console.key.copySecret')" size="sm" :disabled="copying.has(row.id)" @click="copySecret(row)"><Copy :size="13" /></UIconButton></span></template>
-        <template #cell-status="{ row }"><div class="keys__state" :title="keyAvailability(row).reason"><StatusText :tone="keyAvailability(row).tone">{{ keyAvailability(row).label }}</StatusText><span v-if="keyAvailability(row).recover" class="keys__recover">{{ keyAvailability(row).recover }}</span></div></template>
+        <template #cell-status="{ row }"><div class="keys__state" :title="keyAvailability(row).reason"><StatusText :tone="keyAvailability(row).tone">{{ keyAvailability(row).label }}</StatusText><span v-if="keyAvailability(row).recover" class="keys__recover" :title="keyAvailability(row).recover">{{ keyAvailability(row).recover }}</span></div></template>
         <template #cell-groups="{ row }"><GroupSwatches v-if="row.groups.length" :groups="row.groups" labeled /><EnumChip v-else :label="t('console.key.allAccounts')" :title="t('console.key.v5a4901b0a6')" /></template>
         <template #cell-quota="{ row }"><KeyQuotaInline :key-item="row" /></template>
         <template #cell-limits="{ row }"><div class="keys__stack mono"><span>{{ row.liveConcurrency === null ? t('console.unknown') : formatNumber(row.liveConcurrency) }} / <UUnlimited v-if="row.maxConcurrency === 0" /><template v-else>{{ formatNumber(row.maxConcurrency) }}</template></span><span class="faint">RPM {{ row.requestsPerMinute === 0 ? '∞' : formatNumber(row.requestsPerMinute) }}</span></div></template>
@@ -179,6 +194,6 @@ function saved() { if (form.value.key) selection.value.delete(form.value.key.id)
 .kl b { font-weight: 600; }
 
 .keys__result { display: grid; grid-template-columns: 1fr auto; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--line); }.keys__result p { grid-column: 1 / -1; margin: 0; }
-.keys__state { display: grid; gap: 2px; }
-.keys__recover { font-size: var(--text-xs); color: var(--text-2); }
+.keys__state { display: grid; gap: 2px; min-width: 0; }
+.keys__recover { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-xs); color: var(--text-2); }
 </style>

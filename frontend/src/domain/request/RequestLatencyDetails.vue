@@ -82,7 +82,7 @@ const missing = computed(() => timings.value.filter(row => row.key !== 'firstTex
 .rl__row { display: grid; grid-template-columns: minmax(0, 1fr) 72px 56px; align-items: center; gap: var(--space-3); color: var(--text-2); }
 .rl__label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rl__row > .mono { text-align: right; color: var(--text); }
-.rl__bar { height: 6px; border-radius: var(--radius-pill); background: var(--surface-2); overflow: hidden; }
+.rl__bar { height: 6px; border-radius: var(--radius-pill); background: var(--progress-track); overflow: hidden; }
 .rl__bar i { display: block; height: 100%; border-radius: inherit; background: var(--info-solid); }
 .rl__missing { margin: 0; padding-top: var(--space-2); border-top: 1px solid var(--line); font-size: var(--text-xs); color: var(--text-3); cursor: help; }
 </style>

@@ -948,6 +948,8 @@ impl AuthStore for FakeAuthStore {
 pub(crate) fn system_context() -> MutationContext {
     MutationContext {
         source_ip: None,
+        client_ip: None,
+        ip_source: None,
         actor: MutationActor::System,
         request_id: "backup-runtime-test".to_owned(),
     }

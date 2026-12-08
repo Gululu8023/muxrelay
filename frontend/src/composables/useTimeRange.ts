@@ -42,8 +42,9 @@ function rangeQuery(anchor: number): UsageRangeQuery {
 // 页头选择器、列表与图表共用同一锚点；翻页与列排序不移动窗口。
 const anchor = ref(Date.now())
 const query = computed(() => rangeQuery(anchor.value))
+const resourceKey = () => JSON.stringify([range.value, range.value === 'custom' ? customRange.value : null])
 const refreshTime = () => { anchor.value = Date.now() }
 watch([range, customRange], refreshTime, { flush: 'sync' })
 export function useTimeRange() {
-  return { range, customRange, anchor, query, refreshTime }
+  return { range, customRange, anchor, query, refreshTime, resourceKey }
 }

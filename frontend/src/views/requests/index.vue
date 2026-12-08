@@ -11,7 +11,6 @@ import CardRow from '@/patterns/CardRow.vue'
 import ListPanel from '@/patterns/ListPanel.vue'
 import ListToolbar from '@/patterns/ListToolbar.vue'
 import UsageKpis from '@/domain/request/UsageKpis.vue'
-import AnalyticsStatus from '@/domain/request/AnalyticsStatus.vue'
 import HealthCard from '@/domain/request/HealthCard.vue'
 import type { HourPick } from '@/domain/request/HealthCard.vue'
 import HotspotPanel from '@/domain/request/HotspotPanel.vue'
@@ -36,9 +35,11 @@ defineOptions({ name: 'RequestsView' })
 provideUsageDetails()
 const active = ref(true)
 const { scope } = useScope()
-const { query: timeQuery, refreshTime, range, customRange, anchor } = useTimeRange()
+const { query: timeQuery, refreshTime, resourceKey: timeResourceKey } = useTimeRange()
 const localTime = ref({ ...timeQuery.value }), localScope = ref(scope.value)
-watch([timeQuery, scope], () => { if (active.value) { localTime.value = { ...timeQuery.value }; localScope.value = scope.value } }, { flush: 'sync' })
+const localResource = ref(timeResourceKey())
+watch([timeQuery, scope], () => { if (active.value) { localTime.value = { ...timeQuery.value }; localScope.value = scope.value; localResource.value = timeResourceKey() } }, { flush: 'sync' })
+const resourceKey = () => localResource.value + ':' + localScope.value
 const query = computed(() => ({ ...localTime.value, provider: localScope.value === 'all' ? undefined : localScope.value }))
 const route = useRoute()
 const collapsed = ref(localStorage.getItem('muxrelay-console-rq-collapsed') === '1')
@@ -50,7 +51,7 @@ const router = useRouter()
 const search = ref(''), result = ref<UsageRecordStatus | 'retried' | 'gateway'>('all'), transport = ref('all')
 const { query: searchQuery, submit: submitSearch } = useDebouncedSearch(search)
 const focus = ref<{ dim: Dimension, id: string, label: string } | null>(null)
-const bucket = ref<HourPick | null>(null)
+const bucket = ref<(HourPick & { interval?: { startTime: string, endTime: string }, label?: string }) | null>(null)
 const reason = ref<Pick<UsageErrorReason, 'code' | 'source'> | null>(null)
 const windowRange = ref<{ startTime: string, endTime: string } | null>(null)
 // 「网关错误」是结果筛选的一项：这类运维事件没有请求记录，由独立接口查询，不混入「全部」分页；
@@ -73,13 +74,12 @@ async function clearLogs() {
 const filters = computed<Partial<UsagePageQuery>>(() => {
   const f = focus.value
   const field = f ? ({ model: 'model', account: 'accountId', key: 'clientApiKeyId', upstream: 'provider', transport: 'transport', endpoint: 'endpoint', source: 'errorOrigin' } as const)[f.dim] : undefined
-  const point = bucket.value?.hour != null ? overview.value?.health.points[bucket.value.hour] : undefined
-  const next = bucket.value?.hour != null ? overview.value?.health.points[bucket.value.hour + 1] : undefined
   // 下钻只改变记录区；首桶可能早于查询起点，不能把统计范围外的请求带进列表。
-  const interval = windowRange.value ?? (point ? { startTime: Date.parse(point.bucket) < Date.parse(overview.value!.rangeStart) ? overview.value!.rangeStart : point.bucket, endTime: next?.bucket ?? overview.value!.rangeEnd } : null)
-  const status = result.value === 'retried' || result.value === 'gateway' ? 'all' : result.value
+  const interval = windowRange.value ?? bucket.value?.interval
+  // 成功段使用请求终态下钻，不以 HTTP 2xx 筛选，避免漏掉 WebSocket 成功记录。
+  const status = bucket.value?.cls === 'success' ? 'success' : result.value === 'retried' || result.value === 'gateway' ? 'all' : result.value
   return { search: searchQuery.value.trim() || undefined, status: status === 'all' && (reason.value || f?.dim === 'source') ? 'error' : status,
-    errorCode: reason.value?.code, errorOrigin: reason.value?.source, httpClass: bucket.value && bucket.value.cls !== 'all' ? Number(bucket.value.cls[0]) : undefined,
+    errorCode: reason.value?.code, errorOrigin: reason.value?.source, httpClass: bucket.value?.cls === '4xx' ? 4 : bucket.value?.cls === '5xx' ? 5 : undefined,
     retried: result.value === 'retried' ? true : undefined, transport: transport.value === 'all' ? undefined : transport.value,
     ...(f && field ? { [field]: f.id } : {}), ...(interval ? { ...interval, period: undefined, asOf: undefined } : {}) }
 })
@@ -98,7 +98,15 @@ function pickReason(value: UsageErrorReason) {
   syncDrilldownQuery()
   document.getElementById('request-records')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
-const bucketLabel = computed(() => bucket.value?.hour == null ? bucket.value?.cls ?? '' : (overview.value?.health.points[bucket.value.hour]?.label ?? '—') + (bucket.value.cls === 'all' ? '' : ' · ' + bucket.value.cls))
+const bucketLabel = computed(() => bucket.value?.label ?? bucket.value?.cls ?? '')
+const selectedBucket = computed(() => {
+  const selection = bucket.value, value = overview.value
+  if (!selection || selection.hour == null || !value) return selection
+  const hour = value.health.points.findIndex((point, index) =>
+    (Date.parse(point.bucket) < Date.parse(value.rangeStart) ? value.rangeStart : point.bucket) === selection.interval?.startTime &&
+    (value.health.points[index + 1]?.bucket ?? value.rangeEnd) === selection.interval?.endTime)
+  return hour < 0 ? null : { hour, cls: selection.cls }
+})
 const querySignature = (value: LocationQueryRaw) => JSON.stringify([value.code, value.source, value.view, value.window, value.windowEnd])
 let appliedQuery: string | undefined
 let externalEntry = false
@@ -115,8 +123,9 @@ watch(() => route.query, value => {
   if (route.name !== 'requests' || signature === appliedQuery) return
   appliedQuery = signature
   if (!active.value) {
-    // 新的概览下钻使用来源页范围；只有返回相同查询时才恢复离开前的范围。
-    externalEntry = true; localTime.value = { ...timeQuery.value }; localScope.value = scope.value
+    // 外部下钻使用明确携带的范围，不能因缓存恢复而打开上次查看的详情。
+    externalEntry = true
+    localTime.value = { ...timeQuery.value }; localScope.value = scope.value; localResource.value = timeResourceKey()
   }
   reason.value = typeof value.code === 'string' && typeof value.source === 'string' && ['proxy', 'upstream', 'connection', 'unknown'].includes(value.source)
     ? { code: value.code, source: value.source as UsageErrorReason['source'] } : null
@@ -128,10 +137,11 @@ watch(() => route.query, value => {
 }, { immediate: true })
 const hasFilter = computed(() => !!(search.value || result.value !== 'all' || transport.value !== 'all' || focus.value || bucket.value || reason.value || windowRange.value))
 watch(localScope, () => { if (active.value) reset() }, { flush: 'sync' })
-watch(query, () => { if (bucket.value) clearBucket() })
-watch([query, filters, sort, direction, pageSize], () => { pendingPosition.value = null; page.value = 1; selectedId.value = null })
-const { data: overview, loading: overviewLoading, error: overviewError } = useRemoteData(signal => getUsageRecordInsightsOverview(query.value, { signal, silent: true }))
-const { data: records, loading, error, refresh: refreshRecords } = useRemoteData(signal => gateway.value ? Promise.resolve(undefined) : getUsageRecords({ ...query.value, ...filters.value, currentPage: page.value, pageSize: pageSize.value, sort: sort.value, direction: direction.value }, { signal, silent: true }))
+watch(localResource, () => { if (bucket.value) clearBucket() })
+watch([resourceKey, filters, sort, direction, pageSize], () => { pendingPosition.value = null; page.value = 1; selectedId.value = null })
+const { data: overview, loading: overviewLoading, pending: overviewPending, error: overviewError, refresh: refreshOverview } = useRemoteData(signal => getUsageRecordInsightsOverview(query.value, { signal, silent: true }), { key: resourceKey, enabled: () => active.value })
+const { data: records, loading, pending: recordsPending, error, refresh: refreshRecords } = useRemoteData(signal => gateway.value ? Promise.resolve(undefined) : getUsageRecords({ ...query.value, ...filters.value, currentPage: page.value, pageSize: pageSize.value, sort: sort.value, direction: direction.value }, { signal, silent: true }), { key: () => JSON.stringify([resourceKey(), filters.value, page.value, pageSize.value, sort.value, direction.value]), enabled: () => active.value })
+watch(records, value => { if (value) page.value = Math.min(page.value, Math.max(1, Math.ceil(value.total / pageSize.value))) })
 const index = computed(() => records.value?.items.findIndex(row => row.id === selectedId.value) ?? -1)
 const selectedRow = ref<UsageListRecord | null>(null)
 const current = computed(() => selectedId.value ? records.value?.items[index.value] ?? selectedRow.value : null)
@@ -156,25 +166,31 @@ watch(records, value => {
 })
 function pickBucket(selection:HourPick) {
   if(!overview.value)return
-  if(bucket.value?.hour===selection.hour&&bucket.value.cls===selection.cls){clearBucket();return}
-  bucket.value=selection
+  const point = selection.hour == null ? undefined : overview.value.health.points[selection.hour]
+  const next = selection.hour == null ? undefined : overview.value.health.points[selection.hour + 1]
+  const interval = point ? { startTime: Date.parse(point.bucket) < Date.parse(overview.value.rangeStart) ? overview.value.rangeStart : point.bucket, endTime: next?.bucket ?? overview.value.rangeEnd } : undefined
+  if (bucket.value?.cls === selection.cls && bucket.value.interval?.startTime === interval?.startTime && bucket.value.interval?.endTime === interval?.endTime) { clearBucket(); return }
+  if (selection.cls === 'success') result.value = 'all'
+  const category = selection.cls === 'success' ? t('console.requests.results.success') : selection.cls
+  // 保存下钻的实际区间，刷新锚点后不按新的桶索引重新解释旧选择。
+  bucket.value={ ...selection, interval, label: point ? point.label + (selection.cls === 'all' ? '' : ' · ' + category) : category }
   clearWindow();page.value=1
   document.getElementById('request-records')?.scrollIntoView({behavior:'smooth',block:'start'})
 }
-function refresh() { selectedId.value = null; pendingPosition.value = null; refreshTime(); refreshRecords() }
+function refresh() { refreshTime(); localTime.value = { ...timeQuery.value }; refreshOverview(); refreshRecords() }
 // 离开前捕获共享滚动容器；失活后 DOM 已移走，不能再用 closest 读取位置。
 let scrollTop = 0, reopenId: string | null = null
-let savedRange = range.value, savedCustom = { ...customRange.value }, savedAnchor = anchor.value
 onBeforeRouteLeave(() => {
   active.value = false; scrollTop = document.getElementById('request-records')?.closest('.shell__content')?.scrollTop ?? 0
-  savedRange = range.value; savedCustom = { ...customRange.value }; savedAnchor = anchor.value
   reopenId = selectedId.value; selectedId.value = null; confirmClear.value = false
 })
 onActivated(() => {
   if (!active.value) {
-    if (externalEntry) { scrollTop = 0; reopenId = null; externalEntry = false }
-    else { range.value = savedRange; customRange.value = savedCustom; anchor.value = savedAnchor; scope.value = localScope.value }
+    if (externalEntry || resourceKey() !== timeResourceKey() + ':' + scope.value) { scrollTop = 0; reopenId = null }
+    externalEntry = false
     active.value = true
+    localTime.value = { ...timeQuery.value }; localScope.value = scope.value; localResource.value = timeResourceKey()
+    refreshOverview(); refreshRecords()
   }
   void nextTick(() => { document.getElementById('request-records')?.closest('.shell__content')?.scrollTo({ top: scrollTop }); selectedId.value = reopenId; reopenId = null })
 })
@@ -184,14 +200,14 @@ onActivated(() => {
     <PageHeader :description-hint="overview ? t('console.requests.generated', { time: formatDate(overview.analytics.generatedAt) }) + ' · ' + t(overview.analytics.percentilesApproximate ? 'console.requests.approximate' : 'console.requests.exact') : undefined" :title="t('console.requests.title')" :description="t('console.requests.pageHint')">
       <template #actions>
         <UButton @click="collapsed = !collapsed"><template #icon><component :is="collapsed ? ChevronsUpDown : ChevronsDownUp" :size="14" /></template>{{ t(collapsed ? 'console.requests.expand' : 'console.requests.collapse') }}</UButton>
-        <UIconButton :label="t('console.refresh')" :disabled="loading || overviewLoading" @click="refresh"><RefreshCw :size="15" :class="{ 'is-spin': loading || overviewLoading }" /></UIconButton>
+        <UIconButton :label="t('console.refresh')" :disabled="recordsPending || overviewPending" @click="refresh"><RefreshCw :size="15" :class="{ 'is-spin': recordsPending || overviewPending }" /></UIconButton>
       </template>
     </PageHeader>
     <UNotice v-if="overviewError" tone="danger">{{ overviewError }}</UNotice>
-    <AnalyticsStatus :value="overview?.analytics" />
+    <UNotice v-if="overview?.analytics.state === 'stale'" tone="danger">{{ t('console.requests.refreshFailed') }}</UNotice>
     <UsageKpis :data="overview" :loading="overviewLoading" />
     <template v-if="!collapsed">
-      <CardRow follow cols="repeat(2, minmax(0, 1fr))"><HealthCard :data="overview?.health" :loading="overviewLoading" :selected="bucket" @pick="pickBucket" /><HotspotPanel :query="query" :selected="focus" @pick="pick" /></CardRow>
+      <CardRow follow cols="repeat(2, minmax(0, 1fr))"><HealthCard :data="overview?.health" :loading="overviewLoading" :selected="selectedBucket" @pick="pickBucket" /><HotspotPanel :query="query" :resource-key="resourceKey()" :selected="focus" @pick="pick" /></CardRow>
       <CardRow cap cols="repeat(2, minmax(0, 1fr))"><LatencyCard :data="overview?.performance" :loading="overviewLoading" /><ErrorReasonsCard :groups="overview?.errorReasons" :health="overview?.health" :loading="overviewLoading" :selected="reason ? reason.source + ':' + reason.code : null" @pick="pickReason" /></CardRow>
     </template>
     <UNotice v-if="error" tone="danger">{{ error }}</UNotice>
@@ -199,7 +215,7 @@ onActivated(() => {
       <template #toolbar><ListToolbar>
         <template #filters>
           <UInput v-model="search" @keydown.enter="submitSearch" :placeholder="t('console.requests.v5dd37e9fdd')" :aria-label="t('console.requests.v8e355d0549')" clearable><template #icon><Search :size="14" /></template></UInput>
-          <USelect v-model="result" :aria-label="t('console.requests.columns.result')" :options="(['all', 'success', 'failed', 'incomplete', 'cancelled', 'retried', 'gateway'] as const).map(value => ({ value, label: value === 'failed' ? t('console.requests.outcomes.failed') : value === 'gateway' ? t('console.requests.gatewayErrors') : t('console.requests.results.' + value) }))" />
+          <USelect v-model="result" @update:model-value="bucket?.cls === 'success' && clearBucket()" :aria-label="t('console.requests.columns.result')" :options="(['all', 'success', 'failed', 'incomplete', 'cancelled', 'retried', 'gateway'] as const).map(value => ({ value, label: value === 'failed' ? t('console.requests.outcomes.failed') : value === 'gateway' ? t('console.requests.gatewayErrors') : t('console.requests.results.' + value) }))" />
         </template>
         <template #actions>
 

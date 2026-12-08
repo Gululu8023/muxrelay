@@ -39,12 +39,15 @@ where
         }
         let principal = require_admin_auth(state, &parts.headers).await?;
         let request_id = admin_request_id(parts).ok_or_else(AdminError::internal)?;
+        let source = parts
+            .extensions
+            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+            .map(|info| state.request_source(&parts.headers, info.0.ip()));
         Ok(Self {
             context: AdminRequestContext {
-                source_ip: parts
-                    .extensions
-                    .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-                    .map(|info| info.0.ip()),
+                source_ip: source.as_ref().map(|source| source.peer_ip),
+                client_ip: source.as_ref().map(|source| source.client_ip),
+                ip_source: source.map(|source| source.ip_source),
                 principal,
                 request_id,
             },

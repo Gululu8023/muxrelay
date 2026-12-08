@@ -9,7 +9,7 @@ const props = defineProps<{ keyItem: Pick<ApiKey, 'dailyUsedUsd' | 'dailyLimitUs
 const items = computed(() => keyBudgetWindows(props.keyItem))
 </script>
 <template>
-  <UPopover>
+  <div class="kq-wrap"><UPopover>
     <template #trigger>
       <div class="kq">
         <div v-for="item in items" :key="item.label" class="kq__w">
@@ -24,11 +24,15 @@ const items = computed(() => keyBudgetWindows(props.keyItem))
       <span class="faint mono"><template v-if="item.percent !== null">{{ t('console.key.v8e7ddbeee3') }} {{ formatUsd(item.limit, 'exact') }} {{ t('console.key.v8d43c77514') }} {{ formatUsd(item.remaining, 'exact') }}</template><template v-else>{{ t('console.key.v8e7ddbeee3') }} <UUnlimited :size="14" /></template></span>
       <span class="faint">{{ item.reset ? t(item.explicit ? 'console.key.quotaDetails.windowExpires' : 'console.key.resetsAt', { at: formatDate(item.reset) }) : t('console.key.windowNotOpened') }}</span>
     </li></ul>
-  </UPopover>
+  </UPopover></div>
 </template>
 <style scoped>
-.kq { display: grid; gap: 6px; width: 100%; font-size: var(--text-xs); padding: 8px 0; }
-.kq__w { display: grid; grid-template-columns: 14px 104px minmax(36px, 1fr); align-items: center; gap: 8px; }
+/* 悬停触发器默认按内容收缩，撑满单元格后进度条才能用上剩余宽度 */
+.kq-wrap { width: 100%; }
+.kq-wrap :deep(.u-pop-trigger) { display: flex; width: 100%; }
+/* 行用 display: contents 共享父级列：标签（日 / 7 日）与金额按内容自适应并上下对齐，其余宽度全给进度条 */
+.kq { display: grid; grid-template-columns: max-content max-content minmax(80px, 1fr); align-items: center; gap: 6px 8px; width: 100%; font-size: var(--text-xs); padding: 8px 0; }
+.kq__w { display: contents; }
 .kq__l { color: var(--text-3); }
 .kq__v { display: inline-flex; align-items: center; white-space: nowrap; color: var(--text-2); }
 .kq__v b { color: var(--text); font-weight: 600; }

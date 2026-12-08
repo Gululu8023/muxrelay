@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch, onScopeDispose } from 'vue'
+import { useRouter } from 'vue-router'
 import { Ban, Eye, Play, ShieldCheck, ShieldX, TriangleAlert } from '@lucide/vue'
 import { UButton, UCard, UField, UNotice, UOverview, UProgress, USelect, UTable, UValue } from '@/ui'
 import type { TableColumn } from '@/ui'
@@ -15,6 +16,11 @@ import ProviderMark from '@/domain/shared/ProviderMark.vue'
 import { fmtRelative, fmtClock } from '@/utils/format'
 const emit = defineEmits<{ config: [group?: 'local' | 'review' | 'lock' | 'learning'] }>()
 const state = useGuardState(), settings = state.data
+const router = useRouter()
+function showMissing() {
+  const range = data.value?.range
+  if (range) void router.replace({ path: '/guard', query: { tab: 'records', action: 'missing', start: range.start, end: range.end } })
+}
 const { data, loading, error } = useRemoteData(async signal => {
   // 所有卡片共用同一平台范围和请求时间锚点，图表不从最近几条记录推算。
   const query = state.query.value, options = { signal, silent: true }
@@ -22,8 +28,8 @@ const { data, loading, error } = useRemoteData(async signal => {
     getGuardRecords({ ...query, page: 1, pageSize: 1, includeCharts: true }, options),
     getGuardRecordPage({ ...query, page: 1, pageSize: 5, action: 'triggered' }, options),
   ])
-  return { summary, recent }
-})
+  return { summary, recent, range: query }
+}, { cache: 'guard.overview', key: () => state.query.value.protocol })
 const kpis = computed(() => [
   { key: 'total', icon: ShieldCheck, tone: 'accent' as const }, { key: 'blocked', icon: Ban, tone: 'danger' as const },
   { key: 'warned', icon: TriangleAlert, tone: 'warn' as const }, { key: 'observedHits', icon: Eye, tone: 'info' as const },
@@ -77,8 +83,14 @@ async function run() {
 <template>
   <div class="go">
     <UNotice v-if="error" tone="danger">{{ error }}</UNotice>
-    <UNotice v-if="data?.summary.summary.missing" tone="warn">{{ t('console.guard.missingCount', { count: data.summary.summary.missing }) }}</UNotice>
-    <UOverview :items="kpis" />
+    <!-- 结果未知 = 请求没有落下审查摘要（覆盖缺口，正常应接近 0）。附在审查总数旁作为可点击的补充说明，
+         与总数一起读；不用全宽告警条，避免没有直接可做的操作却占据页面首屏 -->
+    <UOverview :items="kpis">
+      <template #hint="{ item }">
+        {{ item.hint }}
+        <button v-if="item.key === 'total' && data?.summary.summary.missing" type="button" class="go__missing" @click="showMissing">{{ t('console.guard.missingCount', { count: formatNumber(data.summary.summary.missing) }) }}</button>
+      </template>
+    </UOverview>
 
     <CardRow cap cols="repeat(2, minmax(0, 1fr))">
       <UCard :title="t('console.guard.protection')" :description="t('console.guard.vca1a6d7932')">
@@ -134,6 +146,7 @@ async function run() {
 
 <style scoped>
 .go { display: grid; gap: var(--space-4); align-content: start; }
+.go__missing { margin-left: auto; padding: 0; border: 0; background: none; font: inherit; color: var(--warn); text-decoration: underline dotted; text-underline-offset: 3px; cursor: pointer; }
 .go__bars { display: flex; align-items: flex-end; gap: 3px; height: 110px; }
 .go__bar { flex: 1; height: 100%; border-bottom: 2px solid var(--line); display: flex; flex-direction: column-reverse; justify-content: flex-start; }
 .go__bar i, .go__legend i { display: block; }

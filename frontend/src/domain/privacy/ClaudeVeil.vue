@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useDebouncedSearch } from '@/composables/useDebouncedSearch'
-import { computed, onScopeDispose, ref, watch } from 'vue'
+import { computed, onScopeDispose, watch } from 'vue'
 import { Copy, Info, Search, TriangleAlert } from '@lucide/vue'
 import { UButton, UEmpty, UIconButton, UInput, UNotice, UPagination, UPopover, USelect, UTable, UValue } from '@/ui'
 import EnumChip from '@/domain/shared/EnumChip.vue'
@@ -15,18 +15,20 @@ import ListPanel from '@/patterns/ListPanel.vue'
 import ListToolbar from '@/patterns/ListToolbar.vue'
 import { getVeilRules, getVeilStatus, type VeilRule } from '@/api/modules/veil'
 import { useRemoteData } from '@/composables/useRemoteData'
+import { usePageState } from '@/composables/usePageCache'
 import { t, formatNumber } from '@/i18n'
-const page = ref(1), pageSize = ref(20), search = ref(''), enabled = ref('all'), matcher = ref<'' | VeilRule['matcher']>('')
+const props = withDefaults(defineProps<{ active?: boolean }>(), { active: true })
+const page = usePageState('veil.page', 1), pageSize = usePageState('veil.size', 20), search = usePageState('veil.search', ''), enabled = usePageState('veil.enabled', 'all'), matcher = usePageState<'' | VeilRule['matcher']>('veil.matcher', '')
 const { query: searchQuery, submit: submitSearch } = useDebouncedSearch(search)
 watch([pageSize, searchQuery, enabled, matcher], () => { page.value = 1 }, { flush: 'sync' })
-const { data: health, pending: statusPending, error: statusError, refresh: refreshStatus } = useRemoteData(signal => getVeilStatus({ signal, silent: true, retry: false }))
-const { data: rules, loading, error: rulesError, refresh: refreshRules } = useRemoteData(signal => getVeilRules({ page: page.value, pageSize: pageSize.value, search: searchQuery.value.trim() || undefined, enabled: enabled.value === 'all' ? undefined : enabled.value === 'on', matcher: matcher.value || undefined }, { signal, silent: true }))
+const { data: health, pending: statusPending, error: statusError, refresh: refreshStatus } = useRemoteData(signal => getVeilStatus({ signal, silent: true, retry: false }), { cache: 'veil.status', key: () => 'status', enabled: () => props.active })
+const { data: rules, loading, error: rulesError, refresh: refreshRules } = useRemoteData(signal => getVeilRules({ page: page.value, pageSize: pageSize.value, search: searchQuery.value.trim() || undefined, enabled: enabled.value === 'all' ? undefined : enabled.value === 'on', matcher: matcher.value || undefined }, { signal, silent: true }), { cache: 'veil.rules', key: () => JSON.stringify([page.value, pageSize.value, searchQuery.value, enabled.value, matcher.value]), enabled: () => props.active })
 const error = computed(() => statusError.value || rulesError.value)
 function refresh() { refreshStatus(); refreshRules() }
 let statusTimer: ReturnType<typeof setTimeout> | undefined
-function scheduleStatus() { clearTimeout(statusTimer); if (!document.hidden && !statusPending.value) statusTimer = setTimeout(refreshStatus, 60_000) }
-watch(statusPending, scheduleStatus, { immediate: true })
-function visible() { clearTimeout(statusTimer); if (!document.hidden) refreshStatus() }
+function scheduleStatus() { clearTimeout(statusTimer); if (props.active && !document.hidden && !statusPending.value) statusTimer = setTimeout(refreshStatus, 60_000) }
+watch([statusPending, () => props.active], scheduleStatus, { immediate: true })
+function visible() { clearTimeout(statusTimer); if (props.active && !document.hidden) refreshStatus() }
 document.addEventListener('visibilitychange', visible)
 onScopeDispose(() => { clearTimeout(statusTimer); document.removeEventListener('visibilitychange', visible) })
 watch(rules, value => { if (value) page.value = Math.min(page.value, Math.max(1, Math.ceil(value.total / pageSize.value))) })

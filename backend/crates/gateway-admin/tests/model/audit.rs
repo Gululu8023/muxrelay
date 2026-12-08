@@ -30,6 +30,8 @@ fn mutation_intent_preserves_actor_request_and_committed_field_names() {
         let event = intent.event(
             &MutationContext {
                 source_ip: None,
+                client_ip: None,
+                ip_source: None,
                 actor,
                 request_id: "request-1".to_owned(),
             },

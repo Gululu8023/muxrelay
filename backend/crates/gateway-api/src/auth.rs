@@ -4,7 +4,7 @@ use std::{fmt, net::SocketAddr};
 
 use axum::{
     Router,
-    extract::{ConnectInfo, State},
+    extract::{ConnectInfo, Extension, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware,
     response::{IntoResponse, Response},
@@ -24,6 +24,13 @@ use crate::{
 /// 控制面 HTTP adapter 消费同一组用例；权限由各入口服务端校验
 pub trait SessionState {
     fn admin_services(&self) -> &AdminServices;
+    fn request_source(
+        &self,
+        _headers: &HeaderMap,
+        peer: std::net::IpAddr,
+    ) -> gateway_admin::model::auth::AuthRequestSource {
+        gateway_admin::model::auth::AuthRequestSource::direct(peer)
+    }
 }
 
 #[derive(Deserialize)]
@@ -129,17 +136,25 @@ async fn login<S>(
     State(state): State<S>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    request_id: Option<Extension<tower_http::request_id::RequestId>>,
     AdminJson(payload): AdminJson<LoginRequest>,
 ) -> Result<Response, AdminError>
 where
     S: SessionState + Send + Sync,
 {
+    let mut source = state.request_source(&headers, peer.ip());
+    source.request_id = request_id
+        .as_ref()
+        .map(|Extension(id)| id.header_value())
+        .or_else(|| headers.get("x-request-id"))
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
     let result = state
         .admin_services()
         .auth()
-        .login(
+        .login_from(
             payload.into(),
-            peer.ip(),
+            source,
             session_cookie::refresh_value(&headers)
                 .or_else(|| session_cookie::value(&headers))
                 .as_deref(),
@@ -318,13 +333,13 @@ where
     state
         .admin_services()
         .auth()
-        .change_password(
+        .change_password_from(
             session_cookie::value(&headers).as_deref(),
             ChangePassword {
                 current_password: payload.current_password,
                 new_password: payload.new_password,
             },
-            peer.ip(),
+            state.request_source(&headers, peer.ip()),
         )
         .await
         .map_err(map_admin_service_error)?;

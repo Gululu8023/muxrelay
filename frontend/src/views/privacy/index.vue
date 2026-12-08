@@ -29,8 +29,8 @@ const tab = computed<Tab>({
     <div class="pv__body">
       <!-- 用 v-show 而不是 v-if：Codex 的草稿是组件内状态，v-if 切到 Claude 分区会销毁组件、未保存的修改静默丢失
            （离开页面的确认只拦路由跳转，拦不住同页分区切换） -->
-      <CodexPrivacy v-show="tab === 'codex'" />
-      <ClaudeVeil v-show="tab === 'claude'" />
+      <CodexPrivacy v-show="tab === 'codex'" :active="tab === 'codex'" />
+      <ClaudeVeil v-show="tab === 'claude'" :active="tab === 'claude'" />
     </div>
   </div>
 </template>

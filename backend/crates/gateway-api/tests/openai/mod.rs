@@ -58,6 +58,8 @@ pub(super) fn api_router_with_admin(admin: gateway_admin::AdminServices) -> axum
     api_router_with_config(
         admin,
         gateway_api::ApiConfig {
+            trusted_proxies: Vec::new(),
+            client_ip_header: "x-forwarded-for".to_owned(),
             asset_directory: std::env::temp_dir(),
             cors_allowed_origins: Vec::new(),
             request_timeout_seconds: None,
@@ -73,6 +75,8 @@ pub(super) fn api_router_with_admin_and_execution(
     api_router_with_config_and_execution(
         admin,
         gateway_api::ApiConfig {
+            trusted_proxies: Vec::new(),
+            client_ip_header: "x-forwarded-for".to_owned(),
             asset_directory: std::env::temp_dir(),
             cors_allowed_origins: Vec::new(),
             request_timeout_seconds: None,
@@ -188,6 +192,8 @@ async fn api_router_with_origins_and_worker_health(
     let admin = crate::admin::AdminTestFixture::new().await;
     gateway_api::initialize(
         gateway_api::ApiConfig {
+            trusted_proxies: Vec::new(),
+            client_ip_header: "x-forwarded-for".to_owned(),
             asset_directory: std::env::temp_dir(),
             cors_allowed_origins,
             request_timeout_seconds: None,

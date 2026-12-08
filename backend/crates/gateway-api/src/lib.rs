@@ -30,6 +30,7 @@ use crate::openai::service::OpenAiService;
 pub mod admin;
 mod anthropic;
 pub mod auth;
+mod client_address;
 mod client_error;
 mod diagnostics;
 mod execution;
@@ -68,6 +69,10 @@ impl WireValidationError {
 /// API-owned HTTP 与静态资源配置
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct ApiConfig {
+    #[serde(default)]
+    pub trusted_proxies: Vec<String>,
+    #[serde(default = "default_client_ip_header")]
+    pub client_ip_header: String,
     pub asset_directory: PathBuf,
     pub cors_allowed_origins: Vec<String>,
     pub request_timeout_seconds: Option<u64>,
@@ -99,6 +104,7 @@ impl ApiConfig {
     }
 
     fn validate(&mut self) -> Result<(), ApiConfigError> {
+        client_address::ClientAddresses::parse(&self.trusted_proxies, &self.client_ip_header)?;
         if self.asset_directory.as_os_str().is_empty() {
             return Err(ApiConfigError::InvalidAssetDirectory);
         }
@@ -126,6 +132,8 @@ impl ApiConfig {
 /// API 配置非法的稳定分类
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ApiConfigError {
+    #[error("API trusted proxy configuration is invalid")]
+    InvalidTrustedProxy,
     #[error("API asset directory is invalid")]
     InvalidAssetDirectory,
     #[error("API CORS origin is invalid")]
@@ -202,6 +210,11 @@ pub fn initialize(
     let claude_privacy = Arc::new(std::sync::OnceLock::new());
     let prompt_guard_control = Arc::new(std::sync::OnceLock::new());
     let state = ApiState {
+        client_addresses: client_address::ClientAddresses::parse(
+            &config.trusted_proxies,
+            &config.client_ip_header,
+        )
+        .map_err(ApiError::Config)?,
         prompt_guard_control: prompt_guard_control.clone(),
         claude_privacy: claude_privacy.clone(),
         admin,
@@ -323,6 +336,7 @@ pub enum ApiError {
 
 #[derive(Clone)]
 pub(crate) struct ApiState {
+    client_addresses: client_address::ClientAddresses,
     prompt_guard_control:
         Arc<std::sync::OnceLock<Arc<dyn gateway_admin::ports::prompt_guard::PromptGuardControl>>>,
     claude_privacy: Arc<std::sync::OnceLock<Arc<gateway_veil::Runtime>>>,
@@ -345,9 +359,20 @@ impl ApiState {
 }
 
 impl auth::SessionState for ApiState {
+    fn request_source(
+        &self,
+        headers: &axum::http::HeaderMap,
+        peer: std::net::IpAddr,
+    ) -> gateway_admin::model::auth::AuthRequestSource {
+        self.client_addresses.resolve(headers, peer)
+    }
     fn admin_services(&self) -> &AdminServices {
         &self.admin
     }
+}
+
+fn default_client_ip_header() -> String {
+    "x-forwarded-for".to_owned()
 }
 
 fn validate_origin(raw: &str) -> Result<String, ApiConfigError> {

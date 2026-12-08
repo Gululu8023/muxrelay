@@ -542,6 +542,38 @@ pub struct CalculatedBillingBreakdown {
     pub multiplier_percent: u32,
 }
 
+/// 从请求时 Provider 原生计费记录还原的逐项明细，仅用于展示。
+/// 金额已与账本总额核对；单价、倍率取自请求时记录，未记录的保持 None，不按当前价目补造。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedBillingDetail {
+    /// 仅由请求时保存的价格档判断；未记录或无法识别的档位保持未知。
+    pub long_context_billing_applied: Option<bool>,
+    pub input_amount: CurrencyCost,
+    pub output_amount: CurrencyCost,
+    pub cache_read_amount: CurrencyCost,
+    pub cache_write_amount: CurrencyCost,
+    pub standard_amount: Option<CurrencyCost>,
+    pub input_price_per_million: Option<CurrencyCost>,
+    pub output_price_per_million: Option<CurrencyCost>,
+    pub cache_read_price_per_million: Option<CurrencyCost>,
+    pub cache_write_price: RecordedCacheWritePrice,
+    pub service_tier: Option<String>,
+    /// 速度/档位倍率（相对标准档）与自定义倍率，均为基点
+    pub tier_multiplier_bps: Option<u64>,
+    pub custom_multiplier_bps: Option<u64>,
+}
+
+/// 缓存写入单价：不同 TTL 计价不同，混合写入时分别列出，不合成统一单价
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecordedCacheWritePrice {
+    Unknown,
+    Single(CurrencyCost),
+    ByTtl {
+        five_minutes: CurrencyCost,
+        one_hour: CurrencyCost,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageBillingBreakdown {
     pub input_tokens: u64,
@@ -562,10 +594,12 @@ pub enum UsageBilling {
         total: CurrencyCost,
     },
     /// 已保存且与账本总额核对的 Provider 分项；不补造标准费用或统一缓存写入单价。
+    /// detail 由 Provider 从同一份原生记录还原的展示明细，无法还原时为 None（只展示总额）。
     Recorded {
         source: String,
         total: CurrencyCost,
         metadata: serde_json::Value,
+        detail: Option<Box<RecordedBillingDetail>>,
     },
     Calculated(Box<CalculatedBillingBreakdown>),
 }

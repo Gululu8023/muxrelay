@@ -17,7 +17,8 @@ const resolved = computed(() => {
 </template>
 
 <style scoped>
-.u-prog { height: 6px; background: var(--surface-2); border-radius: var(--radius-pill); overflow: hidden; }
+/* 轨道用半透明的 --progress-track：进度条常放在隔行、悬停行或灰色卡片里，实色轨道会与这些底色几乎同色 */
+.u-prog { height: 6px; background: var(--progress-track); border-radius: var(--radius-pill); overflow: hidden; }
 .u-prog.is-unknown { background: repeating-linear-gradient(90deg, var(--line-strong) 0 4px, transparent 4px 8px); }
 .u-prog__fill { height: 100%; border-radius: inherit; transition: width var(--dur) var(--ease); }
 .u-prog--accent .u-prog__fill { background: var(--accent); }

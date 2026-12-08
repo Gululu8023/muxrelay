@@ -97,6 +97,8 @@
   --surface: #ffffff;
   --surface-2: color-mix(in srgb, var(--accent) 3%, #f4f6f9);
   --track: color-mix(in srgb, var(--accent) 5%, #e7eaf0);
+  /* 进度条/比例条轨道：正文色半透明叠加，在白底、隔行、悬停与灰色卡片上都比所在背景暗同样的量（实色轨道只和白底拉得开差距） */
+  --progress-track: color-mix(in srgb, var(--text) 9%, transparent);
   --surface-hover: color-mix(in srgb, var(--accent) 5%, #eef1f5);
   /* 表格隔行差色：介于表面与悬停之间，悬停仍能在两种行上看出 */
   --row-alt: color-mix(in srgb, var(--accent) 3%, #f6f8fa);
@@ -115,12 +117,16 @@
 
   /* 色阶沿用 Ant Design 调色板：
      solid=第 6 阶（小面积实色），text=第 7 阶（浅色）/第 8 阶（深色），
-     淡底=surface 混入 solid 的 8%（浅）/18%（深），边框 40%/46%。
-     语义色 ok/warn/danger/info 种子 #12B981 #F59E0B #EF4444 #5983F4；其余为预设色相，供头像、套餐、分组等取色。 */
+     淡底=surface 混入 solid 的 8%（浅）/18%（深），浓底 16%/28%（tint-strong，身份与分类标签用），边框 40%/46%。
+     语义色 ok/warn/danger/info 种子 #12B981 #F59E0B #EF4444 #5983F4；其余为预设色相，供头像、套餐、分组等取色。
+     文字色须在白底、淡底、浓底及表格悬停行上达到 WCAG 4.5:1：色板固定、只有明暗两套主题，按此静态校验取值，
+     不在运行时计算（用户自定义的分组色另由 inkOnColor 运行时判断）。浅色主题中以下例外加深一档：
+     青/绿/橙取第 8 阶（第 7 阶约 3.1–3.3）；ok 改 #047857、warn 改 #A84D08（原值在淡底上约 3.6/3.0）。
+     深色主题各文字色在淡底、浓底上均已 ≥4.8，无需调整。 */
   --c-ok-solid: #12b981;
-  --c-ok-text: #07946a;
+  --c-ok-text: #047857;
   --c-warn-solid: #f59e0b;
-  --c-warn-text: #cf7c00;
+  --c-warn-text: #a84d08;
   --c-danger-solid: #ef4444;
   --c-danger-text: #c92e34;
   --c-info-solid: #5983f4;
@@ -128,16 +134,19 @@
   --c-blue-solid: #1677ff;
   --c-blue-text: #0958d9;
   --c-cyan-solid: #13c2c2;
-  --c-cyan-text: #08979c;
+  --c-cyan-text: #006d75;
   --c-green-solid: #52c41a;
-  --c-green-text: #389e0d;
+  --c-green-text: #237804;
   --c-orange-solid: #fa8c16;
-  --c-orange-text: #d46b08;
+  --c-orange-text: #ad4e00;
   --c-purple-solid: #722ed1;
   --c-purple-text: #531dab;
   --c-red-solid: #f5222d;
   --c-red-text: #cf1322;
   --cmix: 8%;
+  --cmix-strong: 16%;
+  /* 状态统计面板底（如概览的账号状态分布）：大面积色块需比标签浓底再深一档才分得清 */
+  --stat-mix: 20%;
   --cmix-border: 40%;
   --tile-mix: 14%;
 
@@ -149,6 +158,8 @@
   --surface: #13161d;
   --surface-2: color-mix(in srgb, var(--accent) 4%, #1a1e27);
   --track: color-mix(in srgb, var(--accent) 6%, #222733);
+  /* 深色主题正文色为浅色，叠加后比所在背景亮同样的量 */
+  --progress-track: color-mix(in srgb, var(--text) 12%, transparent);
   --surface-hover: #212632;
   --row-alt: #181b23;
   --line: #262b37;
@@ -182,6 +193,8 @@
   --c-red-solid: #d3202b;
   --c-red-text: #f37371;
   --cmix: 18%;
+  --cmix-strong: 28%;
+  --stat-mix: 28%;
   --tile-mix: 24%;
   --cmix-border: 46%;
 }
@@ -202,6 +215,9 @@
   --tint-bg: color-mix(in srgb, var(--tint-solid) var(--cmix), var(--surface));
   --tint-fg: var(--tint-text);
 }
+/* 浓底档：与色相类同用（class="tint-blue tint-strong"）。淡底留给有状态含义的徽标，浓底用于套餐、窗口代码等身份与分类标签，
+   两者一眼可分；同色相的高低档（如 Max/Ultra）也靠浓淡区分 */
+[class*='tint-'].tint-strong { --tint-bg: color-mix(in srgb, var(--tint-solid) var(--cmix-strong), var(--surface)); }
 /* 头像、套餐、分组等按色相名取色：class="tint-blue" */
 .tint-blue { --tint-solid: var(--c-blue-solid); --tint-text: var(--c-blue-text); }
 .tint-cyan { --tint-solid: var(--c-cyan-solid); --tint-text: var(--c-cyan-text); }
@@ -209,6 +225,8 @@
 .tint-orange { --tint-solid: var(--c-orange-solid); --tint-text: var(--c-orange-text); }
 .tint-purple { --tint-solid: var(--c-purple-solid); --tint-text: var(--c-purple-text); }
 .tint-red { --tint-solid: var(--c-red-solid); --tint-text: var(--c-red-text); }
+/* 复用语义信息色（介于蓝、紫之间）：只供固定指定的标签（如 API 账号的订阅胶囊），不进入 tint.ts 的哈希取色池 */
+.tint-info { --tint-solid: var(--c-info-solid); --tint-text: var(--c-info-text); }
 
 :root[data-density='compact'] {
   --control-h: 28px;

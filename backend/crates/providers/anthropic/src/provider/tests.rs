@@ -3,6 +3,156 @@
 use super::*;
 use gateway_core::upstream::UpstreamFailureFields;
 
+fn pool_candidate(id: &str, now: SystemTime, reset_seconds: Option<u64>) -> AccountCandidate {
+    use gateway_core::account::{CredentialRevision, QuotaEvidence, QuotaState};
+    use gateway_core::routing::ProviderKind;
+    let quota = reset_seconds.map_or(QuotaState::unknown(), |seconds| {
+        QuotaState::exhausted(
+            QuotaEvidence::AccountLimitReached,
+            now,
+            Some(now + Duration::from_secs(seconds)),
+        )
+    });
+    AccountCandidate {
+        account: ProviderAccount::new(
+            ProviderAccountId::new(format!("acct_{id}")).unwrap(),
+            ProviderKind::new("anthropic").unwrap(),
+            id.to_owned(),
+            None,
+            "api_key".to_owned(),
+            CredentialRevision::new(1).unwrap(),
+            None,
+        )
+        .with_account_facts(true, CredentialState::Ready, quota, None, None),
+        signals: AccountRuntimeSignals {
+            in_flight: 0,
+            last_started_at: None,
+            quota_reset_at: None,
+            quota_reset_windows: None,
+            quota_remaining_rank: None,
+            cooldown: None,
+            failure_rate_basis_points: None,
+            first_output_latency_ms: None,
+        },
+    }
+}
+
+#[test]
+fn account_pool_quota_failure_is_local_and_uses_earliest_account_recovery() {
+    let now = SystemTime::now();
+    let mut first = pool_candidate("first", now, Some(4000));
+    first.signals.cooldown = Some(gateway_core::account::AccountCooldown {
+        until: now + Duration::from_secs(4500),
+        kind: gateway_core::provider_ports::ProviderCooldownKind::RateLimit,
+    });
+    let second = pool_candidate("second", now, Some(7200));
+    let error = unavailable_account_pool(&[first, second], now);
+    assert_eq!(error.kind(), ProviderErrorKind::AccountPoolQuotaExhausted);
+    assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+    assert_eq!(error.upstream_status(), None);
+    assert!(error.retry_is_prohibited());
+    assert_eq!(error.retry_after(), Some(Duration::from_secs(4500)));
+}
+
+#[test]
+fn account_pool_unknown_reset_does_not_invent_a_retry_time() {
+    use gateway_core::account::{QuotaEvidence, QuotaState};
+    let now = SystemTime::now();
+    let mut candidate = pool_candidate("unknown_reset", now, None);
+    candidate.account = candidate.account.with_account_facts(
+        true,
+        CredentialState::Ready,
+        QuotaState::exhausted(QuotaEvidence::AccountLimitReached, now, None),
+        None,
+        None,
+    );
+    let error = unavailable_account_pool(&[candidate], now);
+    assert_eq!(error.kind(), ProviderErrorKind::AccountPoolQuotaExhausted);
+    assert_eq!(error.retry_after(), None);
+}
+
+#[test]
+fn account_pool_expired_credentials_are_not_reported_as_recovering_quota() {
+    use gateway_core::account::CredentialRevision;
+    use gateway_core::routing::ProviderKind;
+    let now = SystemTime::now();
+    let mut candidate = pool_candidate("expired", now, Some(4000));
+    let quota = candidate.account.quota();
+    candidate.account = ProviderAccount::new(
+        candidate.account.id().clone(),
+        ProviderKind::new("anthropic").unwrap(),
+        "expired".to_owned(),
+        None,
+        "oauth".to_owned(),
+        CredentialRevision::new(1).unwrap(),
+        Some(now - Duration::from_secs(1)),
+    )
+    .with_account_facts(true, CredentialState::Ready, quota, None, None);
+    let error = unavailable_account_pool(&[candidate], now);
+    assert_eq!(error.kind(), ProviderErrorKind::AccountPoolUnavailable);
+    assert_eq!(error.retry_after(), None);
+}
+
+#[test]
+fn account_pool_empty_cooling_or_partly_exhausted_is_not_all_quota_exhausted() {
+    let now = SystemTime::now();
+    let mut cooling = pool_candidate("cooling", now, None);
+    cooling.signals.cooldown = Some(gateway_core::account::AccountCooldown {
+        until: now + Duration::from_secs(30),
+        kind: gateway_core::provider_ports::ProviderCooldownKind::RateLimit,
+    });
+    let error = unavailable_account_pool(std::slice::from_ref(&cooling), now);
+    assert_eq!(error.kind(), ProviderErrorKind::AccountPoolUnavailable);
+    assert_eq!(error.retry_after(), Some(Duration::from_secs(30)));
+    assert_eq!(error.upstream_status(), None);
+    for candidates in [
+        vec![],
+        vec![cooling, pool_candidate("exhausted", now, Some(4000))],
+        // 被先前重试排除的健康账号仍保留在诊断集合，不可宣称全池额度耗尽。
+        vec![
+            pool_candidate("excluded", now, None),
+            pool_candidate("exhausted", now, Some(4000)),
+        ],
+    ] {
+        assert_eq!(
+            unavailable_account_pool(&candidates, now).kind(),
+            ProviderErrorKind::AccountPoolUnavailable,
+        );
+    }
+}
+
+#[test]
+fn account_pool_uses_available_account_and_waits_for_busy_account() {
+    use gateway_core::account::{AccountEligibilityPolicy, AccountSelectionPolicy};
+    let now = SystemTime::now();
+    let first = pool_candidate("first", now, Some(4000));
+    let second = pool_candidate("second", now, None);
+    let selection = AccountSelectionContext {
+        policy: AccountSelectionPolicy::new(
+            RotationStrategy::Smart,
+            std::num::NonZeroU32::new(1).unwrap(),
+        ),
+        now,
+        excluded_accounts: BTreeSet::from([first.account.id().clone()]),
+        busy_accounts: BTreeSet::new(),
+        preferred_account: Some(first.account.id().clone()),
+        preferred_account_overrides_weight: true,
+        round_robin_cursor: 0,
+        eligibility: AccountEligibilityPolicy::Enforce,
+        account_scope: None,
+        reserved_concurrency: 0,
+    };
+    let mut candidates = vec![first, second];
+    let selected = AccountSelector.select(&candidates, &selection).unwrap();
+    assert_eq!(selected.candidate().account.id().as_str(), "acct_second");
+    candidates[1].signals.in_flight = 1;
+    assert!(AccountSelector.select(&candidates, &selection).is_none());
+    assert_eq!(
+        AccountSelector.wait_candidates(&candidates, &selection),
+        vec![candidates[1].account.id().clone()],
+    );
+}
+
 #[test]
 fn stream_timings_separate_first_payload_thinking_and_text() {
     for newline in ["\n", "\r\n"] {

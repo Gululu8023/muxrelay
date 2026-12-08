@@ -189,6 +189,8 @@ async fn concurrent_authorization_retries_share_one_account_write_and_one_receip
     );
     let outsider = MutationContext {
         source_ip: None,
+        client_ip: None,
+        ip_source: None,
         actor: MutationActor::AdminApiKey,
         request_id: "different-owner".into(),
     };
@@ -402,6 +404,8 @@ async fn reauthorization_replay_keeps_the_committed_revision_and_later_profile_e
     assert_eq!(account, ("later profile".into(), 2));
     let outsider = MutationContext {
         source_ip: None,
+        client_ip: None,
+        ip_source: None,
         actor: MutationActor::AdminApiKey,
         request_id: "outsider".into(),
     };

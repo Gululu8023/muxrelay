@@ -4,7 +4,7 @@ import ChartSummary from '@/patterns/ChartSummary.vue'
 import { getApiKeys } from '@/api/modules/keys'
 import type { UsageErrorReason, UsageListRecord } from '@/api/modules/usage'
 import { computed, onUnmounted, ref, watch } from 'vue'
-import { UAreaChart, UCard, UEmpty, UNotice, USegmented, USparkline } from '@/ui'
+import { UAreaChart, UCard, UEmpty, UIconButton, UNotice, USegmented, USparkline } from '@/ui'
 import type { ChartSeries } from '@/ui'
 import { getDashboardModels, getDashboardRuntime } from '@/api/modules/dashboard'
 import { getUsageRecordInsightsOverview, getUsageRecords } from '@/api/modules/usage'
@@ -13,13 +13,13 @@ import { useScope } from '@/composables/useScope'
 import { useTimeRange } from '@/composables/useTimeRange'
 import PageHeader from '@/layout/PageHeader.vue'
 import CardRow from '@/patterns/CardRow.vue'
-import { Activity, Boxes, Database, Users } from '@lucide/vue'
+import { Activity, Boxes, Database, RefreshCw, Users } from '@lucide/vue'
 import StatTile from '@/domain/dashboard/StatTile.vue'
 import { statDelta } from '@/domain/dashboard/statDelta'
 import { METRIC_HUE } from '@/domain/shared/metricHue'
 import StatusText from '@/domain/shared/StatusText.vue'
 import { fmtCompact, fmtClock } from '@/utils/format'
-import AnalyticsStatus from '@/domain/request/AnalyticsStatus.vue'
+import { usePageState } from '@/composables/usePageCache'
 import RequestDialog from '@/domain/request/RequestDialog.vue'
 import { provideUsageDetails } from '@/domain/request/useUsageDetails'
 import RequestTable from '@/domain/request/RequestTable.vue'
@@ -36,18 +36,18 @@ const { query: timeQuery, refreshTime, anchor, range, customRange } = useTimeRan
 const resourceKey = () => JSON.stringify([scope.value, range.value, range.value === 'custom' ? customRange.value : null])
 const query = computed(() => ({ ...timeQuery.value, provider: scope.value === 'all' ? undefined : scope.value }))
 // 同屏共享范围和锚点；不把自然日卡片、滚动预算和当前资源状态混作同一统计。
-const { data: dashboard, loading: poolLoading, pending: poolPending, error: poolError } = useRemoteData(signal => getDashboardRuntime(query.value, { signal, silent: true, retry: false }), { key: resourceKey })
-const { data: overview, loading, pending: overviewPending, error: overviewError } = useRemoteData(signal => getUsageRecordInsightsOverview({ ...query.value, includeConcurrency: false }, { signal, silent: true, retry: false }), { key: resourceKey })
-const { data: models, pending: modelsPending, error: modelsError } = useRemoteData(signal => getDashboardModels(query.value, { signal, silent: true, retry: false }), { key: resourceKey })
+const { data: dashboard, loading: poolLoading, pending: poolPending, error: poolError, refresh: refreshPool } = useRemoteData(signal => getDashboardRuntime(query.value, { signal, silent: true, retry: false }), { cache: 'dashboard.runtime', key: resourceKey })
+const { data: overview, loading, pending: overviewPending, error: overviewError, refresh: refreshOverview } = useRemoteData(signal => getUsageRecordInsightsOverview({ ...query.value, includeConcurrency: false }, { signal, silent: true, retry: false }), { cache: 'dashboard.overview', key: resourceKey })
+const { data: models, pending: modelsPending, error: modelsError, refresh: refreshModels } = useRemoteData(signal => getDashboardModels(query.value, { signal, silent: true, retry: false }), { cache: 'dashboard.models', key: resourceKey })
 // 账号池、统计与排名各自保留完整成功快照；一个查询失败不阻塞其他独立资源。
 const pending = computed(() => poolPending.value || overviewPending.value || modelsPending.value)
 const error = computed(() => poolError.value || overviewError.value || modelsError.value)
-const { data: limitedKeys, pending: limitedPending } = useRemoteData(signal => { void anchor.value; return getApiKeys({ page: 1, pageSize: 1, availability: 'limited' }, { signal, silent: true }) }, { key: () => 'limited-keys' })
+const { data: limitedKeys, pending: limitedPending, refresh: refreshLimited } = useRemoteData(signal => { void anchor.value; return getApiKeys({ page: 1, pageSize: 1, availability: 'limited' }, { signal, silent: true }) }, { cache: 'dashboard.limited', key: () => 'limited-keys' })
 const router = useRouter()
 provideUsageDetails()
 function openReason(reason: UsageErrorReason) { void router.push({ path: '/requests', query: { code: reason.code, source: reason.source, window: String(Date.parse(overview.value!.rangeStart)), windowEnd: String(Date.parse(overview.value!.rangeEnd)) } }) }
-const recentView = ref<'all' | 'abnormal'>('all'), selectedId = ref<string | null>(null)
-const { data: recent, loading: recentLoading, pending: recentPending, error: recentError } = useRemoteData(signal => getUsageRecords({ ...query.value, currentPage: 1, pageSize: 8, status: recentView.value, sort: 'time', direction: 'desc' }, { signal, silent: true }), { key: () => resourceKey() + recentView.value })
+const recentView = usePageState<'all' | 'abnormal'>('dashboard.recentView', 'all'), selectedId = ref<string | null>(null)
+const { data: recent, loading: recentLoading, pending: recentPending, error: recentError, refresh: refreshRecent } = useRemoteData(signal => getUsageRecords({ ...query.value, currentPage: 1, pageSize: 8, status: recentView.value, sort: 'time', direction: 'desc' }, { signal, silent: true }), { cache: 'dashboard.recent', key: () => resourceKey() + recentView.value })
 watch([resourceKey, recentView], () => { selectedId.value = null })
 const index = computed(() => recent.value?.items.findIndex(row => row.id === selectedId.value) ?? -1)
 const selectedRow = ref<UsageListRecord | null>(null)
@@ -67,7 +67,7 @@ const attention = computed<AttentionItem[]>(() => {
     { key: 'rate', label: t('console.dashboard.ve347045e93'), count: pool.rateLimited, tone: 'info' as const, to: { path: '/accounts', query: { status: 'rate_limited' } } },
   ].filter(item => item.count > 0)
 })
-const tab = ref<'requests' | 'tokens' | 'latency' | 'cost'>('requests')
+const tab = usePageState<'requests' | 'tokens' | 'latency' | 'cost'>('dashboard.tab', 'requests')
 const TREND_TABS = computed(() => [
   { label: t('console.dashboard.tabs.requests'), value: 'requests' },
   { label: t('console.dashboard.tabs.tokens'), value: 'tokens' },
@@ -118,22 +118,23 @@ function point(si: number, pi: number) {
   return value == null ? '—' : tab.value === 'latency' ? milliseconds(value) : formatNumber(value)
 }
 let refreshTimer: ReturnType<typeof setTimeout> | undefined
+function refresh() { refreshTime(); refreshPool(); refreshOverview(); refreshModels(); refreshRecent(); refreshLimited() }
 function scheduleRefresh() {
   clearTimeout(refreshTimer)
-  if (!document.hidden && !pending.value && !recentPending.value && !limitedPending.value && !['custom', 'yesterday'].includes(range.value)) refreshTimer = setTimeout(refreshTime, 30_000)
+  if (!document.hidden && !pending.value && !recentPending.value && !limitedPending.value && !['custom', 'yesterday'].includes(range.value)) refreshTimer = setTimeout(refresh, 30_000)
 }
 // 等本轮查询结束再计时，慢请求不会被固定间隔反复取消。
 watch([pending, recentPending, limitedPending, range], scheduleRefresh, { immediate: true })
-function visible() { clearTimeout(refreshTimer); if (!document.hidden && !pending.value && !recentPending.value && !limitedPending.value) refreshTime() }
+function visible() { clearTimeout(refreshTimer); if (!document.hidden && !pending.value && !recentPending.value && !limitedPending.value) refresh() }
 document.addEventListener('visibilitychange', visible)
 onUnmounted(() => { clearTimeout(refreshTimer); document.removeEventListener('visibilitychange', visible) })
 function move(offset: number) { selectedId.value = recent.value?.items[index.value + offset]?.id ?? selectedId.value }
 </script>
 <template>
   <div class="page-flow dash">
-    <PageHeader :description-hint="t('console.dashboard.updated', { at: updatedAt }) + (overview ? ' · ' + t('console.requests.generated', { time: formatDate(overview.analytics.generatedAt) }) + ' · ' + t(overview.analytics.percentilesApproximate ? 'console.requests.approximate' : 'console.requests.exact') : '')" :title="t('console.dashboard.title')" :description="t('console.dashboard.pageHint')" />
+    <PageHeader :description-hint="t('console.dashboard.updated', { at: updatedAt }) + (overview ? ' · ' + t('console.requests.generated', { time: formatDate(overview.analytics.generatedAt) }) + ' · ' + t(overview.analytics.percentilesApproximate ? 'console.requests.approximate' : 'console.requests.exact') : '')" :title="t('console.dashboard.title')" :description="t('console.dashboard.pageHint')"><template #actions><UIconButton :label="t('console.refresh')" :disabled="pending || recentPending || limitedPending" @click="refresh"><RefreshCw :size="15" :class="{ 'is-spin': pending || recentPending || limitedPending }" /></UIconButton></template></PageHeader>
     <UNotice v-if="error" tone="danger">{{ error }}</UNotice>
-    <AnalyticsStatus :value="overview?.analytics" />
+    <UNotice v-if="overview?.analytics.state === 'stale'" tone="danger">{{ t('console.requests.refreshFailed') }}</UNotice>
 
     <AttentionBar :items="attention" :loading="poolLoading" />
 

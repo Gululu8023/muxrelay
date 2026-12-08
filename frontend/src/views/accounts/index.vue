@@ -13,6 +13,7 @@ import AccountAvatar from '@/domain/shared/AccountAvatar.vue'
 import GroupSwatches from '@/domain/shared/GroupSwatches.vue'
 import PlanTag from '@/domain/shared/PlanTag.vue'
 import QuotaUsageCell from '@/domain/shared/QuotaUsageCell.vue'
+import { quotaWindowLabel } from '@/domain/account/quotaWindowLabel'
 import DirectorySelect from '@/domain/shared/DirectorySelect.vue'
 import { fmtRelative } from '@/utils/format'
 import AccountStatusBadge from '@/domain/account/AccountStatusBadge.vue'
@@ -29,11 +30,13 @@ import { getAccounts, getAccountDetail } from '@/api/modules/accounts'
 import type { Account, AccountStatus } from '@/api/modules/accounts'
 import { useScope } from '@/composables/useScope'
 import { useRemoteData } from '@/composables/useRemoteData'
+import { usePageScope, usePageState } from '@/composables/usePageCache'
 import { useColumnVisibility } from '@/composables/useColumnVisibility'
 import { t, formatDate, formatNumber } from '@/i18n'
 const route = useRoute(), router = useRouter(), { scope } = useScope()
-const search = ref(''), status = ref('all'), group = ref('all')
-const page = ref(1), pageSize = ref(20), sortKey = ref('createdAt'), sortDir = ref<'asc' | 'desc'>('desc')
+const search = usePageState('accounts.search', ''), status = usePageState('accounts.status', 'all'), group = usePageState('accounts.group', 'all')
+const page = usePageState('accounts.page', 1), pageSize = usePageState('accounts.size', 20), sortKey = usePageState('accounts.sort', 'createdAt'), sortDir = usePageState<'asc' | 'desc'>('accounts.direction', 'desc')
+usePageScope('accounts', () => JSON.stringify([scope.value, route.query.q, route.query.status, route.query.group]), page)
 const expanded = ref(new Set<string>()), editing = ref<Account | null>(null), creating = ref(false), reauth = ref<Account | null>(null)
 const policy = ref<Account | null>(null)
 // 测试连接在独立弹窗中进行，不占用展开区
@@ -44,6 +47,18 @@ type Action = 'enable' | 'disable' | 'groups' | 'proxy' | 'recover' | 'refresh' 
 const action = ref<Action>('enable'), actionItems = ref<Account[] | null>(null)
 const inspecting = ref<Account | null>(null), inspectKind = ref<'models' | 'profile' | 'forecast' | 'credits' | 'concurrency'>('models')
 const statuses: (AccountStatus | 'limited' | 'exhausting')[] = ['normal', 'limited', 'exhausting', 'quota_paused', 'quota_exhausted', 'rate_limited', 'disabled', 'error']
+function applyRouteFilters(query: typeof route.query) {
+  const requestedStatus = typeof query.status === 'string' && (query.status === 'all' || statuses.includes(query.status as AccountStatus)) ? query.status : undefined
+  if (typeof query.q !== 'string' && typeof query.group !== 'string' && requestedStatus === undefined) return false
+  // 明确下钻使用链接的完整筛选，不叠加缓存条件；未携带筛选的普通返回继续恢复浏览状态。
+  const nextSearch = typeof query.q === 'string' ? query.q : '', nextGroup = typeof query.group === 'string' ? query.group : 'all', nextStatus = requestedStatus ?? 'all'
+  if (search.value !== nextSearch || group.value !== nextGroup || status.value !== nextStatus) page.value = 1
+  search.value = nextSearch; group.value = nextGroup; status.value = nextStatus
+  return true
+}
+applyRouteFilters(route.query)
+// 名称可以为空（如迁移来的账号）；只在显示层用邮箱前缀兜底，不回写名称，保留「用户是否设置过名称」的区别。
+const displayName = (account: Account) => account.name.trim() || account.email?.split('@')[0] || ''
 const statusLabel = (value: string) => t('console.account.' + (value === 'limited' || value === 'exhausting' ? 'filters.' : 'status.') + value)
 const { query: searchQuery, submit: submitSearch } = useDebouncedSearch(search)
 watch([searchQuery, status, group, scope, sortKey, sortDir, pageSize], () => { page.value = 1 }, { flush: 'sync' })
@@ -51,7 +66,7 @@ const { data, error, loading, refresh } = useRemoteData(signal => getAccounts({
   page: page.value, pageSize: pageSize.value, provider: scope.value === 'all' ? undefined : scope.value,
   search: searchQuery.value.trim() || undefined, status: status.value === 'all' ? undefined : status.value,
   groupId: group.value === 'all' ? undefined : group.value, sortBy: sortKey.value, sortDirection: sortDir.value,
-}, { signal, silent: true }))
+}, { signal, silent: true }), { cache: 'accounts', key: () => JSON.stringify([scope.value, searchQuery.value, status.value, group.value, sortKey.value, sortDir.value, page.value, pageSize.value]) })
 watch(data, value => { if (value) page.value = Math.min(page.value, Math.max(1, value.page.totalPages)) })
 const { imports: importTasks, importRevision, refresh: refreshTasks } = useTaskState()
 const runningImports = computed(() => importTasks.value.filter(item => !item.finishedAt).length)
@@ -111,11 +126,11 @@ function onMenu(account: Account, key: string) {
   else bulk(key as Action, [account])
 }
 watch(() => route.query, query => {
-  if (typeof query.q === 'string') search.value = query.q
-  if (typeof query.status === 'string' && (query.status === 'all' || statuses.includes(query.status as AccountStatus))) status.value = query.status
-  if (typeof query.group === 'string') group.value = query.group
+  // 同步监听会先于离页卸载触发，不能把其他页面的同名参数写入账号缓存。
+  if (route.name !== 'accounts') return
+  if (applyRouteFilters(query)) submitSearch()
   if (query.new === '1') { creating.value = true; const { new: _n, ...rest } = query; void router.replace({ query: rest }) }
-}, { immediate: true })
+}, { immediate: true, flush: 'sync' })
 const { data: linked, error: linkedError } = useRemoteData(signal => typeof route.query.account === 'string' ? getAccountDetail({ accountId: route.query.account }, { signal, silent: true }) : Promise.resolve(null))
 watch(linked, value => { if (value) editing.value = value.account })
 </script>
@@ -132,10 +147,10 @@ watch(linked, value => { if (value) editing.value = value.account })
       </template><template #actions><UColumnSettings :options="columnOptions" @toggle="toggleColumn" @reset="resetColumns" /><UButton @click="focusTask = null; importOpen = true"><template #icon><ListChecks :size="15" /></template>{{ t('console.account.tasks') }}<span v-if="runningImports" class="acc__run">{{ runningImports }}</span></UButton><UButton variant="primary" @click="focusTask = null; reauth = null; creating = true"><template #icon><Plus :size="15" /></template>{{ t('console.account.create') }}</UButton></template></ListToolbar></template>
       <template v-if="selection.size" #bulk><BulkBar :count="selection.size" @clear="selection.clear()"><UButton v-for="kind in (['enable', 'disable', 'groups', 'proxy', 'export', 'delete'] as const)" :key="kind" size="sm" :variant="kind === 'delete' ? 'danger' : undefined" @click="bulk(kind)">{{ t('console.account.action.' + kind) }}</UButton></BulkBar></template>
       <UTable :columns="columns" :rows="rows" :loading="loading" selectable expandable row-tier="double" :selected="selected" :all-selected="allSelected" :some-selected="someSelected" :expanded="expanded" :sort-key="sortKey" :sort-dir="sortDir" :row-dim="row => !row.enabled" @toggle="toggle" @toggle-all="toggleAll" @toggle-expand="expand" @row-click="row => expand(row.id)" @sort="sort">
-        <template #cell-name="{ row }"><div class="acc__row"><AccountAvatar :provider="row.provider" :auth="row.authenticationKind" /><div class="acc__id"><b>{{ row.name }}</b><span class="mono faint">{{ row.email || row.accountId || row.id }}</span></div></div></template>
+        <template #cell-name="{ row }"><div class="acc__row"><AccountAvatar :provider="row.provider" :auth="row.authenticationKind" /><div class="acc__id"><b v-if="displayName(row)">{{ displayName(row) }}</b><span class="mono faint">{{ row.email || row.accountId || row.id }}</span></div></div></template>
         <template #cell-status="{ row }"><AccountStatusBadge :status="row.status" :reason="row.errorMessage" :error-code="row.errorReason" :recover-at="row.quota.rateLimitedUntil" /></template>
-        <template #cell-planType="{ row }"><PlanTag v-if="row.planType" :plan="row.planTypeDisplay" /><UValue v-else :value="null" :unknown-hint="t('console.account.prototype.noSubscription')" /></template>
-        <template #cell-quota="{ row }"><QuotaUsageCell :tokens="row.usage.totalTokens" :billing="row.authenticationKind === 'api_key' && !row.quota.windows.length ? 'metered' : 'quota'" :token-label="t('console.account.usageWindows.' + row.usage.windowKind)" :windows="row.quota.windows.slice(0, 2).map(window => ({ label: window.labelDisplay, usedPercent: window.usedPercent, resetText: formatDate(window.resetAt) }))" :concurrency="{ used: row.capacity.usedSlots, max: row.capacity.totalSlots }" /></template>
+        <template #cell-planType="{ row }"><PlanTag v-if="row.planType" :plan="row.planTypeDisplay" /><PlanTag v-else-if="row.authenticationKind === 'api_key'" plan="API" tint="info" strong /><UValue v-else :value="null" :unknown-hint="t('console.account.prototype.noSubscription')" /></template>
+        <template #cell-quota="{ row }"><QuotaUsageCell :tokens="row.usage.totalTokens" :billing="row.authenticationKind === 'api_key' && !row.quota.windows.length ? 'metered' : 'quota'" :token-label="t('console.account.usageWindows.' + row.usage.windowKind)" :windows="row.quota.windows.slice(0, 2).map(window => ({ label: quotaWindowLabel(window), usedPercent: window.usedPercent, resetText: formatDate(window.resetAt) }))" :concurrency="{ used: row.capacity.usedSlots, max: row.capacity.totalSlots }" /></template>
         <template #cell-recentSuccessRate="{ row }"><span v-if="row.recent?.successRate == null" class="u-unknown" :title="t(row.status === 'disabled' ? 'console.account.prototype.disabledHint' : 'console.account.prototype.noRecent')">—</span><span v-else class="acc__recent" :title="formatDate(row.recent.asOf)"><b :class="row.recent.successRate < 90 ? 'is-danger' : row.recent.successRate < 98 ? 'is-warn' : 'is-ok'">{{ formatNumber(row.recent.successRate) }}%</b><span class="faint">{{ t('console.account.requestCount', { count: formatNumber(row.recent.requests) }) }}</span></span></template>
         <template #cell-groups="{ row }"><GroupSwatches :groups="row.groups" /></template>
         <template #cell-lastUsedAt="{ row }"><span :title="formatDate(row.usage.lastUsedAt)"><UValue :value="row.usage.lastUsedAt ? fmtRelative(Date.parse(row.usage.lastUsedAt)) : null" :unknown-hint="t('console.account.prototype.neverUsed')" /></span></template>

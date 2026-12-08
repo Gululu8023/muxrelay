@@ -3070,6 +3070,8 @@ pub(super) fn recorded(events: &EventLog) -> Vec<&'static str> {
 pub(super) fn context(request_id: &str) -> MutationContext {
     MutationContext {
         source_ip: None,
+        client_ip: None,
+        ip_source: None,
         actor: gateway_admin::model::MutationActor::AdminSession {
             admin_user_id: "admin-test".to_owned(),
         },

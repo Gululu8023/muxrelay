@@ -4,6 +4,7 @@ import { UButton, UEmpty, UNotice, UPagination, USelect, UTable } from '@/ui'
 import type { TableColumn } from '@/ui'
 import { getGuardCandidates } from '@/api/modules/guard'
 import { useRemoteData } from '@/composables/useRemoteData'
+import { usePageScope, usePageState } from '@/composables/usePageCache'
 import { useGuardState } from './state'
 import { t, formatDate, formatNumber } from '@/i18n'
 import { fmtRelative } from '@/utils/format'
@@ -12,10 +13,11 @@ import ProviderMark from '@/domain/shared/ProviderMark.vue'
 import ListPanel from '@/patterns/ListPanel.vue'
 import ListToolbar from '@/patterns/ListToolbar.vue'
 import GuardCandidateDialog from './GuardCandidateDialog.vue'
-const state = useGuardState(), status = ref('pending'), page = ref(1), pageSize = ref(20), selected = ref<number | null>(null), position = ref(0), pendingPosition = ref<number | null>(null)
+const state = useGuardState(), status = usePageState('guard.learning.status', 'pending'), page = usePageState('guard.learning.page', 1), pageSize = usePageState('guard.learning.size', 20), selected = ref<number | null>(null), position = ref(0), pendingPosition = ref<number | null>(null)
 const savedSelection = ref<number | null>(null), total = ref(0)
+usePageScope('guard.learning', () => state.scope.value, page)
 watch([status, pageSize, () => state.scope.value], () => { page.value = 1; selected.value = null; pendingPosition.value = null; savedSelection.value = null })
-const { data, loading, error, refresh } = useRemoteData(signal => { void state.asOf.value; return getGuardCandidates({ page: page.value, pageSize: pageSize.value, protocol: state.query.value.protocol, status: status.value || undefined }, { signal, silent: true }) })
+const { data, loading, error, refresh } = useRemoteData(signal => { void state.asOf.value; return getGuardCandidates({ page: page.value, pageSize: pageSize.value, protocol: state.query.value.protocol, status: status.value || undefined }, { signal, silent: true }) }, { cache: 'guard.learning', key: () => JSON.stringify([state.scope.value, status.value, page.value, pageSize.value]) })
 const rows = computed(() => data.value?.items.map(item => ({ ...item, candidateId: item.id, id: String(item.id) })) ?? [])
 const columns = computed<TableColumn[]>(() => [
   { key: 'status', label: t('console.guard.candidateColumns.status'), width: '96px' },
@@ -38,6 +40,7 @@ function navigate(direction: number) {
   else if (direction < 0 && page.value > 1) { pendingPosition.value = pageSize.value - 1; page.value-- }
   else if (direction > 0 && page.value * pageSize.value < (data.value?.total ?? 0)) { pendingPosition.value = 0; page.value++ }
 }
+// 缓存在注册监听前已恢复；详情导航不能等待后台刷新后才获得总数。
 watch(data, value => {
   if (!value) return
   total.value = value.total
@@ -53,7 +56,7 @@ watch(data, value => {
     selected.value = value.items[position.value]?.id ?? null
   }
   savedSelection.value = null
-})
+}, { immediate: true })
 </script>
 <template>
   <UNotice v-if="error" tone="danger">{{ error }} <UButton @click="refresh">{{ t('console.retry') }}</UButton></UNotice>

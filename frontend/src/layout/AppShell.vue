@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
-import { RouterView, useRoute } from 'vue-router'
+import { nextTick, onScopeDispose, ref, watch } from 'vue'
+import { RouterView, useRoute, useRouter } from 'vue-router'
 import SidebarNav from './SidebarNav.vue'
 import TaskTray from './TaskTray.vue'
 import { provideProxyTasks } from '@/domain/proxy/useProxyTasks'
 import { useTimeRange } from '@/composables/useTimeRange'
 import { provideTaskState } from '@/composables/useTaskState'
+import { providePageCache } from '@/composables/usePageCache'
 
 /**
  * 管理端外壳：侧栏 + 内容区，另挂载全局的任务托盘。没有顶栏，
@@ -17,7 +18,22 @@ import { provideTaskState } from '@/composables/useTaskState'
 const collapsed = ref(localStorage.getItem('muxrelay-console-nav-collapsed') === '1')
 provideProxyTasks()
 provideTaskState()
+providePageCache()
+const content = ref<HTMLElement | null>(null)
+const positions = new Map<string, { top: number, tables: { top: number, left: number }[] }>()
 const route = useRoute(), { refreshTime } = useTimeRange()
+const router = useRouter()
+const removeBefore = router.beforeEach((to, from) => {
+  if (to.path !== from.path) positions.set(from.path, { top: content.value?.scrollTop ?? 0, tables: [...content.value?.querySelectorAll<HTMLElement>('.u-table') ?? []].map(table => ({ top: table.scrollTop, left: table.scrollLeft })) })
+})
+const removeAfter = router.afterEach((to, from, failure) => {
+  if (!failure && to.path !== from.path) void nextTick(() => {
+    const position = positions.get(to.path)
+    content.value?.scrollTo({ top: position?.top ?? 0 })
+    content.value?.querySelectorAll<HTMLElement>('.u-table').forEach((table, index) => table.scrollTo({ top: position?.tables[index]?.top ?? 0, left: position?.tables[index]?.left ?? 0 }))
+  })
+})
+onScopeDispose(() => { removeBefore(); removeAfter() })
 // 进入页面时推进共享锚点；页内翻页、排序和查询参数变化保持同一窗口。
 watch(() => route.path, refreshTime, { immediate: true, flush: 'sync' })
 watch(collapsed, v => localStorage.setItem('muxrelay-console-nav-collapsed', v ? '1' : '0'))
@@ -26,7 +42,7 @@ watch(collapsed, v => localStorage.setItem('muxrelay-console-nav-collapsed', v ?
 <template>
   <div class="shell">
     <SidebarNav :collapsed="collapsed" @toggle="collapsed = !collapsed" />
-    <main class="shell__content">
+    <main ref="content" class="shell__content">
       <div class="shell__inner"><RouterView v-slot="{ Component }"><KeepAlive include="RequestsView"><component :is="Component" /></KeepAlive></RouterView></div>
     </main>
     <TaskTray />

@@ -454,6 +454,8 @@ impl DefaultAccountsService {
         }
         let context = MutationContext {
             source_ip: None,
+            client_ip: None,
+            ip_source: None,
             actor: MutationActor::System,
             request_id: "reset-credit-automation".to_owned(),
         };

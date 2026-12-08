@@ -147,6 +147,8 @@ async fn task_reads_and_stop_should_be_isolated_by_owner() {
         .unwrap();
     let other = MutationContext {
         source_ip: None,
+        client_ip: None,
+        ip_source: None,
         actor: MutationActor::AdminSession {
             admin_user_id: "another-admin".to_owned(),
         },

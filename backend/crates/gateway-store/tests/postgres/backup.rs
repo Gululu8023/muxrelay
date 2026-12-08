@@ -33,6 +33,8 @@ fn seed(
 fn context() -> MutationContext {
     MutationContext {
         source_ip: None,
+        client_ip: None,
+        ip_source: None,
         actor: MutationActor::System,
         request_id: "store-test".to_owned(),
     }

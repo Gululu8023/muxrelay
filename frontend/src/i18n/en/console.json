@@ -1,6 +1,8 @@
 {
   "console": {
     "directory": {"searchGroups":"Search groups","searchProxies":"Search proxies","previous":"Previous page","next":"Next page"},
+    "colorPicker": {"title":"Pick a color","area":"Saturation and brightness","hue":"Hue","alpha":"Opacity","hex":"Color value","placeholder":"#RRGGBB or rgba()","invalidHex":"Enter a 6/8-digit HEX or rgba() color","eyedropper":"Pick color from screen"},
+    "quotaWindow": {"fiveHour":"5-hour","weekly":"Weekly","monthly":"Monthly","days":"{n}-day","hours":"{n}-hour","minutes":"{n}-minute"},
     "clear": "Clear",
     "close": "Close",
     "cancel": "Cancel",
@@ -237,6 +239,7 @@
       "connectionUnknown": "Connection unknown",
       "connected": "Connected",
       "disconnected": "Connection unavailable",
+      "statusShort": {"online": "Online", "offline": "Offline", "unknown": "Unknown"},
       "online": "Online",
       "offline": "Offline",
       "current": "Current version",
@@ -350,7 +353,7 @@
       "name": "Name",
       "prefix": "Key",
       "status": "Status",
-      "scope": "Account scope",
+      "scope": "Account pool",
       "quota": "Limits (daily / 7-day)",
       "concurrency": "Concurrency limit",
       "liveConcurrency": "Concurrency",
@@ -506,9 +509,9 @@
       "v02a646a71c": "Custom key value (optional)",
       "v0072cbb90e": "Leave blank to generate automatically; cannot be changed after creation",
       "v47d9506855": "Leave blank to generate automatically",
-      "vae72b532f4": "Scope",
-      "v38bd99818b": "All accounts includes ungrouped accounts and accounts added later",
-      "v76c81fa3e6": "Account scope",
+      "vae72b532f4": "Request routing",
+      "v38bd99818b": "Requests with this key are routed only to these accounts; All accounts includes ungrouped accounts and accounts added later",
+      "v76c81fa3e6": "Account pool",
       "v42a1debee2": "Blank or 0 means unlimited",
       "vce0aa13f13": "Requests per minute (RPM)",
       "vc10809a15b": "Requests per minute",
@@ -562,7 +565,7 @@
         "available": "Available",
         "limited": "Limited",
         "disabled": "Disabled",
-        "recovery": "Expected to resume at {at}",
+        "recovery": "Resumes at {at}",
         "manualRecovery": "Administrator action required",
         "limitReasons": {
           "daily_limit": "Daily limit reached",
@@ -1879,7 +1882,7 @@
       },
       "sampleLimit": "Evaluation text must contain 1–262144 UTF-8 bytes",
       "sample": "Evaluation text",
-      "missingCount": "{count} requests have no recorded review result and are not counted as allowed",
+      "missingCount": "Unknown results: {count}",
       "protection": "Protection status",
       "retention": "Request retention: {days} days; 0 means no expiry",
       "reviewUnavailable": "External review configuration is not ready",
@@ -1906,7 +1909,6 @@
       "released": "Session lock released",
       "activeLocks": "Active session locks",
       "profilesHint": "Aggregate the last 30 days per key and protocol; missing assessments do not imply approval",
-      "profileSnapshot": "Snapshot as of {time}; reused for up to 60 seconds",
       "locksHint": "Paginated by rejection event; locks expire automatically",
       "profileColumns": {
         "key": "Key",
@@ -2237,6 +2239,20 @@
       "savedSchedule": "Saved schedule · Cron {cron} · Keep {days} days"
     },
     "pricing": {
+      "cacheUnified": "Unified write price",
+      "selectAll": "Select all eligible models",
+      "selectionCount": "Selected {count} / {total} eligible",
+      "clearSelection": "Clear selection",
+      "selectionLimit": "Sync up to 10,000 models at once; narrow your search",
+      "notSynced": "Not synced",
+      "tableUnit": "Standard · USD / million tokens · Before multiplier",
+      "cache5m": "5 min",
+      "cache1h": "1 hour",
+      "syncKinds": {
+        "add": "Add source price",
+        "update": "Update source price",
+        "remove": "Remove source price"
+      },
       "title": "Model pricing",
       "pageHint": "Model prices for cost estimates and budgets",
       "description": "Prices are USD per million tokens, used for local cost estimates and budgets. Historical bills remain unchanged; these prices do not represent subscription charges.",
@@ -2258,6 +2274,7 @@
         "manual": "Manual override"
       },
       "columns": {
+        "source": "Price source",
         "provider": "Provider",
         "model": "Model",
         "input": "Input",
@@ -2336,6 +2353,9 @@
       "vc24d13180f": "Source price"
     },
     "audit": {
+      "unverified": "Unverified",
+      "peerOnly": "Connection peer",
+      "directPeer": "Direct connection",
       "detailTabs": {
         "changes": "Changes",
         "event": "Event"
@@ -2383,6 +2403,10 @@
         "end": "End time (UTC)"
       },
       "fields": {
+        "originIp": "Source IP",
+        "clientIp": "Client IP",
+        "ipSource": "Address source",
+        "attemptedUsername": "Attempted username",
         "createdAt": "Time",
         "actorRef": "Actor",
         "actorKind": "Identity type",
@@ -2634,6 +2658,7 @@
       "weekBounds": "This week · {date} to now"
     },
     "requests": {
+      "refreshFailed": "Refresh failed; showing the last successful data",
       "title": "Request analytics",
       "description": "Analyze recorded requests, usage and costs by provider and time. Record filters affect the list below.",
       "expand": "Expand analytics",
@@ -2648,7 +2673,7 @@
       "observedTokens": "Only observed usage is summed. Missing values remain unknown. Input already includes cache tokens.",
       "billingHint": "Failed, cancelled and interrupted requests may incur costs. Totals include known amounts only, separated by currency.",
       "coverage": "Known {known} · Partial {partial} · Unknown {unknown} · Not billable {notBillable}",
-      "health": "Status code trend",
+      "health": "Request trend",
       "healthHint": "Service success excludes caller errors and cancellations; interrupted requests are service failures. Completion measures normal delivery.",
       "cacheHint": "Only requests with positive input and a cache observation enter the denominator. Missing cache data is not a miss.",
       "performance": "Latency and first token",
@@ -2677,6 +2702,7 @@
       "retries": "Retried {count} times",
       "detail": "Request details",
       "tokenDetails": "Token details",
+      "cacheDetails": "Cache details",
       "tokenHint": "Ledger input includes cache reads and writes; output includes reasoning. Do not add subsets to totals. Unknown values display —.",
       "identity": "Request and account snapshot",
       "timing": "Observed timings",
@@ -2684,6 +2710,13 @@
       "diagnostics": "Errors and diagnostics",
       "statusCodes": "Client HTTP {client} · Upstream HTTP {upstream}",
       "retryAfter": "Suggested retry delay",
+      "accountPool": {
+        "unavailableTitle": "No accounts available",
+        "quotaTitle": "Account quota exhausted",
+        "quotaHint": "All accounts allowed for this request have exhausted their quota. Wait for quota to reset or add an available account.",
+        "unavailableHint": "No accounts are available for this request. Check account status, model access, and API key account groups.",
+        "estimatedRetryAfter": "Estimated retry delay (subject to actual quota and account status)"
+      },
       "recovered": "Recovery ended this request; its original outcome may be unknown.",
       "attempts": "Upstream attempts · {count}",
       "attemptHint": "Attempts are recorded on a best-effort basis. Missing records do not imply no attempt or zero cost.",
@@ -2739,7 +2772,7 @@
         "429": "429 rate limited",
         "all": "All results",
         "retried": "Retried",
-        "success": "Successful delivery",
+        "success": "Success",
         "error": "Abnormal delivery",
         "4xx": "4xx client response",
         "5xx": "5xx server response",
@@ -2766,11 +2799,11 @@
       "tokens": {
         "inputTokens": "Input (includes cache)",
         "outputTokens": "Output (includes reasoning)",
-        "cachedInputTokens": "Cache reads within input",
-        "cacheWriteInputTokens": "Cache writes within input",
-        "reasoningOutputTokens": "Reasoning within output",
-        "imageInputTokens": "Image input subset",
-        "imageOutputTokens": "Image output subset",
+        "cachedInputTokens": "Cache read",
+        "cacheWriteInputTokens": "Cache write",
+        "reasoningOutputTokens": "Reasoning output",
+        "imageInputTokens": "Image input",
+        "imageOutputTokens": "Image output",
         "totalTokens": "Total tokens"
       },
       "metrics": {
@@ -2822,7 +2855,7 @@
         "userAgent": "User-Agent",
         "responseId": "Response ID",
         "upstreamRequestId": "Upstream request ID",
-        "routingScope": "Routing scope",
+        "routingScope": "Account pool at request time",
         "routingGroupNamesSnapshot": "Groups at request time"
       },
       "timings": {
@@ -2831,7 +2864,7 @@
         "admissionDecisionMs": "Admission decision",
         "accountSelectionWaitMs": "Total account selection (includes queues)",
         "accountSelectionMs": "Account selection (includes queue)",
-        "accountQueueWaitMs": "Of which: account queue",
+        "accountQueueWaitMs": "Account queue",
         "lastAccountSelectionMs": "Last account selection (includes queue)",
         "lastAccountQueueWaitMs": "Last account queue",
         "transportDecisionWaitMs": "Transport decision wait",
@@ -2969,11 +3002,7 @@
       "v5cb3b3b641": "Fast speed mode",
       "v80fb71a0f1": "Upstream {value0}, client {value1}",
       "v05f47276aa": "Input (excluding cache)",
-      "vd7a112821a": "including",
       "v132411ba41": "Reasoning",
-      "v9daeb89efe": "OpenAI: cache reads are included in input; reasoning is included in output",
-      "v1ab0a8ed6b": "Anthropic: input excludes cache reads and writes; add all three for total input",
-      "v14f85c569c": "Cache read {value0}{value1}; {value2}",
       "v14fd0acfc4": "No cache statistics returned by the upstream",
       "v4f74e39da6": "Latency details",
       "ve5de5cef76": "Body generation",
@@ -3012,9 +3041,6 @@
       "v01e4fd6c72": "The gateway returned an error. Check request parameters, key permissions and review records.",
       "v200f7ef243": "The error source is not confirmed. Check the attempt records.",
       "v7757903cd1": "Request ID copied",
-      "v5c6cfde09a": ", writes {value0}",
-      "vf9f6bdcaa2": "Hit rate = cache reads / total input",
-      "v8a488653c5": "Hit rate = reads / (uncached input + reads + writes)",
       "filterRecords": "Filter request records",
       "tokensCost": "Tokens & cost",
       "successRule": "Completed / (total − client cancelled); interrupted streams are not successful; running requests are not complete",
@@ -3025,8 +3051,9 @@
       "noErrors": "No failed requests",
       "noErrorsHint": "No failures or interrupted streams were recorded in this range",
       "errorSummary": "Failed {failed} · Interrupted {incomplete}",
-      "statusTimelineHint": "HTTP status classes over time; select a bar or summary to filter records",
-      "statusTimelineBar": "{label} · 2xx {ok} · 4xx {client} · 5xx {server}; select to filter",
+      "statusTimelineHint": "Successes include HTTP and WebSocket requests; errors use recorded 4xx / 5xx statuses",
+      "statusTimelineBar": "{label} · Success {ok} · 4xx {client} · 5xx {server}; total failed {failed} · incomplete {incomplete} · cancelled {cancelled}; select to filter",
+      "statusTimelineSegment": "{label} · {category}: {count} requests; select to filter",
       "errorCode": "Error code",
       "lastHourErrors": "Errors in the last hour",
       "lastHourErrorHint": "Grouped by origin and code; select a row to inspect request records",
@@ -3189,7 +3216,10 @@
       "used": "Used",
       "metered": "Metered",
       "billing": "Billing",
-      "noWindow": "Metered, no quota window"
+      "noWindow": "Metered, no quota window",
+      "usageGroup": "Usage",
+      "windowsGroup": "Quota windows",
+      "resetAt": "Resets {at}"
     },
     "copyFailed": "Copy failed",
     "days": "days",

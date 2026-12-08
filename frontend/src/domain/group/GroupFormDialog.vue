@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { UButton, UDialog, UField, UFormGrid, UFormSection, UInput, UNotice, USelect, USwitch } from '@/ui'
+import { UButton, UColorPicker, UDialog, UField, UFormGrid, UFormSection, UInput, UNotice, USelect, USwitch } from '@/ui'
 import { ApiError } from '@/api/request'
 import { createAccountGroup, getAccountGroup, updateAccountGroup } from '@/api/modules/groups'
 import type { AccountGroup, AccountGroupRef, AccountModelAccess, FastMode } from '@/api/modules/groups'
@@ -11,9 +11,10 @@ import { t } from '@/i18n'
 const props = withDefaults(defineProps<{ open: boolean, group: AccountGroup | null, neighbors?: AccountGroupRef[] }>(), { neighbors: () => [] })
 const emit = defineEmits<{ close: [], saved: [] }>()
 const toast = useToast()
-const COLORS = ['#64748B', '#2563EB', '#0D9488', '#7C5CFC', '#D97706', '#DB2777', '#DC2626']
-const name = ref(''), description = ref(''), color = ref(COLORS[1]!), alpha = ref('FF')
-const customColorInput = ref<HTMLInputElement | null>(null)
+// 预设色取 cprs 的 8 个色相（Tailwind 400 色阶），透明度 70%：cprs 原值的 50% 在白底上只剩约 200 色阶、深色主题下发闷，
+// 80% 在列表里偏抢眼；柔和来自颜色本身，各处按原色渲染不再二次混色。color 始终保存完整的 #RRGGBBAA。
+const COLORS = ['#60A5FAB3', '#22D3EEB3', '#2DD4BFB3', '#4ADE80B3', '#FBBF24B3', '#FB7185B3', '#A78BFAB3', '#94A3B8B3']
+const name = ref(''), description = ref(''), color = ref(COLORS[0]!), colorRow = ref<HTMLElement | null>(null)
 const fastMode = ref<FastMode>('default'), allowImage = ref(true), allowSubagents = ref(true)
 const access = ref<AccountModelAccess['mode']>('all'), models = ref('')
 const error = ref(''), saving = ref(false), conflict = ref(false), unknown = ref(false)
@@ -21,7 +22,7 @@ const expectedUpdatedAt = ref(''), latest = ref<AccountGroup | null>(null), chec
 let generation = 0
 function fill(group: AccountGroup | null) {
   name.value = group?.name ?? ''; description.value = group?.description ?? ''
-  color.value = group?.color.slice(0, 7) ?? COLORS[1]!; alpha.value = group?.color.slice(7, 9) || 'FF'
+  color.value = group?.color.toUpperCase() ?? COLORS[0]!
   fastMode.value = group?.fastMode ?? 'default'; allowImage.value = group?.allowImageGeneration ?? true
   allowSubagents.value = group?.allowSubagents ?? true
   access.value = group?.modelAccess.mode ?? 'all'; models.value = group?.modelAccess.models.join(', ') ?? ''
@@ -66,7 +67,7 @@ async function save() {
   saving.value = true; error.value = ''
   try {
     const draft = {
-      name: name.value.trim(), description: description.value.trim() || null, color: color.value + alpha.value,
+      name: name.value.trim(), description: description.value.trim() || null, color: color.value,
       fastMode: fastMode.value, allowImageGeneration: allowImage.value, allowSubagents: allowSubagents.value,
       modelAccess: { mode: access.value, models: access.value === 'all' ? [] : list },
     }
@@ -82,7 +83,7 @@ async function save() {
   finally { saving.value = false }
 }
 
-const isCustom = computed(() => !COLORS.includes(color.value.toUpperCase()))
+const isCustom = computed(() => !COLORS.includes(color.value))
 const nearGroup = computed(() => {
   const rgb = (hex:string) => [1,3,5].map(offset => parseInt(hex.slice(offset,offset+2),16))
   const selected = rgb(color.value)
@@ -115,12 +116,12 @@ const nearGroup = computed(() => {
         <UFormGrid>
           <UField :label="t('console.guard.ruleFields.name')" required :error="error && !name.trim() ? error : undefined" :hint="group ? t('console.group.vb09fa287ac') : undefined"><UInput v-model="name" :disabled="!!group" :placeholder="t('console.group.vd53be4999e')" :aria-label="t('console.group.vd7e266bdc8')" /></UField>
           <UField :label="t('console.group.color')" :hint="t('console.group.v117dc60994')" :warning="nearGroup ? t('console.group.v59bb393334', { value0: nearGroup.name }) : undefined">
-            <div class="gf__colors">
-              <button v-for="c in COLORS" :key="c" type="button" :style="{ background: c }" :aria-label="c" :aria-pressed="color.toUpperCase() === c" @click="color = c" />
-              <button type="button" class="gf__custom" :class="{ 'is-on': isCustom }" :title="t('console.group.customColor')" :aria-label="t('console.group.customColor')" :aria-pressed="isCustom" @click="customColorInput?.click()" />
-              <input ref="customColorInput" v-model="color" class="gf__color-input" type="color" tabindex="-1" aria-hidden="true">
+            <div ref="colorRow" class="gf__colors">
+              <button v-for="c in COLORS" :key="c" type="button" :style="{ background: c }" :aria-label="c" :aria-pressed="color === c" @click="color = c" />
+              <UColorPicker v-slot="{ open: pickerOpen }" v-model="color" :anchor="colorRow">
+                <button type="button" class="gf__custom" :class="{ 'is-on': isCustom }" :style="isCustom ? { '--custom': color } : undefined" :title="isCustom ? `${t('console.group.customColor')} ${color}` : t('console.group.customColor')" :aria-label="t('console.group.customColor')" :aria-pressed="isCustom" :aria-expanded="pickerOpen" />
+              </UColorPicker>
             </div>
-            <div v-if="isCustom" class="gf__color-preview"><span class="gf__color-swatch" :style="{ background: color + alpha }" aria-hidden="true" /><span class="mono">{{ (color + alpha).toUpperCase() }}</span></div>
           </UField>
           <UField :label="t('console.guard.ruleFields.summary')" span><UInput v-model="description" :placeholder="t('console.group.vffae63408f')" :aria-label="t('console.group.va8283e1168')" /></UField>
         </UFormGrid>
@@ -145,14 +146,13 @@ const nearGroup = computed(() => {
 <style scoped>
 /* 正文固定最大高度、内部滚动 */
 .gf__body { max-height: min(560px, 65vh); overflow: auto; margin: calc(var(--space-1) * -1); padding: var(--space-1); }
-.gf__colors { position: relative; display: flex; gap: 8px; height: var(--control-h); align-items: center; }
+/* 8 个预设 + 自定义共 9 格，6px 间距保证放进半栏宽度 */
+.gf__colors { position: relative; display: flex; gap: 6px; height: var(--control-h); align-items: center; }
 .gf__colors button { width: 22px; height: 22px; border: 2px solid var(--surface); border-radius: 6px; box-shadow: 0 0 0 1px var(--line-strong); cursor: pointer; }
 .gf__colors button[aria-pressed='true'] { box-shadow: 0 0 0 2px var(--text-2); }
 .gf__custom { position: relative; width: 22px; height: 22px; border: 2px solid var(--surface); border-radius: 6px; box-shadow: 0 0 0 1px var(--line-strong); cursor: pointer;
   background: conic-gradient(#ef4444, #f59e0b, #22c55e, #06b6d4, #6366f1, #d946ef, #ef4444); }
-.gf__custom.is-on { box-shadow: 0 0 0 2px var(--text-2); }
-/* 彩虹入口保持可辨认，当前色单独预览；色块和色值均保留保存时的透明度。 */
-.gf__color-preview { display: flex; align-items: center; gap: 8px; margin-top: var(--space-2); font-size: var(--text-xs); color: var(--text-2); }
-.gf__color-swatch { width: 22px; height: 22px; flex: none; border: 1px solid var(--line-strong); border-radius: 6px; }
-.gf__color-input { position: absolute; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; pointer-events: none; }
+/* 未选自定义色时显示彩虹入口；选中自定义色后改为显示该色（半透明垫棋盘格）并带选中描边，点击弹出取色浮层 */
+.gf__custom.is-on { box-shadow: 0 0 0 2px var(--text-2);
+  background: linear-gradient(var(--custom), var(--custom)), conic-gradient(#d4d7de 25%, #fff 0 50%, #d4d7de 0 75%, #fff 0) 0 0 / 8px 8px; }
 </style>

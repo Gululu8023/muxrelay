@@ -6,6 +6,7 @@ import { ApiError } from '@/api/request'
 import { operationError } from '@/utils/errors'
 import { t } from '@/i18n'
 import { useToast } from './useToast'
+import { useSavedSnapshot } from './usePageCache'
 
 export const CARD_FIELDS = {
   rotation: ['rotationStrategy', 'smartScheduling', 'quotaResetWindowWeights'],
@@ -35,10 +36,12 @@ type SettingsState = ReturnType<typeof createSystemSettings>
 const key: InjectionKey<SettingsState> = Symbol('system-settings')
 
 export function createSystemSettings() {
-  // 草稿属于本次页面实例；离开页面或切换身份后不在模块单例中保留配置。
-  const draft = ref<UpdateSettings | null>(null), saved = ref<RuntimeSettings | null>(null), latest = ref<RuntimeSettings | null>(null)
+  // 只缓存已保存配置；每次进入创建独立草稿，确认放弃的修改不会复活。
+  const saved = useSavedSnapshot<RuntimeSettings>('settings.saved')
+  const draft = ref<UpdateSettings | null>(saved.value ? editable(saved.value) : null), latest = ref<RuntimeSettings | null>(null)
   const loading = ref(false), saving = ref(false), blocked = ref(false), error = ref('')
   const invalidSections = ref<Record<string, boolean>>({}), openEditors = ref(0)
+  const readonlyRevision = ref(0)
   const toast = useToast(), controller = new AbortController()
   const changedCards = computed(() => draft.value && saved.value ? (Object.keys(CARD_FIELDS) as SettingCardId[]).filter(card => CARD_FIELDS[card].some(field => !same(draft.value![field], saved.value![field]))) : [])
   const changed = computed(() => changedCards.value.length > 0 || Object.values(invalidSections.value).some(Boolean))
@@ -50,7 +53,11 @@ export function createSystemSettings() {
     const signal = controller.signal; loading.value = true; error.value = ''
     try {
       const value = await getSettings({ signal, silent: true })
-      if (!signal.aborted) { if (check) latest.value = value; else apply(value) }
+      if (!signal.aborted) {
+        if (check || changed.value || openEditors.value) {
+          if (check || value.configRevision !== saved.value?.configRevision) { latest.value = value; blocked.value = true }
+        } else apply(value)
+      }
     } catch (cause) { if (!signal.aborted) error.value = operationError(cause) }
     finally { if (!signal.aborted) loading.value = false }
   }
@@ -92,7 +99,7 @@ export function createSystemSettings() {
   }
   onMounted(() => { void load() })
   onScopeDispose(() => controller.abort())
-  const state = { draft, saved, latest, loading, saving, blocked, error, invalidSections, openEditors, changed, changedCards, isCardChanged, sectionCount, load, save, reset, resetCard, reconcile }
+  const state = { draft, saved, latest, loading, saving, blocked, error, invalidSections, openEditors, changed, changedCards, isCardChanged, sectionCount, load, save, reset, resetCard, reconcile, readonlyRevision }
   provide(key, state)
   return state
 }

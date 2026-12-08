@@ -51,6 +51,19 @@ pub trait AuthService: Send + Sync {
         session_id: Option<&str>,
         command: ChangePassword,
         source_ip: IpAddr,
+    ) -> Result<(), AdminError> {
+        self.change_password_from(
+            session_id,
+            command,
+            crate::model::auth::AuthRequestSource::direct(source_ip),
+        )
+        .await
+    }
+    async fn change_password_from(
+        &self,
+        session_id: Option<&str>,
+        command: ChangePassword,
+        source: crate::model::auth::AuthRequestSource,
     ) -> Result<(), AdminError>;
     async fn ensure_default_admin(&self, password: &str) -> Result<bool, AdminError>;
     async fn session(&self, session_id: Option<&str>) -> Result<Option<AuthSession>, AdminError>;
@@ -68,6 +81,19 @@ pub trait AuthService: Send + Sync {
         &self,
         command: LoginCommand,
         source_ip: IpAddr,
+        previous_session_id: Option<&str>,
+    ) -> Result<SessionGrant, LoginError> {
+        self.login_from(
+            command,
+            crate::model::auth::AuthRequestSource::direct(source_ip),
+            previous_session_id,
+        )
+        .await
+    }
+    async fn login_from(
+        &self,
+        command: LoginCommand,
+        source: crate::model::auth::AuthRequestSource,
         previous_session_id: Option<&str>,
     ) -> Result<SessionGrant, LoginError>;
     async fn logout(&self, session_id: &str) -> Result<(), AdminError>;

@@ -1,6 +1,6 @@
 //! 管理员和 Key 的登录、退出、密码策略与会话访问
 
-use std::{net::IpAddr, time::Duration as StdDuration};
+use std::time::Duration as StdDuration;
 
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use async_trait::async_trait;
@@ -34,6 +34,9 @@ impl DefaultAuthService {
         AdminAuditEvent {
             result: Default::default(),
             source_ip: None,
+            client_ip: None,
+            ip_source: None,
+            attempted_username: None,
             id: format!("audit_{}", Uuid::now_v7().simple()),
             actor_kind: AuditActorKind::AdminSession,
             actor_admin_user_id: Some(admin_user_id.to_owned()),
@@ -159,11 +162,11 @@ impl AuthService for DefaultAuthService {
             .map_err(|error| map_store_error(error, "admin operation audit"))
     }
 
-    async fn change_password(
+    async fn change_password_from(
         &self,
         session_id: Option<&str>,
         command: ChangePassword,
-        source_ip: IpAddr,
+        source: crate::model::auth::AuthRequestSource,
     ) -> Result<(), AdminError> {
         let session = self
             .session(session_id)
@@ -183,7 +186,7 @@ impl AuthService for DefaultAuthService {
             if self
                 .store
                 .consume_login_attempt(
-                    source_ip,
+                    source.client_ip,
                     LOGIN_ATTEMPTS_PER_SOURCE,
                     LOGIN_ATTEMPTS_GLOBAL,
                     LOGIN_WINDOW,
@@ -215,7 +218,7 @@ impl AuthService for DefaultAuthService {
             }
             let hash = hash_admin_password(&command.new_password)?;
             let mut audit = self.auth_audit("admin.password_changed", &admin_user_id);
-            audit.source_ip = Some(source_ip);
+            source.apply(&mut audit);
             audit.entity_kind = "admin_user".to_owned();
             audit.changed_fields = vec!["password".to_owned()];
             if !self
@@ -232,7 +235,7 @@ impl AuthService for DefaultAuthService {
         .await;
         if let Err(error) = &outcome {
             let mut event = self.auth_audit("admin.password_changed", &admin_user_id);
-            event.source_ip = Some(source_ip);
+            source.apply(&mut event);
             event.entity_kind = "admin_user".to_owned();
             event.result = if error.kind() == AdminErrorKind::Conflict {
                 crate::model::audit::AuditResult::Conflict
@@ -334,16 +337,16 @@ impl AuthService for DefaultAuthService {
         }))
     }
 
-    async fn login(
+    async fn login_from(
         &self,
         command: LoginCommand,
-        source_ip: IpAddr,
+        source: crate::model::auth::AuthRequestSource,
         previous_session_id: Option<&str>,
     ) -> Result<SessionGrant, LoginError> {
         if let Some(retry_after) = self
             .store
             .consume_login_attempt(
-                source_ip,
+                source.client_ip,
                 LOGIN_ATTEMPTS_PER_SOURCE,
                 LOGIN_ATTEMPTS_GLOBAL,
                 LOGIN_WINDOW,
@@ -355,7 +358,16 @@ impl AuthService for DefaultAuthService {
                 retry_after_seconds: retry_after.as_secs().max(1),
             });
         }
+        // 用户名只是待验证声明；单独记录，绝不赋予管理员身份，也不读取密码或 Key。
         let admin_attempt = matches!(&command, LoginCommand::Admin { .. });
+        let attempted_username = match &command {
+            LoginCommand::Admin { username, .. } => {
+                Some(username.as_deref().unwrap_or(&self.default_admin_user_id))
+                    .filter(|value| value.len() <= 128 && !value.chars().any(char::is_control))
+                    .map(str::to_owned)
+            }
+            LoginCommand::Key { .. } => None,
+        };
         let subject = match self.authenticate(command).await {
             Ok(subject) => subject,
             Err(error) => {
@@ -366,7 +378,8 @@ impl AuthService for DefaultAuthService {
                     event.actor_admin_user_id = None;
                     event.actor_ref = "anonymous".to_owned();
                     event.entity_ref = "login".to_owned();
-                    event.source_ip = Some(source_ip);
+                    source.apply(&mut event);
+                    event.attempted_username = attempted_username;
                     event.result = crate::model::audit::AuditResult::Failed;
                     if self.store.append_audit_event(event).await.is_err() {
                         tracing::warn!("administrator login failure audit write failed");
@@ -414,7 +427,7 @@ impl AuthService for DefaultAuthService {
                 .store
                 .append_audit_event({
                     let mut event = self.auth_audit("admin.login", admin_user_id);
-                    event.source_ip = Some(source_ip);
+                    source.apply(&mut event);
                     event
                 })
                 .await

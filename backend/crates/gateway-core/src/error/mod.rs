@@ -46,6 +46,10 @@ pub enum ProviderErrorKind {
     ConcurrencyQueueTimeout,
     /// Provider 已确认当前请求无法选出可用账号
     NoEligibleAccount,
+    /// 本地调度确认请求范围内没有可用账号；不代表上游返回了错误
+    AccountPoolUnavailable,
+    /// 本地调度确认请求范围内所有账号的额度均已耗尽
+    AccountPoolQuotaExhausted,
     /// 会话已有的策略限制排除了可用账号，本地选号终止且不允许重放
     SessionPolicyRestricted,
     /// Provider 的账号存储、租约协调或本地凭据数据不可用
@@ -86,6 +90,8 @@ impl ProviderErrorKind {
             Self::ConcurrencyQueueFull => "concurrency_queue_full",
             Self::ConcurrencyQueueTimeout => "concurrency_queue_timeout",
             Self::NoEligibleAccount => "no_eligible_account",
+            Self::AccountPoolUnavailable => "account_pool_unavailable",
+            Self::AccountPoolQuotaExhausted => "account_pool_quota_exhausted",
             Self::SessionPolicyRestricted => "session_policy_restricted",
             Self::ProviderInfrastructureUnavailable => "provider_infrastructure_unavailable",
             Self::Timeout => "timeout",
@@ -1199,6 +1205,10 @@ pub enum GatewayErrorKind {
     ModelNotFound,
     /// 当前没有可用 target
     NoAvailableProvider,
+    /// 本地调度确认请求范围内没有可用账号
+    AccountPoolUnavailable,
+    /// 本地调度确认请求范围内所有账号的额度均已耗尽
+    AccountPoolQuotaExhausted,
     /// 符合条件的上游账号暂时没有调度容量
     AccountCapacityUnavailable,
     /// 中间件在途资源或执行等待队列已满
@@ -1235,6 +1245,8 @@ impl GatewayErrorKind {
             Self::PolicyDenied => "policy_denied",
             Self::ModelNotFound => "model_not_found",
             Self::NoAvailableProvider => "no_available_provider",
+            Self::AccountPoolUnavailable => "account_pool_unavailable",
+            Self::AccountPoolQuotaExhausted => "account_pool_quota_exhausted",
             Self::AccountCapacityUnavailable => "account_capacity_unavailable",
             Self::MiddlewareCapacityUnavailable => "middleware_capacity_unavailable",
             Self::ConcurrencyQueueFull => "concurrency_queue_full",
@@ -1386,6 +1398,14 @@ impl GatewayError {
                 GatewayErrorKind::NoAvailableProvider,
                 "No upstream provider is available for this request.",
             ),
+            ProviderErrorKind::AccountPoolUnavailable => Self::new(
+                GatewayErrorKind::AccountPoolUnavailable,
+                "No accounts are currently available for this request. Check account status, model access, and API key account groups.",
+            ),
+            ProviderErrorKind::AccountPoolQuotaExhausted => Self::new(
+                GatewayErrorKind::AccountPoolQuotaExhausted,
+                "All accounts allowed for this request have exhausted their quota. Wait for quota to reset or add an available account.",
+            ),
             ProviderErrorKind::ProviderInfrastructureUnavailable => Self::new(
                 GatewayErrorKind::ProviderInfrastructureUnavailable,
                 "Upstream accounts are temporarily inaccessible.",
@@ -1408,6 +1428,10 @@ impl GatewayError {
                 GatewayErrorKind::UpstreamUnavailable,
                 "Upstream service is unavailable.",
             ),
+        };
+        let gateway = match error.retry_after() {
+            Some(delay) => gateway.with_retry_after(delay),
+            None => gateway,
         };
         let gateway = match error.diagnostic() {
             Some(diagnostic) => gateway.with_diagnostic(diagnostic.clone()),

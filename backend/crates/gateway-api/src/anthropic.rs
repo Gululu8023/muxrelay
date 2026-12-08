@@ -1073,11 +1073,28 @@ fn engine_error(failure: &EngineError) -> Response {
 
 fn gateway_error(failure: &GatewayError) -> Response {
     let (status, document) = gateway_error_document(failure);
-    (
+    let mut response = (
         StatusCode::from_u16(status).expect("HTTP status"),
         Json(document),
     )
-        .into_response()
+        .into_response();
+    if let Some(delay) = failure.retry_after() {
+        let seconds = delay
+            .as_secs()
+            .saturating_add(u64::from(delay.subsec_nanos() > 0))
+            .max(1);
+        response.headers_mut().insert(
+            "retry-after",
+            HeaderValue::from_str(&seconds.to_string()).expect("retry delay"),
+        );
+    }
+    // 只抑制已确认全池额度耗尽的客户端重试；换号中间失败不会进入此最终响应出口。
+    if failure.kind() == GatewayErrorKind::AccountPoolQuotaExhausted {
+        response
+            .headers_mut()
+            .insert("x-should-retry", HeaderValue::from_static("false"));
+    }
+    response
 }
 
 fn gateway_error_document(failure: &GatewayError) -> (u16, Value) {
@@ -1089,11 +1106,19 @@ fn gateway_error_document(failure: &GatewayError) -> (u16, Value) {
             (400, "invalid_request_error")
         }
         GatewayErrorKind::MessageTooBig => (413, "request_too_large"),
-        GatewayErrorKind::RateLimited => (429, "rate_limit_error"),
+        GatewayErrorKind::RateLimited | GatewayErrorKind::AccountPoolQuotaExhausted => {
+            (429, "rate_limit_error")
+        }
         GatewayErrorKind::Timeout => (504, "api_error"),
         _ => (503, "api_error"),
     };
     let local = failure.client_error_code().or_else(|| {
+        if matches!(
+            failure.kind(),
+            GatewayErrorKind::AccountPoolUnavailable | GatewayErrorKind::AccountPoolQuotaExhausted
+        ) {
+            return Some(failure.kind().as_str());
+        }
         failure
             .diagnostic()
             .filter(|diagnostic| {

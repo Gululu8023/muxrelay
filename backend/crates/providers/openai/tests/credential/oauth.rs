@@ -122,6 +122,8 @@ impl AuthorizationCodeExchanger for Exchanger {
 fn mutation() -> PendingAuthorizationMutation {
     let context = MutationContext {
         source_ip: None,
+        client_ip: None,
+        ip_source: None,
         actor: MutationActor::System,
         request_id: "oauth-alignment-test".to_owned(),
     };
@@ -140,6 +142,8 @@ fn reauthorization_mutation(
 ) -> PendingAuthorizationMutation {
     let context = MutationContext {
         source_ip: None,
+        client_ip: None,
+        ip_source: None,
         actor: MutationActor::System,
         request_id: request_id.to_owned(),
     };

@@ -233,9 +233,9 @@ pub(crate) async fn read(
             windows.push(ProviderQuotaWindow {
                 key: name.clone(),
                 group: "claude_subscription".into(),
-                label: name.replace('_', " "),
+                label: quota_window_label(name, seconds),
                 limit_id: Some(scope.into()),
-                limit_name: Some(scope.into()),
+                limit_name: quota_window_limit_name(name),
                 role,
                 local_usage_attribution: if scope == "account" {
                     QuotaLocalUsageAttribution::AccountWide
@@ -287,6 +287,32 @@ pub(crate) async fn read(
         )),
     })
 }
+/// 与 Codex 同一展示口径：按周期命名，未知周期保留上游键名，不臆测时长
+fn quota_window_label(name: &str, seconds: Option<u64>) -> String {
+    match seconds {
+        Some(18_000) => "5小时额度".to_owned(),
+        Some(604_800) => "周额度".to_owned(),
+        _ => name.replace('_', " "),
+    }
+}
+
+/// `limit_name` 只作非核心额度桶的展示前缀（与 Codex 一致）：账号级 5h/7d 窗口不设，
+/// 模型专属周窗口（如 `seven_day_sonnet`）取后缀的可读名称；`limit_id` 仍保留作用域标识。
+fn quota_window_limit_name(name: &str) -> Option<String> {
+    let suffix = name.strip_prefix("seven_day_")?;
+    let words: Vec<String> = suffix
+        .split('_')
+        .filter(|word| !word.is_empty())
+        .map(|word| {
+            let mut chars = word.chars();
+            chars.next().map_or_else(String::new, |first| {
+                first.to_uppercase().chain(chars).collect()
+            })
+        })
+        .collect();
+    (!words.is_empty()).then(|| words.join(" "))
+}
+
 fn timestamp(value: &Value) -> Option<DateTime<Utc>> {
     value
         .as_str()

@@ -153,6 +153,8 @@ async fn blocked_relay(
     });
     let router = gateway_api::initialize(
         gateway_api::ApiConfig {
+            trusted_proxies: Vec::new(),
+            client_ip_header: "x-forwarded-for".to_owned(),
             asset_directory: std::env::temp_dir(),
             cors_allowed_origins: Vec::new(),
             request_timeout_seconds: None,

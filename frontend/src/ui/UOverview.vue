@@ -33,7 +33,8 @@ function pick(key?: string) {
         <span class="u-ov__label">{{ it.label }}</span>
       </div>
       <b class="u-ov__value mono">{{ it.value }}</b>
-      <span class="u-ov__hint">{{ it.hint ?? '' }}</span>
+      <!-- hint 插槽可在说明条内追加内容（如可点击的补充统计），缺省只显示 hint 文本 -->
+      <span class="u-ov__hint"><slot name="hint" :item="it">{{ it.hint ?? '' }}</slot></span>
     </component>
   </div>
 </template>

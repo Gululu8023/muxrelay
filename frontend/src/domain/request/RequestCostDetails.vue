@@ -9,8 +9,14 @@ const props = defineProps<{ row: UsageListRecord }>()
 // 浮层内容仅在展开时挂载；读取请求时已保存的计费快照，不以现价重算历史。
 const { data, loading, error, refresh } = useUsageDetail(() => props.row.id)
 const billing = computed(() => data.value?.billing)
+// 费用表各行是相加关系：输入费用只按不含缓存的普通输入计价，缓存读写另列，四行费用之和即小计。
+// 用量列须与该行费用同一口径，故输入行用总输入减去缓存读写；任一项未知时显示未知，不按 0 补。
+const uncachedInput = computed(() => {
+  const k = data.value?.tokenDetails
+  return k && k.inputTokens !== null && k.cachedInputTokens !== null && k.cacheWriteInputTokens !== null ? k.inputTokens - k.cachedInputTokens - k.cacheWriteInputTokens : null
+})
 const lines = computed(() => billing.value ? [
-  { label: t('console.requests.tokens.inputTokens'), tokens: data.value?.tokenDetails.inputTokens, price: billing.value.inputPriceDisplay, cost: billing.value.inputAmountDisplay },
+  { label: t('console.requests.v05f47276aa'), tokens: uncachedInput.value, price: billing.value.inputPriceDisplay, cost: billing.value.inputAmountDisplay },
   { label: t('console.requests.tokens.cachedInputTokens'), tokens: data.value?.tokenDetails.cachedInputTokens, price: billing.value.cacheReadPriceDisplay, cost: billing.value.cacheReadAmountDisplay },
   { label: t('console.requests.tokens.cacheWriteInputTokens'), tokens: data.value?.tokenDetails.cacheWriteInputTokens, price: billing.value.cacheWritePriceDisplay, cost: billing.value.cacheWriteAmountDisplay },
   { label: t('console.requests.tokens.outputTokens'), tokens: data.value?.tokenDetails.outputTokens, price: billing.value.outputPriceDisplay, cost: billing.value.outputAmountDisplay },

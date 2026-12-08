@@ -1356,6 +1356,7 @@ where
                     if matches!(
                         error.kind(),
                         ProviderErrorKind::AccountCapacityUnavailable
+                            | ProviderErrorKind::AccountPoolUnavailable
                             | ProviderErrorKind::NoEligibleAccount
                             | ProviderErrorKind::SessionPolicyRestricted
                             | ProviderErrorKind::QuotaExhausted
@@ -1385,6 +1386,8 @@ where
                     if !(matches!(
                         error.kind(),
                         ProviderErrorKind::AccountCapacityUnavailable
+                            | ProviderErrorKind::AccountPoolUnavailable
+                            | ProviderErrorKind::AccountPoolQuotaExhausted
                             | ProviderErrorKind::NoEligibleAccount
                             | ProviderErrorKind::SessionPolicyRestricted
                             | ProviderErrorKind::QuotaExhausted

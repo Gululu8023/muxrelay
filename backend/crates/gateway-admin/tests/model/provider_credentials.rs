@@ -249,6 +249,8 @@ fn pending_mutation_v1_should_round_trip_all_targets_and_owners() {
                     target.clone(),
                     AuthorizationOwnerBinding::from_context(&MutationContext {
                         source_ip: None,
+                        client_ip: None,
+                        ip_source: None,
                         actor,
                         request_id: "request-1".to_owned(),
                     }),
@@ -258,7 +260,7 @@ fn pending_mutation_v1_should_round_trip_all_targets_and_owners() {
                         expected.to_storage_v1()
                     ))
                     .unwrap(),
-                    expected.clone(),
+                    expected,
                 );
                 let with_proxy = expected
                     .with_outbound_proxy(Some(

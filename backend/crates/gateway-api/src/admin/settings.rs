@@ -345,6 +345,7 @@ where
         .map(|(provider, model, pricing, source)| serde_json::json!({
             "id": format!("{provider}:{model}"), "provider": provider, "model": model,
             "source": source, "standard": pricing.bands.get("standard"),
+            "cacheWritePrices": directory.cache_write_prices.get(provider).and_then(|models| models.get(model)),
             "sourceStandard": (source == "manual").then(|| directory.source_prices.get(provider)
                 .and_then(|models| models.get(model)).and_then(|pricing| pricing.bands.get("standard"))).flatten(),
             "multiplierBps": pricing.multiplier_bps, "image": pricing.bands.contains_key("image"),
@@ -462,6 +463,9 @@ where
         }
     }
     let total = rows.len();
+    // 从完整差异集合生成跨页选择名单，不能将当前页或来源全目录当作可同步集合。
+    let selectable: Vec<_> = rows.iter().filter(|row| row["hasOverride"] == false).map(|row|
+        serde_json::json!({ "id": row["id"], "provider": row["provider"], "model": row["model"] })).collect();
     let items: Vec<_> = rows
         .into_iter()
         .skip((request.query.page - 1) * request.query.page_size)
@@ -471,7 +475,7 @@ where
     Ok(AdminResponse::new(
         StatusCode::OK,
         AdminEnvelope::ok(serde_json::json!({
-            "preview": preview, "items": items, "total": total,
+            "preview": preview, "items": items, "total": total, "selectable": selectable,
             "page": request.query.page, "pageSize": request.query.page_size,
             "configRevision": catalog.config_revision,
         })),

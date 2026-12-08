@@ -36,6 +36,9 @@ fn audit() -> AdminAuditEvent {
     AdminAuditEvent {
         result: Default::default(),
         source_ip: None,
+        client_ip: None,
+        ip_source: None,
+        attempted_username: None,
         id: uuid::Uuid::new_v4().to_string(),
         actor_kind: AuditActorKind::System,
         actor_admin_user_id: None,

@@ -8,7 +8,7 @@ import { useRemoteData } from '@/composables/useRemoteData'
 import { formatUsd, t } from '@/i18n'
 import { fmtMs, fmtPercent } from '@/utils/format'
 export type Dimension = 'model' | 'account' | 'key' | 'endpoint' | 'upstream' | 'transport' | 'source'
-const props = defineProps<{ query: UsageRangeQuery, selected?: { dim: Dimension, id: string } | null }>()
+const props = defineProps<{ query: UsageRangeQuery, resourceKey: string, selected?: { dim: Dimension, id: string } | null }>()
 const emit = defineEmits<{ pick: [dim: Dimension, id: string, label: string] }>()
 const PAGE_SIZE = 20
 const page = ref(1)
@@ -17,11 +17,12 @@ const DIMS = computed(() => [
   { label: t('console.requests.dimensions.model'), value: 'model' }, { label: t('console.requests.dimensions.account'), value: 'account' }, { label: t('console.requests.dimensions.apiKey'), value: 'key' }, { label: t('console.requests.fields.route'), value: 'endpoint' },
   { label: t('console.requests.va9ab292ea9'), value: 'upstream' }, { label: t('console.requests.dimensions.transport'), value: 'transport' }, { label: t('console.requests.v6c57b94a2d'), value: 'source' },
 ])
-watch([dim, sortKey, sortDir, () => props.query], () => { page.value = 1 })
+const queryScope = () => props.resourceKey
+watch([dim, sortKey, sortDir, queryScope], () => { page.value = 1 })
 const sortFields: Record<string, UsageDiagnosticSort> = { label: 'name', count: 'requestCount', errors: 'errorCount', ttft: 'firstToken', p95: 'latencyP95', retries: 'retryCount', cost: 'cost' }
 const { data, loading, error, refresh } = useRemoteData(signal => getUsageRecordInsightsDiagnostics({ ...props.query,
   dimension: dim.value === 'key' ? 'apiKey' : dim.value === 'upstream' ? 'provider' : dim.value,
-  currentPage: page.value, pageSize: PAGE_SIZE, sort: sortFields[sortKey.value]!, direction: sortDir.value }, { signal, silent: true }))
+   currentPage: page.value, pageSize: PAGE_SIZE, sort: sortFields[sortKey.value]!, direction: sortDir.value }, { signal, silent: true }), { key: () => JSON.stringify([queryScope(), dim.value, sortKey.value, sortDir.value, page.value]) })
 // 分组数收缩时回到有效页，避免单页分页栏隐藏后仍停留在空的旧页。
 watch(data, value => {
   if (!value) return

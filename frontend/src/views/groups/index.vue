@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { useDebouncedSearch } from '@/composables/useDebouncedSearch'
-import { Layers, Bot, BotOff, Ellipsis, Image as ImageIcon, ImageOff, ListFilter, Pencil, Plus, Power, Search, Trash2, TriangleAlert, Zap, ZapOff } from '@lucide/vue'
+import { Layers, Bot, BotOff, Ellipsis, Image as ImageIcon, ImageOff, ListChecks, ListFilter, Pencil, Plus, Power, Search, Trash2, TriangleAlert, Zap, ZapOff } from '@lucide/vue'
 import { computed, ref, watch } from 'vue'
 import { ACTION_TONE, UButton, UColumnSettings, UDialog, UEmpty, UIconButton, UInput, UMenu, UNotice, UPagination, UPopover, USelect, UTable, UUnlimited } from '@/ui'
 import type { MenuItem, TableColumn } from '@/ui'
 import PageHeader from '@/layout/PageHeader.vue'
 import StatusText from '@/domain/shared/StatusText.vue'
+import { inkOnColor } from '@/domain/shared/tint'
+import { useTheme } from '@/theme/useTheme'
 import LinkedNamesPopover from '@/domain/shared/LinkedNamesPopover.vue'
 import GroupFormDialog from '@/domain/group/GroupFormDialog.vue'
 import BulkBar from '@/patterns/BulkBar.vue'
@@ -13,6 +15,7 @@ import ListPanel from '@/patterns/ListPanel.vue'
 import ListToolbar from '@/patterns/ListToolbar.vue'
 import { useColumnVisibility } from '@/composables/useColumnVisibility'
 import { useRemoteData } from '@/composables/useRemoteData'
+import { usePageState } from '@/composables/usePageCache'
 import { useToast } from '@/composables/useToast'
 import { ApiError } from '@/api/request'
 import { deleteAccountGroup, disableAccountGroup, enableAccountGroup, getAccountGroup, getAccountGroups } from '@/api/modules/groups'
@@ -21,14 +24,15 @@ import { operationError } from '@/utils/errors'
 import { formatDate, formatNumber, formatUsd, t } from '@/i18n'
 
 const toast = useToast()
-const search = ref(''), status = ref<'all' | 'enabled' | 'disabled'>('all')
-const page = ref(1), pageSize = ref(20)
+const { config: theme } = useTheme()
+const search = usePageState('groups.search', ''), status = usePageState<'all' | 'enabled' | 'disabled'>('groups.status', 'all')
+const page = usePageState('groups.page', 1), pageSize = usePageState('groups.size', 20)
 const { query: searchQuery, submit: submitSearch } = useDebouncedSearch(search)
 watch([searchQuery, status, pageSize], () => { page.value = 1 }, { flush: 'sync' })
 const { data, loading, error, refresh } = useRemoteData(signal => getAccountGroups({
   page: page.value, pageSize: pageSize.value, search: searchQuery.value.trim() || undefined,
   enabled: status.value === 'all' ? undefined : status.value === 'enabled',
-}, { signal, silent: true }))
+}, { signal, silent: true }), { cache: 'groups', key: () => JSON.stringify([searchQuery.value, status.value, page.value, pageSize.value]) })
 watch(data, value => { if (value && page.value > Math.max(1, value.page.totalPages)) page.value = Math.max(1, value.page.totalPages) })
 const rows = computed(() => data.value?.items ?? [])
 const selection = ref(new Map<string, AccountGroup>())
@@ -60,12 +64,21 @@ const allColumns = computed<TableColumn[]>(() => [
 ])
 const { columns, options: columnOptions, toggle: toggleColumn, reset: resetColumns } = useColumnVisibility('groups', () => allColumns.value, ['name', 'enabled', 'policy', 'accounts', 'slots', 'usage', 'keys', 'actions'], ['name'])
 const form = ref<{ open: boolean, group: AccountGroup | null }>({ open: false, group: null })
+/**
+ * 请求权限图标的四种状态：on 开启/允许（强调色，与表单开关的开启色一致）；default 跟随全局默认（信息色，
+ * 实际是否生效取决于全局设置，不能画成开或关）；off 关闭/禁止（Off 图标 + 淡灰）；limited 部分允许（过滤图标 + 警告色）。
+ */
+type PolicyState = 'on' | 'default' | 'off' | 'limited'
 function policySlots(group: AccountGroup) {
+  const state = (allowed: boolean): PolicyState => allowed ? 'on' : 'off'
+  const onOff = (allowed: boolean) => t(allowed ? 'console.enabled' : 'console.disabled')
+  const fast: PolicyState = group.fastMode === 'enabled' ? 'on' : group.fastMode === 'disabled' ? 'off' : 'default'
+  const models: PolicyState = group.modelAccess.mode === 'all' ? 'on' : 'limited'
   return [
-    { key: 'fast', on: group.fastMode !== 'default', icon: group.fastMode === 'disabled' ? ZapOff : Zap, label: t('console.group.fastLabel') + ': ' + t('console.group.fast.' + group.fastMode) },
-    { key: 'image', on: !group.allowImageGeneration, icon: group.allowImageGeneration ? ImageIcon : ImageOff, label: t('console.group.image') },
-    { key: 'sub', on: !group.allowSubagents, icon: group.allowSubagents ? Bot : BotOff, label: t('console.group.subagents') },
-    { key: 'models', on: group.modelAccess.mode !== 'all', icon: ListFilter, label: t('console.group.access.' + group.modelAccess.mode) },
+    { key: 'fast', state: fast, icon: fast === 'off' ? ZapOff : Zap, label: t('console.group.fastLabel') + ': ' + t('console.group.fast.' + group.fastMode) },
+    { key: 'image', state: state(group.allowImageGeneration), icon: group.allowImageGeneration ? ImageIcon : ImageOff, label: t('console.group.image') + ': ' + onOff(group.allowImageGeneration) },
+    { key: 'sub', state: state(group.allowSubagents), icon: group.allowSubagents ? Bot : BotOff, label: t('console.group.subagents') + ': ' + onOff(group.allowSubagents) },
+    { key: 'models', state: models, icon: models === 'on' ? ListChecks : ListFilter, label: t('console.group.modelAccess') + ': ' + t('console.group.access.' + group.modelAccess.mode) },
   ]
 }
 const menu = (group: AccountGroup): MenuItem[] => [{ key: 'delete', label: t(group.clientKeyCount ? 'console.group.deleteBlocked' : 'console.delete'), icon: Trash2, danger: true, disabled: group.clientKeyCount > 0 }]
@@ -134,10 +147,10 @@ const boundSelection = computed(() => [...selection.value.values()].some(group =
       </ListToolbar></template>
       <template v-if="selection.size" #bulk><BulkBar :count="selection.size" @clear="selection.clear()"><UButton size="sm" variant="danger" :disabled="boundSelection || busy" :title="boundSelection ? t('console.group.deleteBlocked') : undefined" @click="requestAction('delete', [...selection.values()])">{{ t('console.delete') }}</UButton></BulkBar></template>
       <UTable :columns="columns" :rows="rows" :loading="loading" selectable row-tier="double" :row-dim="row => !row.enabled" :selected="selected" :all-selected="allSelected" :some-selected="someSelected" @toggle="toggle" @toggle-all="toggleAll" :interactive="false">
-        <template #cell-name="{ row }"><div class="gp__row"><span class="gp__mark" :style="{ '--g': row.color }" aria-hidden="true"><Layers :size="16" :stroke-width="2.2" /></span><div class="gp__name"><span class="gp__title">{{ row.name }}</span><span class="faint">{{ row.description }}</span></div></div></template>
+        <template #cell-name="{ row }"><div class="gp__row"><span class="gp__mark" :class="`is-ink-${inkOnColor(row.color, theme.mode)}`" :style="{ '--g': row.color }" aria-hidden="true"><Layers :size="16" :stroke-width="2.2" /></span><div class="gp__name"><span class="gp__title">{{ row.name }}</span><span class="faint">{{ row.description }}</span></div></div></template>
         <template #cell-enabled="{ row }"><StatusText :tone="row.enabled ? 'ok' : 'neutral'">{{ t(row.enabled ? 'console.enabled' : 'console.disabled') }}</StatusText></template>
         <template #cell-policy="{ row }"><UPopover>
-          <template #trigger><span class="gp__policy"><component :is="p.icon" v-for="p in policySlots(row)" :key="p.key" :size="15" :class="p.on ? 'is-on' : 'is-off'" :aria-label="p.label" /></span></template>
+          <template #trigger><span class="gp__policy"><component :is="p.icon" v-for="p in policySlots(row)" :key="p.key" :size="15" :class="`is-${p.state}`" :aria-label="p.label" /></span></template>
           <dl class="gp__tip">
             <div><dt>{{ t('console.group.fastLabel') }}</dt><dd>{{ t('console.group.fast.' + row.fastMode) }}</dd></div>
             <div><dt>{{ t('console.group.image') }}</dt><dd>{{ t(row.allowImageGeneration ? 'console.enabled' : 'console.disabled') }}</dd></div>
@@ -183,12 +196,17 @@ const boundSelection = computed(() => [...selection.value.values()].some(group =
 .gp__name .faint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-xs); }
 .gp__title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 /* 分组标识：与账号头像同规格（32px，横跨名称与说明两行），只用在分组管理的名称列；
-   其他列表里分组是附属信息，仍用小色块（GroupSwatches）。颜色可任意取，所以不用实心色块：
-   淡底 = 分组色混入表面色，图标 = 分组色混入正文色（浅色主题加深、深色主题提亮），任何颜色下都看得清 */
-.gp__mark { display: inline-grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: var(--radius-md); background: color-mix(in srgb, var(--g) 22%, var(--surface)); color: color-mix(in srgb, var(--g) 65%, var(--text)); }
+   其他列表里分组是附属信息，仍用小色块（GroupSwatches）。底色与各处色块一致，按保存的颜色（含透明度）原样显示；
+   颜色可任意取，图标墨色按合成后的亮度在深色/白色间切换（inkOnColor），任何颜色下都看得清 */
+.gp__mark { display: inline-grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: var(--radius-md); background: var(--g); box-shadow: inset 0 0 0 1px rgb(0 0 0 / 8%); }
+.gp__mark.is-ink-dark { color: rgb(11 13 18 / 72%); }
+.gp__mark.is-ink-light { color: rgb(255 255 255 / 92%); }
 .gp__policy { display: inline-flex; align-items: center; gap: 10px; }
+/* 状态见 policySlots：只有真正关闭才是淡灰；跟随默认用信息色，避免被读成禁用 */
+.gp__policy .is-on { color: var(--accent-text); }
+.gp__policy .is-default { color: var(--info); }
 .gp__policy .is-off { color: var(--text-3); opacity: 0.45; }
-.gp__policy .is-on { color: var(--warn); }
+.gp__policy .is-limited { color: var(--warn); }
 .gp__tip { margin: 0; display: grid; gap: 6px; }
 .gp__tip div { display: grid; grid-template-columns: 64px 1fr; gap: 8px; }
 .gp__tip dt { color: var(--text-3); }

@@ -165,6 +165,9 @@ async fn audit(
         super::AdminAuditEvent {
             result: event.result,
             source_ip: event.source_ip,
+            client_ip: event.client_ip,
+            ip_source: event.ip_source,
+            attempted_username: event.attempted_username,
             before_values: Default::default(),
             after_values: Default::default(),
             id: event.id,

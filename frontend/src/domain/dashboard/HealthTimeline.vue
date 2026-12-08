@@ -147,7 +147,7 @@ function open(block: Block) {
 .ht__big { font-size: 24px; font-weight: 650; line-height: 1.2; }
 .ht__n { justify-items: end; }
 .ht__n b { font-size: var(--text-lg); }
-.ht__ratio { display: flex; height: 6px; gap: 2px; border-radius: 3px; overflow: hidden; background: var(--surface-2); }
+.ht__ratio { display: flex; height: 6px; gap: 2px; border-radius: 3px; overflow: hidden; background: var(--progress-track); }
 .ht__ratio .is-ok { background: var(--ok-solid); }
 .ht__ratio .is-bad { background: var(--danger-solid); }
 .ht__grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }

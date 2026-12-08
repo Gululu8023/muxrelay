@@ -1,6 +1,8 @@
 {
   "console": {
     "directory": {"searchGroups":"搜索分组","searchProxies":"搜索代理","previous":"上一页","next":"下一页"},
+    "colorPicker": {"title":"选择颜色","area":"饱和度与明度","hue":"色相","alpha":"透明度","hex":"色值","placeholder":"#RRGGBB 或 rgba()","invalidHex":"请输入 6/8 位 HEX 或 rgba() 色值","eyedropper":"从屏幕取色"},
+    "quotaWindow": {"fiveHour":"5小时额度","weekly":"周额度","monthly":"月额度","days":"{n}日额度","hours":"{n}小时额度","minutes":"{n}分钟额度"},
     "clear": "清除",
     "close": "关闭",
     "cancel": "取消",
@@ -237,6 +239,7 @@
       "connectionUnknown": "连接状态未知",
       "connected": "已连接",
       "disconnected": "连接暂不可用",
+      "statusShort": {"online": "已连接", "offline": "已断开", "unknown": "状态未知"},
       "online": "在线",
       "offline": "离线",
       "current": "当前版本",
@@ -350,7 +353,7 @@
       "name": "名称",
       "prefix": "密钥",
       "status": "状态",
-      "scope": "账号范围",
+      "scope": "账号池",
       "quota": "限额（日 / 7 日）",
       "concurrency": "并发上限",
       "liveConcurrency": "并发",
@@ -506,9 +509,9 @@
       "v02a646a71c": "自定义密钥值（可选）",
       "v0072cbb90e": "留空自动生成；创建后不能修改",
       "v47d9506855": "留空自动生成",
-      "vae72b532f4": "范围",
-      "v38bd99818b": "「全部账号」包括未分组账号和以后新增的账号",
-      "v76c81fa3e6": "账号范围",
+      "vae72b532f4": "请求调度",
+      "v38bd99818b": "密钥的请求只调度到这些账号；「全部账号」包括未分组和以后新增的账号",
+      "v76c81fa3e6": "账号池",
       "v42a1debee2": "留空或 0 表示不限",
       "vce0aa13f13": "每分钟请求数（RPM）",
       "vc10809a15b": "每分钟请求数",
@@ -1879,7 +1882,7 @@
       },
       "sampleLimit": "评估文本须为 1–262144 UTF-8 字节",
       "sample": "评估文本",
-      "missingCount": "{count} 条请求未记录审查结果，不计为允许",
+      "missingCount": "结果未知：{count} 条",
       "protection": "防护状态",
       "retention": "请求记录保留期：{days} 天；0 表示长期保留",
       "reviewUnavailable": "模型复审配置尚未就绪",
@@ -1906,7 +1909,6 @@
       "released": "会话锁已解除",
       "activeLocks": "活动会话锁",
       "profilesHint": "按密钥和协议汇总最近 30 天；缺失摘要不代表审核通过",
-      "profileSnapshot": "统计截至 {time}，同一快照最多复用 60 秒",
       "locksHint": "按拒绝事件分页，到期自动失效",
       "profileColumns": {
         "key": "密钥",
@@ -2237,6 +2239,20 @@
       "savedSchedule": "已保存计划 · Cron {cron} · 保留 {days} 天"
     },
     "pricing": {
+      "cacheUnified": "统一写入价",
+      "selectAll": "全选可同步项",
+      "selectionCount": "已选 {count} / 可同步 {total} 项",
+      "clearSelection": "清空选择",
+      "selectionLimit": "单次最多同步 10000 项，请缩小搜索范围",
+      "notSynced": "未同步",
+      "tableUnit": "标准档 · USD / 百万 Token · 单价未乘倍率",
+      "cache5m": "5 分钟",
+      "cache1h": "1 小时",
+      "syncKinds": {
+        "add": "新增来源价",
+        "update": "更新来源价",
+        "remove": "移除来源价"
+      },
       "title": "模型定价",
       "pageHint": "维护模型单价，用于费用估算与金额限额",
       "description": "单价为 USD / 百万 Token，用于本地费用估算与金额限额；不重算历史账单，也不代表订阅真实扣费。",
@@ -2258,6 +2274,7 @@
         "manual": "人工覆盖"
       },
       "columns": {
+        "source": "价格来源",
         "provider": "平台",
         "model": "模型",
         "input": "输入",
@@ -2336,6 +2353,9 @@
       "vc24d13180f": "来源价"
     },
     "audit": {
+      "unverified": "未认证",
+      "peerOnly": "连接对端",
+      "directPeer": "直接连接",
       "detailTabs": {
         "changes": "变更内容",
         "event": "事件信息"
@@ -2383,6 +2403,10 @@
         "end": "结束时间（UTC）"
       },
       "fields": {
+        "originIp": "来源 IP",
+        "clientIp": "客户端 IP",
+        "ipSource": "地址来源",
+        "attemptedUsername": "尝试登录用户名",
         "createdAt": "时间",
         "actorRef": "操作者",
         "actorKind": "身份类型",
@@ -2634,6 +2658,7 @@
       "weekBounds": "本周 · {date} 至今"
     },
     "requests": {
+      "refreshFailed": "刷新失败，当前显示上次成功读取的数据",
       "title": "请求分析",
       "description": "按平台与时间范围分析真实请求、用量和费用。下方筛选只影响请求记录。",
       "expand": "展开分析",
@@ -2648,7 +2673,7 @@
       "observedTokens": "只累计实际返回的用量，缺失值不当作零；缓存包含在输入中。",
       "billingHint": "取消、失败或流中断仍可能产生费用；合计仅含已知部分，币种分别统计。",
       "coverage": "已知 {known} · 部分 {partial} · 未知 {unknown} · 不计费 {notBillable}",
-      "health": "状态码趋势",
+      "health": "请求趋势",
       "healthHint": "服务成功率排除调用方错误与取消；流中断计入服务失败。完成率描述请求正常完成的比例。",
       "cacheHint": "分母只包含输入大于零且已返回缓存观测的请求；缺失缓存数据不当作未命中。",
       "performance": "延迟与首 Token",
@@ -2677,6 +2702,7 @@
       "retries": "重试 {count} 次",
       "detail": "请求详情",
       "tokenDetails": "Token 明细",
+      "cacheDetails": "缓存明细",
       "tokenHint": "账本输入已包含缓存读写，输出已包含推理；子项不能与总量重复相加。未知值显示 —。",
       "identity": "请求与账号快照",
       "timing": "真实时延",
@@ -2684,6 +2710,13 @@
       "diagnostics": "错误与诊断",
       "statusCodes": "客户端 HTTP {client} · 上游 HTTP {upstream}",
       "retryAfter": "建议重试等待",
+      "accountPool": {
+        "unavailableTitle": "暂无可用账号",
+        "quotaTitle": "账号额度已耗尽",
+        "quotaHint": "本次请求允许使用的账号额度均已耗尽。请等待额度恢复，或添加可用账号。",
+        "unavailableHint": "本次请求暂无可用账号。请检查账号状态、模型权限和 API Key 的分组范围。",
+        "estimatedRetryAfter": "预计可重试等待（以实际额度与账号状态为准）"
+      },
       "recovered": "此请求由恢复流程结束，原始结果可能未知。",
       "attempts": "上游尝试 · {count}",
       "attemptHint": "尝试记录为尽力保存，列表可能不完整；不要将缺失尝试解释为未发生或零费用。",
@@ -2739,7 +2772,7 @@
         "429": "429 限流",
         "all": "全部结果",
         "retried": "发生重试",
-        "success": "成功交付",
+        "success": "成功",
         "error": "异常交付",
         "4xx": "4xx 客户端响应",
         "5xx": "5xx 服务端响应",
@@ -2766,11 +2799,11 @@
       "tokens": {
         "inputTokens": "输入（含缓存）",
         "outputTokens": "输出（含推理）",
-        "cachedInputTokens": "其中缓存读取",
-        "cacheWriteInputTokens": "其中缓存写入",
-        "reasoningOutputTokens": "其中推理输出",
-        "imageInputTokens": "其中图片输入",
-        "imageOutputTokens": "其中图片输出",
+        "cachedInputTokens": "缓存读取",
+        "cacheWriteInputTokens": "缓存写入",
+        "reasoningOutputTokens": "推理输出",
+        "imageInputTokens": "图片输入",
+        "imageOutputTokens": "图片输出",
         "totalTokens": "总 Token"
       },
       "metrics": {
@@ -2822,7 +2855,7 @@
         "userAgent": "User-Agent",
         "responseId": "响应 ID",
         "upstreamRequestId": "上游请求 ID",
-        "routingScope": "路由范围",
+        "routingScope": "请求时账号池",
         "routingGroupNamesSnapshot": "请求时分组"
       },
       "timings": {
@@ -2831,7 +2864,7 @@
         "admissionDecisionMs": "准入决策",
         "accountSelectionWaitMs": "累计账号选择（含排队）",
         "accountSelectionMs": "账号选择（含排队）",
-        "accountQueueWaitMs": "其中：账号排队",
+        "accountQueueWaitMs": "账号排队",
         "lastAccountSelectionMs": "末次账号选择（含排队）",
         "lastAccountQueueWaitMs": "末次账号排队",
         "transportDecisionWaitMs": "传输决策等待",
@@ -2969,11 +3002,7 @@
       "v5cb3b3b641": "Fast 速度模式",
       "v80fb71a0f1": "上游 {value0}，客户端 {value1}",
       "v05f47276aa": "输入（不含缓存）",
-      "vd7a112821a": "其中",
       "v132411ba41": "推理",
-      "v9daeb89efe": "OpenAI 口径：缓存读取包含在输入内，推理包含在输出内",
-      "v1ab0a8ed6b": "Anthropic 口径：输入不含缓存读写，三者相加为总输入",
-      "v14f85c569c": "缓存读 {value0}{value1}；{value2}",
       "v14fd0acfc4": "上游未返回缓存统计",
       "v4f74e39da6": "延迟明细",
       "ve5de5cef76": "生成正文",
@@ -3012,9 +3041,6 @@
       "v01e4fd6c72": "网关返回异常，请核对请求参数、密钥权限及审查记录。",
       "v200f7ef243": "错误来源尚未确定，请结合尝试记录核对。",
       "v7757903cd1": "请求 ID 已复制",
-      "v5c6cfde09a": "，写 {value0}",
-      "vf9f6bdcaa2": "命中率 = 缓存读 / 输入",
-      "v8a488653c5": "命中率 = 读 / (输入 + 读 + 写)",
       "filterRecords": "点击筛选请求记录",
       "tokensCost": "Token 与费用",
       "successRule": "完成 ÷（总数 − 客户端取消）；流中断不算成功，运行中尚未完成",
@@ -3025,8 +3051,9 @@
       "noErrors": "没有失败请求",
       "noErrorsHint": "这段时间没有记录到失败或流中断",
       "errorSummary": "失败 {failed} · 流中断 {incomplete}",
-      "statusTimelineHint": "按时间统计 HTTP 状态码，点柱子或统计项筛选记录",
-      "statusTimelineBar": "{label} · 2xx {ok} · 4xx {client} · 5xx {server}，点击筛选",
+      "statusTimelineHint": "成功统计覆盖 HTTP 与 WebSocket；错误按已记录的 4xx / 5xx 分类",
+      "statusTimelineBar": "{label} · 成功 {ok} · 4xx {client} · 5xx {server}；失败合计 {failed} · 未完成 {incomplete} · 已取消 {cancelled}，点击筛选",
+      "statusTimelineSegment": "{label} · {category} {count} 次，点击筛选",
       "errorCode": "错误码",
       "lastHourErrors": "近 1 小时错误原因",
       "lastHourErrorHint": "按错误来源与错误码聚合，点一行到请求分析查看记录",
@@ -3189,7 +3216,10 @@
       "used": "使用率",
       "metered": "按量计费",
       "billing": "计费方式",
-      "noWindow": "按量计费，无额度窗口"
+      "noWindow": "按量计费，无额度窗口",
+      "usageGroup": "用量",
+      "windowsGroup": "额度窗口",
+      "resetAt": "{at} 重置"
     },
     "copyFailed": "复制失败",
     "days": "天",

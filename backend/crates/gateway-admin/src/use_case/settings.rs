@@ -249,15 +249,16 @@ impl SettingsService for DefaultSettingsService {
         {
             return Ok(directory.clone());
         }
-        let directory = Arc::new(crate::model::pricing::PricingDirectory::from(
-            crate::model::pricing::PricingCatalog {
+        let mut directory =
+            crate::model::pricing::PricingDirectory::from(crate::model::pricing::PricingCatalog {
                 config_revision: stored.config_revision,
                 defaults: self.providers.pricing_catalog(),
                 overrides: stored.overrides,
                 synced: stored.synced,
                 synced_at: stored.synced_at,
-            },
-        ));
+            });
+        self.providers.populate_cache_write_prices(&mut directory);
+        let directory = Arc::new(directory);
         *cached = Some(directory.clone());
         Ok(directory)
     }

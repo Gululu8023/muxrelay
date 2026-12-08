@@ -176,6 +176,8 @@ async fn proxy_location_is_shared_preserved_cleared_and_removed_with_binding() {
 fn context() -> MutationContext {
     MutationContext {
         source_ip: None,
+        client_ip: None,
+        ip_source: None,
         actor: MutationActor::System,
         request_id: "managed-proxy-test".to_owned(),
     }

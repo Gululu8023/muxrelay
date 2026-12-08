@@ -14,8 +14,8 @@ import PlatformColumns from '@/patterns/PlatformColumns.vue'
 import SettingCard from '@/patterns/SettingCard.vue'
 import SettingGrid from '@/patterns/SettingGrid.vue'
 import SettingRow from '@/patterns/SettingRow.vue'
-const { draft: d, saving, isCardChanged: ch, resetCard, invalidSections, openEditors } = useSystemSettings()
-const { data: identity, error: identityError } = useRemoteData(signal => getDashboardWireProfiles({ signal, silent: true }))
+const { draft: d, saving, isCardChanged: ch, resetCard, invalidSections, openEditors, readonlyRevision } = useSystemSettings()
+const { data: identity, error: identityError } = useRemoteData(signal => { void readonlyRevision.value; return getDashboardWireProfiles({ signal, silent: true }) }, { cache: 'settings.identities', key: () => 'identities' })
 const profile = (provider: string) => identity.value?.wireProfiles.find(value => value.provider === provider)
 const detecting = ref(false), detectionError = ref(''), detected = ref(false), controller = new AbortController()
 watch(detecting, value => { openEditors.value += value ? 1 : -1 }, { flush: 'sync' })

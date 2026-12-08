@@ -82,7 +82,7 @@ function accept(item: Result) { if (item.latest) { item.account = item.latest; i
       <template v-if="action === 'groups'">
         <GroupPicker v-model="groups" v-model:ready="groupsReady" :active="!!items && action === 'groups'" :disabled="busy" variant="list" />
       </template>
-      <div v-else-if="action === 'proxy'" class="ag__proxy"><DirectorySelect v-model="proxyId" kind="proxies" :searchable="false" empty-value="" :empty-label="t('console.account.defaultProxy')" :label="t('console.account.proxy')" :disabled="busy" /></div>
+      <div v-else-if="action === 'proxy'" class="ag__proxy"><DirectorySelect v-model="proxyId" kind="proxies" empty-value="" :empty-label="t('console.account.defaultProxy')" :label="t('console.account.proxy')" :disabled="busy" /></div>
     </fieldset>
     <UNotice v-if="blocked" tone="warn">{{ t('console.account.reconcileHint') }}</UNotice>
     <template v-if="started"><div v-for="item in results" :key="item.account.id" class="ag__result">

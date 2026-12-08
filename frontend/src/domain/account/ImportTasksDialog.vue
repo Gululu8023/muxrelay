@@ -92,7 +92,7 @@ const TASK_LABEL = computed(() => ({ running: t('console.account.v3eda56709c'), 
 <style scoped>
 .it__top { display: flex; align-items: center; gap: var(--space-3); margin-bottom: var(--space-3); }
 .it__act { margin-left: auto; }
-.it__bar { display: flex; height: 8px; gap: 2px; border-radius: var(--radius-pill); overflow: hidden; background: var(--surface-2); }
+.it__bar { display: flex; height: 8px; gap: 2px; border-radius: var(--radius-pill); overflow: hidden; background: var(--progress-track); }
 .it__bar i { height: 100%; }
 .it__bar .is-ok { background: var(--ok-solid); } .it__bar .is-danger { background: var(--danger-solid); } .it__bar .is-warn { background: var(--warn-solid); }
 .it__bar .is-info { background: var(--info-solid); } .it__bar .is-neutral { background: var(--line-strong); }

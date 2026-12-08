@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch, onScopeDispose } from 'vue'
-import { UBadge, UIconButton, UNotice, UTable, UValue } from '@/ui'
+import { UIconButton, UNotice, UTable, UValue } from '@/ui'
 import type { TableColumn } from '@/ui'
 import { ChartNoAxesCombined, RefreshCw, SlidersHorizontal, Ticket, UserRound } from '@lucide/vue'
 import ExpandColumns from '@/patterns/ExpandColumns.vue'
 import ExpandSection from '@/patterns/ExpandSection.vue'
 import QuotaWindows from './QuotaWindows.vue'
+import PlanTag from '@/domain/shared/PlanTag.vue'
 import { fmtCompact, fmtPercent } from '@/utils/format'
 import type { Account } from '@/api/modules/accounts'
 import { getAccountDetail, refreshAccountQuota } from '@/api/modules/accounts'
@@ -67,7 +68,9 @@ const modelRows = computed(() => [...current.value.usage.models].sort((a,b) => (
           </template>
         </template>
         <div class="ad__meta">
-          <UBadge v-if="current.planTypeDisplay">{{ current.planTypeDisplay }}</UBadge>
+          <!-- 与列表订阅列同一套胶囊：API Key 上游没有订阅套餐，显示固定的 API 胶囊；OAuth 缺套餐时仍如实显示后端的「未知套餐」 -->
+          <PlanTag v-if="!current.planType && current.authenticationKind === 'api_key'" plan="API" tint="info" strong />
+          <PlanTag v-else-if="current.planTypeDisplay" :plan="current.planTypeDisplay" />
           <span class="faint">{{ t('console.account.v51eb6ded09') }} {{ current.quota.refreshedAtDisplay ?? '—' }}</span>
         </div>
         <QuotaWindows :account="current" />
@@ -108,7 +111,7 @@ const modelRows = computed(() => [...current.value.usage.models].sort((a,b) => (
 .ad__meta { display: flex; align-items: center; gap: var(--space-2); margin-bottom: var(--space-3); font-size: var(--text-xs); }
 .ad__forecast { margin-top: var(--space-3); font-size: var(--text-sm); color: var(--text-2); }
 .ad__forecast.is-warn, .is-warn { color: var(--warn); }
-.ad__bar { display: flex; height: 8px; border-radius: var(--radius-pill); overflow: hidden; background: var(--surface-2); margin-bottom: var(--space-3); }
+.ad__bar { display: flex; height: 8px; border-radius: var(--radius-pill); overflow: hidden; background: var(--progress-track); margin-bottom: var(--space-3); }
 .ad__bar i { height: 100%; }
 .ad__mix { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; font-size: var(--text-sm); }
 .ad__mix li { display: grid; grid-template-columns: 8px 1fr auto 40px; align-items: center; gap: 8px; }

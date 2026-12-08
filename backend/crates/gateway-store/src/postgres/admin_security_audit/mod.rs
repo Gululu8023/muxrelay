@@ -49,6 +49,9 @@ impl From<gateway_admin::model::auth::AuditActorKind> for AdminAuditActorKind {
 pub struct AdminAuditEvent {
     pub result: gateway_admin::model::audit::AuditResult,
     pub source_ip: Option<std::net::IpAddr>,
+    pub client_ip: Option<std::net::IpAddr>,
+    pub ip_source: Option<String>,
+    pub attempted_username: Option<String>,
     pub before_values: serde_json::Map<String, serde_json::Value>,
     pub after_values: serde_json::Map<String, serde_json::Value>,
     pub id: String,
@@ -103,6 +106,9 @@ pub(crate) fn mutation_audit(
     AdminAuditEvent {
         result: event.result,
         source_ip: event.source_ip,
+        client_ip: event.client_ip,
+        ip_source: event.ip_source,
+        attempted_username: event.attempted_username,
         before_values: Default::default(),
         after_values: Default::default(),
         id: event.id,
@@ -231,8 +237,8 @@ impl AdminSecurityAuditRepository for PgAdminSecurityAuditRepository {
         sqlx::query(
             "insert into admin_audit_events (
                id, actor_kind, actor_admin_user_id, actor_ref, admin_request_id,
-               action, entity_kind, entity_ref, config_revision, changed_fields, created_at, result, source_ip, before_values, after_values
-             ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::inet, $14, $15)",
+               action, entity_kind, entity_ref, config_revision, changed_fields, created_at, result, source_ip, before_values, after_values, client_ip, ip_source, attempted_username
+             ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::inet, $14, $15, $16::inet, $17, $18)",
         )
         .bind(event.id)
         .bind(event.actor_kind.as_str())
@@ -249,6 +255,9 @@ impl AdminSecurityAuditRepository for PgAdminSecurityAuditRepository {
         .bind(event.source_ip.map(|ip| ip.to_string()))
         .bind(sqlx::types::Json(event.before_values))
         .bind(sqlx::types::Json(event.after_values))
+        .bind(event.client_ip.map(|ip| ip.to_string()))
+        .bind(event.ip_source)
+        .bind(event.attempted_username)
         .execute(&self.pool)
         .await
         .map_err(|source| postgres_unavailable("append admin audit event", source))?;
@@ -273,8 +282,8 @@ pub(crate) async fn append_admin_audit_event_in_transaction(
     sqlx::query(
         "insert into admin_audit_events (
            id, actor_kind, actor_admin_user_id, actor_ref, admin_request_id,
-           action, entity_kind, entity_ref, config_revision, changed_fields, created_at, result, source_ip, before_values, after_values
-         ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::inet, $14, $15)",
+           action, entity_kind, entity_ref, config_revision, changed_fields, created_at, result, source_ip, before_values, after_values, client_ip, ip_source, attempted_username
+         ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::inet, $14, $15, $16::inet, $17, $18)",
     )
     .bind(event.id)
     .bind(event.actor_kind.as_str())
@@ -291,6 +300,9 @@ pub(crate) async fn append_admin_audit_event_in_transaction(
     .bind(event.source_ip.map(|ip| ip.to_string()))
     .bind(sqlx::types::Json(event.before_values))
     .bind(sqlx::types::Json(event.after_values))
+    .bind(event.client_ip.map(|ip| ip.to_string()))
+    .bind(event.ip_source)
+    .bind(event.attempted_username)
     .execute(&mut **transaction)
     .await
     .map_err(|source| postgres_unavailable("append admin audit event in transaction", source))?;

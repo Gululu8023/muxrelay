@@ -18,6 +18,7 @@ pub struct PricingDirectory {
     pub catalog: PricingCatalog,
     pub source_prices: PricingOverrides,
     pub prices: PricingOverrides,
+    pub cache_write_prices: BTreeMap<String, BTreeMap<String, CacheWritePrices>>,
 }
 
 impl From<PricingCatalog> for PricingDirectory {
@@ -30,8 +31,18 @@ impl From<PricingCatalog> for PricingDirectory {
             catalog,
             source_prices,
             prices,
+            cache_write_prices: BTreeMap::new(),
         }
     }
+}
+
+/// 当前标准档实际使用的写入单价，未乘业务倍率；TTL 与统一价互斥。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CacheWritePrices {
+    pub unified: Option<String>,
+    pub five_minutes: Option<String>,
+    pub one_hour: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

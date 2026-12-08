@@ -15,8 +15,9 @@ use futures::StreamExt;
 use gateway_core::{
     account::{
         AccountAffinity, AccountCandidate, AccountCapacitySnapshot, AccountRuntimeSignals,
-        AccountSelectionContext, AccountSelector, AccountStateChange, CredentialState,
-        PreferredAccountSelection, ProviderAccount, ProviderAccountId, RotationStrategy,
+        AccountSelectionContext, AccountSelector, AccountStateChange, AccountStatus,
+        CredentialState, PreferredAccountSelection, ProviderAccount, ProviderAccountId,
+        RotationStrategy,
     },
     concurrency::{CapacityWait, ConcurrencyWaitQueue},
     engine::{
@@ -264,6 +265,7 @@ impl AnthropicProvider {
                         .collect::<BTreeMap<_, _>>(),
                 )
             };
+            // 重试排除由 AccountSelector 执行；此处保留原账号，才能核实全池额度状态。
             accounts.retain(|account| {
                 context
                     .account_scope()
@@ -279,7 +281,6 @@ impl AnthropicProvider {
                                 .map(|pin| pin.account())
                         })
                         .is_none_or(|id| id == account.id())
-                    && !context.excluded_accounts().contains(account.id())
                     && account.model_access().allows(model)
                     && supported.as_ref().is_none_or(|supported| {
                         supported.get(account.id()) == Some(&account.revision())
@@ -404,22 +405,7 @@ impl AnthropicProvider {
             let chosen = AccountSelector.select(&candidates, &selection);
             let wait_ids = AccountSelector.wait_candidates(&candidates, &selection);
             if wait_ids.is_empty() {
-                if let Some(until) = candidates
-                    .iter()
-                    .filter_map(|candidate| candidate.signals.cooldown)
-                    .map(|cooldown| cooldown.until)
-                    .filter(|until| *until > selection.now)
-                    .min()
-                {
-                    return Err(not_sent(ProviderErrorKind::RateLimited)
-                        .with_status(429)
-                        .with_retry_after(
-                            until
-                                .duration_since(selection.now)
-                                .expect("future cooldown"),
-                        ));
-                }
-                return Err(not_sent(ProviderErrorKind::NoEligibleAccount));
+                return Err(unavailable_account_pool(&candidates, selection.now));
             }
             if let Some(chosen) = chosen {
                 let account = chosen.candidate().account.clone();
@@ -1607,6 +1593,55 @@ async fn restore_error_body(
 }
 fn not_sent(kind: ProviderErrorKind) -> ProviderError {
     ProviderError::new(kind, UpstreamSendState::NotSent).with_retry_prohibited()
+}
+
+/// 仅在调度确认没有可选或可等待账号后调用。保留被本次重试排除的账号事实，
+/// 避免把换号失败、预算停止或部分账号耗尽误报为整个授权账号池额度耗尽。
+fn unavailable_account_pool(candidates: &[AccountCandidate], now: SystemTime) -> ProviderError {
+    let quota_exhausted = !candidates.is_empty()
+        && candidates.iter().all(|candidate| {
+            candidate
+                .account
+                .status_projection(now, candidate.signals.cooldown)
+                .status
+                == AccountStatus::QuotaExhausted
+        });
+    let kind = if quota_exhausted {
+        ProviderErrorKind::AccountPoolQuotaExhausted
+    } else {
+        ProviderErrorKind::AccountPoolUnavailable
+    };
+    // 单个账号需同时等额度和冷却；账号池取最早可能恢复的账号。时间只是估计，
+    // 不使用原始上游状态码，也不让已禁用或凭据失效的账号提供虚假的恢复时间。
+    let retry_at = candidates
+        .iter()
+        .filter(|candidate| {
+            matches!(
+                candidate
+                    .account
+                    .status_projection(now, candidate.signals.cooldown)
+                    .status,
+                AccountStatus::QuotaExhausted | AccountStatus::RateLimited
+            )
+        })
+        .filter_map(|candidate| {
+            let reset = if candidate.account.quota().is_exhausted() {
+                Some(candidate.account.quota().reset_at()?)
+            } else {
+                None
+            };
+            reset
+                .into_iter()
+                .chain(candidate.signals.cooldown.map(|cooldown| cooldown.until))
+                .max()
+                .filter(|until| *until > now)
+        })
+        .min();
+    let error = not_sent(kind);
+    match retry_at {
+        Some(until) => error.with_retry_after(until.duration_since(now).expect("future recovery")),
+        None => error,
+    }
 }
 
 async fn await_privacy<T>(

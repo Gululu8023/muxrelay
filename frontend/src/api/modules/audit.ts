@@ -26,6 +26,9 @@ export interface AuditSummary {
   configRevision: number | null
   result: AuditResult
   sourceIp: string | null
+  clientIp: string | null
+  ipSource: string | null
+  attemptedUsername: string | null
   changedFields: string[]
   createdAt: string
 }

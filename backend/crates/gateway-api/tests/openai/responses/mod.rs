@@ -192,7 +192,7 @@ fn decoder_should_preserve_opaque_client_model_values() {
         "  future-model  ".to_owned(),
     ] {
         let decoded = generate_request(json!({
-            "model": model.clone(),
+            "model": model,
             "input": "hello"
         }));
 
@@ -662,7 +662,7 @@ fn decoder_should_preserve_opaque_continuation_and_mark_the_routing_requirement(
         let decoded = generate_request(json!({
             "model": "smart-code",
             "input": "continue",
-            "previous_response_id": response_id.clone()
+            "previous_response_id": response_id
         }));
 
         assert!(matches!(

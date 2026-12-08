@@ -209,10 +209,11 @@ impl UsageCapture {
             let output = scaled(output?, rate.output.ticks_per_token())?;
             // 缓存读取直接取价目，不能统一按输入价的 10% 推导。
             let read = scaled(read.unwrap_or(0), rate.cache_read.ticks_per_token())?;
-            let five = scaled(five, input_rate * 5 / 4)?;
-            let hour = scaled(hour, input_rate * 2)?;
+            let (five_rate, hour_rate) = cache_write_rates(rate, custom.is_some());
+            let five = scaled(five, five_rate)?;
+            let hour = scaled(hour, hour_rate)?;
             let written = if custom.is_some() {
-                scaled(write, rate.cache_write.ticks_per_token())?
+                scaled(write, five_rate)?
             } else {
                 five.checked_add(hour)?
             };
@@ -271,9 +272,176 @@ impl UsageCapture {
     }
 }
 
-/// 目录按五分钟缓存写入展示；一小时及混合写入的实际计价依据保存在请求观测中
+fn cache_write_rates(
+    prices: &gateway_core::metering::TokenPriceOverride,
+    explicit_band: bool,
+) -> (u128, u128) {
+    if explicit_band {
+        (
+            prices.cache_write.ticks_per_token(),
+            prices.cache_write.ticks_per_token(),
+        )
+    } else {
+        (
+            prices.input.ticks_per_token() * 5 / 4,
+            prices.input.ticks_per_token() * 2,
+        )
+    }
+}
+
+pub(crate) fn cache_write_prices(
+    prices: &gateway_core::metering::TokenPriceOverride,
+    explicit_band: bool,
+) -> gateway_admin::model::pricing::CacheWritePrices {
+    let (five, hour) = cache_write_rates(prices, explicit_band);
+    let amount = |rate| {
+        gateway_core::metering::Decimal::from_scaled(rate * 1_000_000)
+            .expect("validated token price")
+            .canonical()
+    };
+    gateway_admin::model::pricing::CacheWritePrices {
+        unified: explicit_band.then(|| amount(five)),
+        five_minutes: (!explicit_band).then(|| amount(five)),
+        one_hour: (!explicit_band).then(|| amount(hour)),
+    }
+}
+
+/// 目录保留四项基础价格，管理摘要与计费共用缓存 TTL 规则。
 pub(crate) fn pricing_catalog() -> gateway_admin::model::pricing::ProviderPricingCatalog {
     default_prices().clone()
+}
+
+/// 请求时保存的 API 等价估算分项（USD 定点值）
+struct RecordedAmounts {
+    ordinary: gateway_core::metering::Decimal,
+    output: gateway_core::metering::Decimal,
+    read: gateway_core::metering::Decimal,
+    write: gateway_core::metering::Decimal,
+}
+
+/// 原生记录可用的前提：估算口径、USD、模型一致，总额与账本相同且四项之和等于总额。
+/// 情景投影和展示明细共用，任一不满足即视为不可用，不尝试按当前价目修补。
+fn checked_recorded_amounts(
+    input: &gateway_admin::model::observability::ProviderBillingInput,
+    recorded: &Value,
+) -> Option<RecordedAmounts> {
+    use gateway_core::metering::Decimal;
+
+    let breakdown = &recorded["costBreakdown"];
+    if recorded["kind"] != "api_equivalent_estimate"
+        || input.total.currency != "USD"
+        || breakdown["currency"] != "USD"
+        || recorded["pricing"]["model"].as_str() != Some(input.upstream_model_id.as_str())
+    {
+        return None;
+    }
+    let amount = |key: &str| breakdown[key].as_str()?.parse::<Decimal>().ok();
+    let total = amount("total")?;
+    if total.canonical() != input.total.amount.as_str() {
+        return None;
+    }
+    let amounts = RecordedAmounts {
+        ordinary: amount("input")?,
+        output: amount("output")?,
+        read: amount("cacheRead")?,
+        write: amount("cacheWrite")?,
+    };
+    (amounts
+        .ordinary
+        .checked_add(amounts.output)?
+        .checked_add(amounts.read)?
+        .checked_add(amounts.write)?
+        == total)
+        .then_some(amounts)
+}
+
+/// 用请求时保存的分项金额与费率还原展示明细；金额校验与情景投影一致。
+/// 单价只取当时记录的费率（每 Token tick × 100 万 = 每 1M Token 价格），倍率另列，不按当前价目补造；
+/// 缓存写入按 TTL 计价：仅一种 TTL 时给出该单价，5m/1h 混合时分别列出；
+/// 自定义价格档统一使用请求时保存的覆盖缓存写入价，字段缺失才保持未知。
+pub(crate) fn recorded_billing_detail(
+    input: &gateway_admin::model::observability::ProviderBillingInput,
+    recorded: &Value,
+) -> Option<gateway_admin::model::observability::RecordedBillingDetail> {
+    use gateway_admin::model::observability::{
+        CurrencyCost, RecordedBillingDetail, RecordedCacheWritePrice,
+    };
+    use gateway_core::metering::Decimal;
+
+    let amounts = checked_recorded_amounts(input, recorded)?;
+    let breakdown = &recorded["costBreakdown"];
+    let pricing = &recorded["pricing"];
+    let usd = |value: Decimal| {
+        Some(CurrencyCost {
+            currency: "USD".to_owned(),
+            amount: value.canonical().parse().ok()?,
+        })
+    };
+    let per_million =
+        |ticks: u64| usd(Decimal::from_scaled(u128::from(ticks).checked_mul(1_000_000)?).ok()?);
+    let price = |key: &str| pricing[key].as_u64().and_then(per_million);
+    let stored = |key: &str| breakdown[key].as_str()?.parse::<Decimal>().ok();
+    let custom = &pricing["override"];
+    let cache_write_price = match (
+        custom.is_null(),
+        pricing["inputTicksPerToken"].as_u64(),
+        stored("cacheWrite5m"),
+        stored("cacheWrite1h"),
+    ) {
+        // 自定义价格档按其缓存写入价统一计价、不分 TTL；单价取请求时保存的覆盖价目（每 1M Token），缺失才未知
+        (false, ..) => custom["cacheWrite"]
+            .as_str()
+            .and_then(|value| value.parse::<Decimal>().ok())
+            .and_then(usd)
+            .map_or(
+                RecordedCacheWritePrice::Unknown,
+                RecordedCacheWritePrice::Single,
+            ),
+        // 与计价相同的费率：5 分钟为输入价 1.25 倍，1 小时为 2 倍
+        (true, Some(rate), Some(five), Some(hour)) => {
+            let five_price = rate
+                .checked_mul(5)
+                .map(|value| value / 4)
+                .and_then(per_million);
+            let hour_price = rate.checked_mul(2).and_then(per_million);
+            match (five_price, hour_price) {
+                (Some(five_price), Some(hour_price))
+                    if five != Decimal::ZERO && hour != Decimal::ZERO =>
+                {
+                    RecordedCacheWritePrice::ByTtl {
+                        five_minutes: five_price,
+                        one_hour: hour_price,
+                    }
+                }
+                (_, Some(hour_price)) if hour != Decimal::ZERO => {
+                    RecordedCacheWritePrice::Single(hour_price)
+                }
+                // 只有 5 分钟写入或没有写入时，按目录默认的 5 分钟单价展示
+                (Some(five_price), _) => RecordedCacheWritePrice::Single(five_price),
+                _ => RecordedCacheWritePrice::Unknown,
+            }
+        }
+        _ => RecordedCacheWritePrice::Unknown,
+    };
+    Some(RecordedBillingDetail {
+        long_context_billing_applied: match pricing["band"].as_str() {
+            Some("long_standard" | "long_fast") => Some(true),
+            Some("standard" | "fast") => Some(false),
+            _ => None,
+        },
+        input_amount: usd(amounts.ordinary)?,
+        output_amount: usd(amounts.output)?,
+        cache_read_amount: usd(amounts.read)?,
+        cache_write_amount: usd(amounts.write)?,
+        standard_amount: stored("standard").and_then(usd),
+        input_price_per_million: price("inputTicksPerToken"),
+        output_price_per_million: price("outputTicksPerToken"),
+        cache_read_price_per_million: price("cacheReadTicksPerToken"),
+        cache_write_price,
+        service_tier: pricing["serviceTier"].as_str().map(str::to_owned),
+        tier_multiplier_bps: pricing["speedMultiplierBps"].as_u64(),
+        custom_multiplier_bps: pricing["multiplierBps"].as_u64(),
+    })
 }
 
 /// 历史写入可能混合 5m/1h TTL；采用请求时分项，不能伪造统一写入单价。
@@ -286,30 +454,9 @@ pub(crate) fn recorded_billing_projection(
 
     let breakdown = &recorded["costBreakdown"];
     let pricing = &recorded["pricing"];
-    if recorded["kind"] != "api_equivalent_estimate"
-        || input.total.currency != "USD"
-        || breakdown["currency"] != "USD"
-        || pricing["model"].as_str() != Some(input.upstream_model_id.as_str())
-    {
-        return None;
-    }
-    let amount = |key: &str| breakdown[key].as_str()?.parse::<Decimal>().ok();
-    let total = amount("total")?;
-    if total.canonical() != input.total.amount.as_str() {
-        return None;
-    }
-    let ordinary = amount("input")?;
-    let output = amount("output")?;
-    let read = amount("cacheRead")?;
-    let write = amount("cacheWrite")?;
-    if ordinary
-        .checked_add(output)?
-        .checked_add(read)?
-        .checked_add(write)?
-        != total
-    {
-        return None;
-    }
+    let RecordedAmounts {
+        ordinary, output, ..
+    } = checked_recorded_amounts(input, recorded)?;
     let input_tokens = input.input_tokens?;
     let read_tokens = input.cached_input_tokens.unwrap_or_default();
     let write_tokens = input.cache_write_input_tokens.unwrap_or_default();

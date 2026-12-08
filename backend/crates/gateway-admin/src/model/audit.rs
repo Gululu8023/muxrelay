@@ -139,6 +139,9 @@ impl MutationAuditIntent<'_> {
         AdminAuditEvent {
             result: Default::default(),
             source_ip: context.source_ip,
+            client_ip: context.client_ip,
+            ip_source: context.ip_source.clone(),
+            attempted_username: None,
             id: format!("audit_{}", uuid::Uuid::now_v7().simple()),
             actor_kind,
             actor_admin_user_id,
@@ -228,6 +231,9 @@ pub struct AuditSummary {
     pub config_revision: Option<i64>,
     pub result: AuditResult,
     pub source_ip: Option<String>,
+    pub client_ip: Option<String>,
+    pub ip_source: Option<String>,
+    pub attempted_username: Option<String>,
     pub changed_fields: Vec<String>,
     pub created_at: chrono::DateTime<chrono::Utc>,
 }

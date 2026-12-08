@@ -7,6 +7,7 @@ import { UButton, UEmpty, UInput, UNotice, UPagination, USelect, UTable, UValue 
 import type { TableColumn } from '@/ui'
 import { getGuardRecordPage, getGuardRules } from '@/api/modules/guard'
 import { useRemoteData } from '@/composables/useRemoteData'
+import { usePageScope, usePageState } from '@/composables/usePageCache'
 import { useGuardState, actionLabel, actionTone } from './state'
 import { t, formatDate, formatNumber } from '@/i18n'
 import StatusText from '@/domain/shared/StatusText.vue'
@@ -15,21 +16,28 @@ import ListPanel from '@/patterns/ListPanel.vue'
 import ListToolbar from '@/patterns/ListToolbar.vue'
 import GuardRecordDialog from './GuardRecordDialog.vue'
 const state = useGuardState(), route = useRoute()
-const search = ref(typeof route.query.q === 'string' ? route.query.q : typeof route.query.requestId === 'string' ? route.query.requestId : ''), action = ref(''), mode = ref(''), category = ref('')
-const page = ref(1), pageSize = ref(20), selected = ref<string | null>(null), position = ref(0), pendingPosition = ref<number | null>(null)
+const search = usePageState('guard.records.search', ''), action = usePageState('guard.records.action', ''), mode = usePageState('guard.records.mode', ''), category = usePageState('guard.records.category', '')
+if (typeof route.query.q === 'string') search.value = route.query.q
+else if (typeof route.query.requestId === 'string') search.value = route.query.requestId
+if (typeof route.query.q === 'string' || typeof route.query.requestId === 'string') { action.value = ''; mode.value = ''; category.value = '' }
+if (route.query.action === 'missing') { search.value = ''; action.value = 'missing'; mode.value = ''; category.value = '' }
+const page = usePageState('guard.records.page', 1), pageSize = usePageState('guard.records.size', 20), selected = ref<string | null>(null), position = ref(0), pendingPosition = ref<number | null>(null)
+usePageScope('guard.records', () => JSON.stringify([state.scope.value, route.query.q, route.query.requestId, route.query.action, route.query.start, route.query.end, route.query.at]), page)
 const { query: searchQuery, submit: submitSearch } = useDebouncedSearch(search)
 const recordRange = computed(() => {
+  if (route.query.action === 'missing' && typeof route.query.start === 'string' && typeof route.query.end === 'string' && Number.isFinite(Date.parse(route.query.start)) && Number.isFinite(Date.parse(route.query.end)) && Date.parse(route.query.start) < Date.parse(route.query.end)) return { ...state.query.value, start: route.query.start, end: route.query.end }
   const at = typeof route.query.at === 'string' ? Date.parse(route.query.at) : NaN
   // 从历史请求定位审查记录时使用请求发生时间，不受管理页默认近 24 小时限制。
   return searchQuery.value === route.query.q && Number.isFinite(at)
     ? { ...state.query.value, start: new Date(at - 1000).toISOString(), end: new Date(at + 1000).toISOString() } : state.query.value
 })
-watch([searchQuery, action, mode, category, pageSize, recordRange], () => { page.value = 1; selected.value = null; pendingPosition.value = null }, { flush: 'sync' })
-const { data, loading, error, refresh } = useRemoteData(signal => getGuardRecordPage({ ...recordRange.value, page: page.value, pageSize: pageSize.value, requestId: searchQuery.value.trim() || undefined, action: action.value || undefined, mode: mode.value || undefined, category: category.value || undefined }, { signal, silent: true }))
-const { data: catalog, error: catalogError } = useRemoteData(signal => getGuardRules({ page: 1, pageSize: 1 }, { signal, silent: true }))
+watch([searchQuery, action, mode, category, pageSize, () => state.scope.value], () => { page.value = 1; selected.value = null; pendingPosition.value = null }, { flush: 'sync' })
+const { data, loading, error, refresh } = useRemoteData(signal => getGuardRecordPage({ ...recordRange.value, page: page.value, pageSize: pageSize.value, requestId: searchQuery.value.trim() || undefined, action: action.value || undefined, mode: mode.value || undefined, category: category.value || undefined }, { signal, silent: true }), { cache: 'guard.records', key: () => JSON.stringify([state.scope.value, searchQuery.value, action.value, mode.value, category.value, page.value, pageSize.value, route.query.at, route.query.start, route.query.end]) })
+const { data: catalog, error: catalogError } = useRemoteData(signal => getGuardRules({ page: 1, pageSize: 1 }, { signal, silent: true }), { cache: 'guard.catalog', key: () => 'categories' })
 const rows = computed(() => data.value?.items.map(row => ({ ...row, id: row.requestId })) ?? [])
 const total = ref(0)
-watch(data, value => { if (value) total.value = value.total })
+// 缓存在注册监听前已恢复；立即同步详情总数，换页加载时仍保留上次总数。
+watch(data, value => { if (value) total.value = value.total }, { immediate: true })
 const columns = computed<TableColumn[]>(() => [
   { key: 'startedAt', label: t('console.guard.time'), width: '190px', nowrap: true, kind: 'time' },
   { key: 'key', label: t('console.guard.key'), width: '14%' }, { key: 'model', label: t('console.guard.model'), width: '18%' },

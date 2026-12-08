@@ -222,6 +222,10 @@ pub enum MutationActor {
 pub struct MutationContext {
     /// 网络连接对端地址；系统任务没有来源地址，不信任任意转发头。
     pub source_ip: Option<std::net::IpAddr>,
+    #[serde(default)]
+    pub client_ip: Option<std::net::IpAddr>,
+    #[serde(default)]
+    pub ip_source: Option<String>,
     pub actor: MutationActor,
     pub request_id: String,
 }

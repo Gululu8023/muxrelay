@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ArrowUpCircle, PanelLeft, PanelLeftClose } from '@lucide/vue'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { UIconButton } from '@/ui'
 import { BRAND } from '@/brand/brand'
@@ -23,6 +23,7 @@ const updating = ref(false)
 const { data: version, refresh: refreshVersion } = useRemoteData(signal => getSystemVersion({ signal, silent: true }))
 // 连接提示消费现有 HTTP 观测，不代替系统各组件的健康诊断。
 const { online } = useConnectionState()
+const connectionText = computed(() => t(online.value === undefined ? 'console.system.connectionUnknown' : online.value ? 'console.system.connected' : 'console.system.disconnected'))
 </script>
 <template>
   <aside class="nav" :class="{ 'is-collapsed': collapsed }" :aria-label="t('console.nav.label')">
@@ -42,7 +43,8 @@ const { online } = useConnectionState()
       </div>
     </nav>
     <div class="nav__foot">
-      <div v-if="!collapsed" class="nav__status" :class="{ 'is-bad': online === false, 'is-unknown': online === undefined }" role="status"><i class="nav__dot" /><span class="nav__st">{{ t(online === undefined ? 'console.system.connectionUnknown' : online ? 'console.system.connected' : 'console.system.disconnected') }}</span></div>
+      <!-- 胶囊只放短词（颜色已区分三种状态），完整说明放在 title 与 aria-label，避免长文案把右侧按钮挤出底栏 -->
+      <div v-if="!collapsed" class="nav__status" :class="{ 'is-bad': online === false, 'is-unknown': online === undefined }" role="status" :title="connectionText" :aria-label="connectionText"><i class="nav__dot" /><span class="nav__st">{{ t('console.system.statusShort.' + (online === undefined ? 'unknown' : online ? 'online' : 'offline')) }}</span></div>
       <UIconButton v-else :label="t('console.system.check')" @click="updating = true"><ArrowUpCircle :size="16" /></UIconButton>
       <AccountMenu :collapsed="collapsed" /><LocaleSwitch /><ThemeToggle />
       <button type="button" class="nav__collapse" :aria-label="t(collapsed ? 'console.nav.expand' : 'console.nav.collapse')" @click="emit('toggle')"><PanelLeft v-if="collapsed" :size="16" /><PanelLeftClose v-else :size="16" /></button>
@@ -86,11 +88,12 @@ const { online } = useConnectionState()
 .nav__item.is-active { background: var(--accent-soft); color: var(--accent-text); }
 .nav__label { flex: 1; }
 /* 底栏：状态与操作直接排在一条分隔线下，不再套浅底容器 */
-.nav__foot { display: flex; align-items: center; gap: 4px; margin-top: var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--line); color: var(--text-2); font-size: var(--text-sm); }
+/* 剩余宽度均分到各项之间：状态文案短时按钮均匀散开，文案长时间距自动收紧，不在胶囊后留一大段空白；gap 为最小间距 */
+.nav__foot { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin-top: var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--line); color: var(--text-2); font-size: var(--text-sm); }
 .is-collapsed .nav__foot { flex-direction: column; }
-.nav__st { white-space: nowrap; }
-/* 连通状态胶囊：在线绿、离线红、未知灰 */
-.nav__status { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; margin-right: auto; border-radius: 999px; white-space: nowrap; background: var(--ok-soft); color: var(--ok); font-weight: 600; }
+.nav__st { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 连通状态胶囊：在线绿、离线红、未知灰；允许收缩并省略，任何语言下都不挤出右侧按钮 */
+.nav__status { display: inline-flex; align-items: center; gap: 6px; min-width: 0; height: 26px; padding: 0 10px; border-radius: 999px; white-space: nowrap; background: var(--ok-soft); color: var(--ok); font-weight: 600; }
 .nav__status.is-bad { background: var(--danger-soft); color: var(--danger); }
 .nav__status.is-unknown { background: var(--surface-hover); color: var(--text-3); }
 .nav__dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }

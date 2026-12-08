@@ -14,6 +14,77 @@ use std::{
     time::SystemTime,
 };
 
+#[tokio::test]
+async fn account_pool_quota_error_exposes_retry_contract_without_upstream_status() {
+    use gateway_core::error::{ProviderError, ProviderErrorKind};
+    use gateway_core::upstream::UpstreamSendState;
+    for (delay, expected) in [(0, "1"), (4000000, "4000"), (4000001, "4001")] {
+        let error = ProviderError::new(
+            ProviderErrorKind::AccountPoolQuotaExhausted,
+            UpstreamSendState::NotSent,
+        )
+        .with_retry_after(std::time::Duration::from_millis(delay))
+        .with_retry_prohibited();
+        let response = engine_error(&EngineError::Provider(error));
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(response.headers()["retry-after"], expected);
+        assert_eq!(response.headers()["x-should-retry"], "false");
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(body["error"]["type"], "rate_limit_error");
+        assert_eq!(
+            body["error"]["details"]["error_code"],
+            "account_pool_quota_exhausted"
+        );
+    }
+}
+
+#[test]
+fn account_pool_retry_suppression_is_not_applied_to_other_errors() {
+    let exhausted = gateway_error(&GatewayError::new(
+        GatewayErrorKind::AccountPoolQuotaExhausted,
+        "exhausted",
+    ));
+    assert_eq!(exhausted.headers()["x-should-retry"], "false");
+    assert!(!exhausted.headers().contains_key("retry-after"));
+    for kind in [
+        GatewayErrorKind::AccountPoolUnavailable,
+        GatewayErrorKind::RateLimited,
+        GatewayErrorKind::Timeout,
+    ] {
+        let response = gateway_error(&GatewayError::new(kind, "failed"));
+        assert!(!response.headers().contains_key("x-should-retry"));
+        assert!(!response.headers().contains_key("retry-after"));
+    }
+}
+
+#[tokio::test]
+async fn account_pool_fix_preserves_real_upstream_error_response() {
+    use gateway_core::error::{ClientVisibleUpstreamResponse, ProviderError, ProviderErrorKind};
+    use gateway_core::upstream::UpstreamSendState;
+    let body = Bytes::from_static(
+        br#"{"type":"error","error":{"type":"rate_limit_error","message":"upstream limit"}}"#,
+    );
+    let upstream =
+        ClientVisibleUpstreamResponse::new(429, Some(b"application/json".to_vec()), body.clone())
+            .with_headers(vec![ProviderResponseHeader::new(
+                "retry-after",
+                Bytes::from_static(b"4800"),
+            )]);
+    let error = ProviderError::new(ProviderErrorKind::RateLimited, UpstreamSendState::Sent)
+        .with_status(429)
+        .with_client_visible_upstream_response(upstream);
+    let response = engine_error(&EngineError::Provider(error));
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(response.headers()["retry-after"], "4800");
+    assert!(!response.headers().contains_key("x-should-retry"));
+    assert_eq!(
+        to_bytes(response.into_body(), usize::MAX).await.unwrap(),
+        body
+    );
+}
+
 #[derive(Default)]
 struct StreamState {
     commits: AtomicUsize,

@@ -39,6 +39,8 @@ async fn concurrent_price_edits_preserve_other_models_and_sync_preserves_manual_
     let settings = bundle.admin_ports().settings();
     let context = MutationContext {
         source_ip: None,
+        client_ip: None,
+        ip_source: None,
         actor: MutationActor::System,
         request_id: "pricing-test".to_owned(),
     };
@@ -171,6 +173,8 @@ async fn deleting_pricing_removes_both_layers_and_preserves_other_models_and_fro
     let settings = bundle.admin_ports().settings();
     let context = MutationContext {
         source_ip: None,
+        client_ip: None,
+        ip_source: None,
         actor: MutationActor::System,
         request_id: "pricing-delete-test".to_owned(),
     };
@@ -265,6 +269,8 @@ async fn concurrent_pricing_syncs_merge_selected_changes_and_remove_only_selecte
     let settings = bundle.admin_ports().settings();
     let context = MutationContext {
         source_ip: None,
+        client_ip: None,
+        ip_source: None,
         actor: MutationActor::System,
         request_id: "pricing-selection-test".to_owned(),
     };

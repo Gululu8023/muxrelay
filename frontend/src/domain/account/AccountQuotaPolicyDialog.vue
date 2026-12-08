@@ -6,6 +6,7 @@ import { batchUpdateAccounts, getAccountDetail } from '@/api/modules/accounts'
 import { ApiError } from '@/api/request'
 import { operationError } from '@/utils/errors'
 import { formatDate, t } from '@/i18n'
+import { quotaWindowLabel } from './quotaWindowLabel'
 const props = defineProps<{ account: Account | null }>()
 const emit = defineEmits<{ close: [], saved: [] }>()
 const baseline = ref<Account | null>(null), latest = ref<Account | null>(null), limits = ref<Record<string, string>>({})
@@ -15,7 +16,7 @@ function fill(account: Account) { baseline.value = account; limits.value = Objec
 watch(() => props.account, value => { controller.abort(); controller = new AbortController(); baseline.value = null; latest.value = null; error.value = ''; busy.value = false; loading.value = false; reconcile.value = false; if (value) void load(false) })
 onScopeDispose(() => controller.abort())
 const rows = computed(() => {
-  const labels = new Map((baseline.value?.quota.windows ?? []).filter(window => window.accountWide).map(window => [window.key, window.limitName || window.labelDisplay]))
+  const labels = new Map((baseline.value?.quota.windows ?? []).filter(window => window.accountWide).map(window => [window.key, quotaWindowLabel(window)]))
   for (const key of Object.keys(limits.value)) if (!labels.has(key)) labels.set(key, key)
   return [...labels].map(([key, label]) => ({ key, label }))
 })

@@ -692,8 +692,12 @@ impl ProviderAdmin for OpenAiAdminProvider {
             .load_current_credential(account_id)
             .await
             .map_err(map_store_error)?;
-        let data = CodexCredentialCodec::decode_complete(&current.credential)
-            .map_err(|_| provider_admin_error(ProviderAdminErrorKind::Invalid))?;
+        let data =
+            CodexCredentialCodec::decode_complete(&current.credential).map_err(|source| {
+                // 此处校验的是已存储凭据，失败不能归因于详情请求参数。
+                map_credential_admin_error(CodexCredentialAdminError::InvalidCredential)
+                    .with_source(source)
+            })?;
         let value = match data {
             crate::credential::CodexCredentialData::ApiKey(data) => {
                 serde_json::to_value(data.configuration())

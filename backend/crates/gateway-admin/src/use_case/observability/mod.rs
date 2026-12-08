@@ -1530,65 +1530,87 @@ impl DefaultObservabilityService {
                     self.providers
                         .plan_type_display(provider, record.provider_account_plan_type.as_deref())
                 });
-            let Some(UsageBilling::Total { source, total }) = record.billing.as_ref() else {
-                continue;
-            };
-            if !matches!(source.as_str(), "calculated" | "provider_reported") {
-                continue;
-            }
-            let (Some(provider), Some(upstream_model_id)) = (
+            self.enrich_billing(
+                &mut record.billing,
                 record.provider_kind.as_deref(),
-                record.upstream_model_id.as_ref(),
-            ) else {
-                continue;
-            };
-            let Ok(provider_kind) = ProviderKind::new(provider.to_owned()) else {
-                continue;
-            };
-            let input = ProviderBillingInput {
-                upstream_model_id: upstream_model_id.clone(),
-                service_tier: record.service_tier.clone(),
-                input_tokens: record.input_tokens,
-                output_tokens: record.output_tokens,
-                cached_input_tokens: record.cached_input_tokens,
-                cache_write_input_tokens: record.cache_write_input_tokens,
-                total: total.clone(),
-            };
-            if let Ok(Some(breakdown)) = self.providers.calculated_billing(&provider_kind, &input) {
-                record.billing = Some(UsageBilling::Calculated(Box::new(breakdown)));
+                |total| {
+                    Some(ProviderBillingInput {
+                        upstream_model_id: record.upstream_model_id.clone()?,
+                        service_tier: record.service_tier.clone(),
+                        input_tokens: record.input_tokens,
+                        output_tokens: record.output_tokens,
+                        cached_input_tokens: record.cached_input_tokens,
+                        cache_write_input_tokens: record.cache_write_input_tokens,
+                        total,
+                    })
+                },
+            );
+        }
+    }
+
+    /// 尽力补全单条记录的费用明细：可校验的总额升级为完整分解；已与账本核对的 Provider 原生记录
+    /// 补上展示明细（不按当前价目重算）。非法 Provider kind、缺模型或规则失败时保留原值，只展示总额。
+    fn enrich_billing(
+        &self,
+        billing: &mut Option<UsageBilling>,
+        provider_kind: Option<&str>,
+        input: impl FnOnce(CurrencyCost) -> Option<ProviderBillingInput>,
+    ) {
+        let Some(provider_kind) =
+            provider_kind.and_then(|provider| ProviderKind::new(provider.to_owned()).ok())
+        else {
+            return;
+        };
+        match billing.as_mut() {
+            Some(UsageBilling::Total { source, total })
+                if matches!(source.as_str(), "calculated" | "provider_reported") =>
+            {
+                let Some(input) = input(total.clone()) else {
+                    return;
+                };
+                if let Ok(Some(breakdown)) =
+                    self.providers.calculated_billing(&provider_kind, &input)
+                {
+                    *billing = Some(UsageBilling::Calculated(Box::new(breakdown)));
+                }
             }
+            Some(UsageBilling::Recorded {
+                total,
+                metadata,
+                detail,
+                ..
+            }) => {
+                let Some(input) = input(total.clone()) else {
+                    return;
+                };
+                if let Ok(found) =
+                    self.providers
+                        .recorded_billing_detail(&provider_kind, &input, metadata)
+                {
+                    *detail = found.map(Box::new);
+                }
+            }
+            _ => {}
         }
     }
 
     fn enrich_detail_billing(&self, records: &mut [crate::model::observability::UsageRecord]) {
         for record in records {
-            let Some(UsageBilling::Total { source, total }) = record.billing.as_ref() else {
-                continue;
-            };
-            if !matches!(source.as_str(), "calculated" | "provider_reported") {
-                continue;
-            }
-            let (Some(provider), Some(upstream_model_id)) = (
+            self.enrich_billing(
+                &mut record.billing,
                 record.provider_kind.as_deref(),
-                record.upstream_model_id.as_ref(),
-            ) else {
-                continue;
-            };
-            let Ok(provider_kind) = ProviderKind::new(provider.to_owned()) else {
-                continue;
-            };
-            let input = ProviderBillingInput {
-                upstream_model_id: upstream_model_id.clone(),
-                service_tier: record.service_tier.clone(),
-                input_tokens: record.input_tokens,
-                output_tokens: record.output_tokens,
-                cached_input_tokens: record.cached_input_tokens,
-                cache_write_input_tokens: record.cache_write_input_tokens,
-                total: total.clone(),
-            };
-            if let Ok(Some(breakdown)) = self.providers.calculated_billing(&provider_kind, &input) {
-                record.billing = Some(UsageBilling::Calculated(Box::new(breakdown)));
-            }
+                |total| {
+                    Some(ProviderBillingInput {
+                        upstream_model_id: record.upstream_model_id.clone()?,
+                        service_tier: record.service_tier.clone(),
+                        input_tokens: record.input_tokens,
+                        output_tokens: record.output_tokens,
+                        cached_input_tokens: record.cached_input_tokens,
+                        cache_write_input_tokens: record.cache_write_input_tokens,
+                        total,
+                    })
+                },
+            );
         }
     }
 }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Settings2 } from '@lucide/vue'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { UButton, UNotice } from '@/ui'
 import StatusText from '@/domain/shared/StatusText.vue'
@@ -17,13 +17,14 @@ import PageTabs from '@/patterns/PageTabs.vue'
 import { t } from '@/i18n'
 import { useRemoteData } from '@/composables/useRemoteData'
 import { getGuardCandidates } from '@/api/modules/guard'
-const route = useRoute(), router = useRouter(), { data: settings, error, refresh, query } = createGuardState()
+const route = useRoute(), router = useRouter(), { data: settings, error, refresh, refreshRange, query } = createGuardState()
 const tabs = ['overview', 'records', 'profiles', 'rules', 'learning', 'guide'] as const
 type Tab = (typeof tabs)[number]
 const tab = computed<Tab>({ get: () => tabs.includes(route.query.tab as Tab) ? route.query.tab as Tab : 'overview', set: value => { void router.replace({ query: { tab: value } }) } })
+watch(tab, refreshRange, { flush: 'sync' })
 const config = ref(false), cfgGroup = ref<'local' | 'review' | 'lock' | 'learning'>('local')
 function openConfig(value: 'local' | 'review' | 'lock' | 'learning' = 'local') { cfgGroup.value = value; config.value = true }
-const { data: pending } = useRemoteData(signal => getGuardCandidates({ page: 1, pageSize: 1, status: 'pending', protocol: query.value.protocol }, { signal, silent: true }))
+const { data: pending } = useRemoteData(signal => getGuardCandidates({ page: 1, pageSize: 1, status: 'pending', protocol: query.value.protocol }, { signal, silent: true }), { cache: 'guard.pending', key: () => query.value.protocol })
 </script>
 <template>
   <div class="page-fill">

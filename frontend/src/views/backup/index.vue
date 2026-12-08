@@ -17,13 +17,14 @@ import { createBackup, deleteBackup, getBackupDownloadUrl, getBackupRecords, get
 import type { BackupArtifact, BackupRecord, BackupSettingsView, BackupStatus, BackupTriggerKind, DownloadUrlResult } from '@/api/modules/backups'
 import { ApiError } from '@/api/request'
 import { useRemoteData } from '@/composables/useRemoteData'
+import { usePageState, useSavedSnapshot } from '@/composables/usePageCache'
 import { backupActive, useTaskState } from '@/composables/useTaskState'
 import { useToast } from '@/composables/useToast'
 import { operationError } from '@/utils/errors'
 import { formatDate, formatNumber, t } from '@/i18n'
 
 const toast = useToast(), controller = new AbortController(), options = { signal: controller.signal, silent: true }
-const baseline = ref<BackupSettingsView | null>(null), latest = ref<BackupSettingsView | null>(null)
+const baseline = useSavedSnapshot<BackupSettingsView>('backup.saved'), latest = ref<BackupSettingsView | null>(null)
 const storage = ref({ endpoint: '', region: '', bucket: '', accessKeyId: '', prefix: '', forcePathStyle: false }), secret = ref('')
 const schedule = ref({ scheduleEnabled: false, cronExpression: '0 2 * * *', retentionDays: 0, retentionCount: 0 })
 const toneUse = ACTION_TONE.use, toneDelete = ACTION_TONE.delete
@@ -53,6 +54,7 @@ async function load(check = false) {
   catch (cause) { if (!controller.signal.aborted) error.value = operationError(cause) }
   finally { if (!controller.signal.aborted) loading.value = false }
 }
+if (baseline.value) accept(baseline.value, 'none')
 void load()
 function reconcile(keep: boolean) { if (latest.value) { accept(latest.value, keep ? 'all' : 'none'); error.value = '' } }
 const unknown = (cause: unknown) => !(cause instanceof ApiError && cause.status >= 400 && cause.status < 500 && ![408, 409].includes(cause.status))
@@ -83,7 +85,7 @@ async function probe() {
   finally { if (!controller.signal.aborted) busy.value = false }
 }
 
-const page = ref(1), pageSize = ref(20), status = ref(''), trigger = ref(''), recordBusy = ref(false), recordError = ref(''), uncertain = ref(false), checked = ref(false)
+const page = usePageState('backup.page', 1), pageSize = usePageState('backup.size', 20), status = usePageState('backup.status', ''), trigger = usePageState('backup.trigger', ''), recordBusy = ref(false), recordError = ref(''), uncertain = ref(false), checked = ref(false)
 watch([status, trigger], () => { page.value = 1 })
 let checkRequested = false
 const { data: records, loading: recordsLoading, error: recordsError, refresh } = useRemoteData(signal => {
@@ -93,13 +95,13 @@ const { data: records, loading: recordsLoading, error: recordsError, refresh } =
     if (checking && !signal.aborted && uncertain.value) checked.value = true
     return value
   })
-})
+}, { cache: 'backup.records', key: () => JSON.stringify([page.value, pageSize.value, status.value, trigger.value]) })
 // 摘要独立查询全局最近记录，不能取当前分页；计划以服务端已保存配置为准。
 const { data: summary, error: summaryError, refresh: refreshSummary } = useRemoteData(async signal => {
   const opts = { signal, silent: true }
   const [done, failed, settings] = await Promise.all([getBackupRecords({ page: 1, pageSize: 1, status: 'completed' }, opts), getBackupRecords({ page: 1, pageSize: 1, status: 'failed' }, opts), getBackupSettings(opts)])
   return { done: done.items[0] ?? null, failed: failed.items[0] ?? null, settings }
-})
+}, { cache: 'backup.summary', key: () => 'summary' })
 // 保存、核对或验证后接受的新配置也要同步摘要，不能只等待备份任务变化。
 watch(baseline, refreshSummary)
 const taskState = useTaskState()

@@ -191,6 +191,12 @@ fn capitalize_first(value: &str) -> String {
 pub(crate) fn billing_view(billing: Option<&domain::UsageBilling>) -> Option<BillingView> {
     let billing = billing?;
     match billing {
+        domain::UsageBilling::Recorded {
+            total,
+            metadata,
+            detail: Some(detail),
+            ..
+        } => Some(recorded_billing_view(total, metadata, detail)),
         domain::UsageBilling::Total { source, total }
         | domain::UsageBilling::Recorded { source, total, .. } => Some(BillingView {
             long_context_billing_applied: None,
@@ -251,6 +257,61 @@ pub(crate) fn billing_view(billing: Option<&domain::UsageBilling>) -> Option<Bil
                 )
             },
         }),
+    }
+}
+
+/// Provider 原生记录还原的明细：金额与请求时费率照录，未记录项显示「—」；
+/// 缓存写入混合 TTL 时分别列出 5m/1h 单价，不合成统一单价。
+fn recorded_billing_view(
+    total: &domain::CurrencyCost,
+    metadata: &serde_json::Value,
+    detail: &domain::RecordedBillingDetail,
+) -> BillingView {
+    let price = |value: &Option<domain::CurrencyCost>| {
+        value
+            .as_ref()
+            .map_or_else(|| "—".to_owned(), format_token_price)
+    };
+    let cache_write_price = match &detail.cache_write_price {
+        domain::RecordedCacheWritePrice::Unknown => "—".to_owned(),
+        domain::RecordedCacheWritePrice::Single(price) => format_token_price(price),
+        domain::RecordedCacheWritePrice::ByTtl {
+            five_minutes,
+            one_hour,
+        } => format!(
+            "5m {} · 1h {}",
+            format_token_price(five_minutes),
+            format_token_price(one_hour)
+        ),
+    };
+    let bps = |value: u64| f64::from(u32::try_from(value).unwrap_or(u32::MAX)) / 10_000.0;
+    let multiplier_display = match (detail.tier_multiplier_bps, detail.custom_multiplier_bps) {
+        (Some(tier), Some(10_000)) => format!("{:.2}x", bps(tier)),
+        (Some(tier), Some(custom)) => {
+            format!("档位 {:.2}x · 自定义 {:.4}x", bps(tier), bps(custom))
+        }
+        (None, Some(custom)) => format!("{:.4}x", bps(custom)),
+        (_, None) => "—".to_owned(),
+    };
+    BillingView {
+        long_context_billing_applied: detail.long_context_billing_applied,
+        recorded: Some(metadata.clone()),
+        image: None,
+        input_amount_display: format_money(&detail.input_amount),
+        output_amount_display: format_money(&detail.output_amount),
+        cache_read_amount_display: format_money(&detail.cache_read_amount),
+        cache_write_amount_display: format_money(&detail.cache_write_amount),
+        standard_amount_display: detail
+            .standard_amount
+            .as_ref()
+            .map_or_else(|| "—".to_owned(), format_money),
+        total_amount_display: format_money(total),
+        input_price_display: price(&detail.input_price_per_million),
+        output_price_display: price(&detail.output_price_per_million),
+        cache_read_price_display: price(&detail.cache_read_price_per_million),
+        cache_write_price_display: cache_write_price,
+        service_tier_display: format_service_tier(detail.service_tier.as_deref()),
+        multiplier_display,
     }
 }
 

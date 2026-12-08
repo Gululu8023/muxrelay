@@ -40,7 +40,7 @@ Veil 准备脚本取得固定上游提交并应用仓库补丁，输出到 `.dep
 准备好空的 PostgreSQL、Redis 和实例配置后，在两个终端分别执行：
 
 ~~~bash
-VEIL_SKIP_UI_BUILD=1 cargo +1.99.1 run --manifest-path backend/Cargo.toml -p muxrelay --locked
+VEIL_SKIP_UI_BUILD=1 cargo +1.100.0 run --manifest-path backend/Cargo.toml -p muxrelay --locked
 pnpm --dir frontend dev
 ~~~
 

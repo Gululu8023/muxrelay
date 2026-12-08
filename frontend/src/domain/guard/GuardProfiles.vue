@@ -6,6 +6,7 @@ import type { TableColumn } from '@/ui'
 import { getGuardProfiles, getGuardLocks, releaseGuardLock } from '@/api/modules/guard'
 import type { GuardLocks } from '@/api/modules/guard'
 import { useRemoteData } from '@/composables/useRemoteData'
+import { usePageScope, usePageState } from '@/composables/usePageCache'
 import { useToast } from '@/composables/useToast'
 import { operationError } from '@/utils/errors'
 import { useGuardState } from './state'
@@ -14,7 +15,8 @@ import { fmtRelative } from '@/utils/format'
 import ProviderMark from '@/domain/shared/ProviderMark.vue'
 import ListPanel from '@/patterns/ListPanel.vue'
 import ListToolbar from '@/patterns/ListToolbar.vue'
-const state = useGuardState(), toast = useToast(), view = ref<'profiles' | 'locks'>('profiles'), page = ref(1), pageSize = ref(20)
+const state = useGuardState(), toast = useToast(), view = usePageState<'profiles' | 'locks'>('guard.profiles.view', 'profiles'), page = usePageState('guard.profiles.page', 1), pageSize = usePageState('guard.profiles.size', 20)
+usePageScope('guard.profiles', () => state.scope.value, page)
 const selected = ref<GuardLocks['items'][number] | null>(null), busy = ref(false), mutationError = ref(''), needsCheck = ref(false)
 const controller = new AbortController()
 onScopeDispose(() => controller.abort())
@@ -23,7 +25,7 @@ const { data, loading, error, refresh } = useRemoteData(async signal => {
   void state.asOf.value
   const query = { page: page.value, pageSize: pageSize.value, protocol: state.query.value.protocol }, options = { signal, silent: true }
   return view.value === 'profiles' ? { kind: 'profiles' as const, page: await getGuardProfiles(query, options) } : { kind: 'locks' as const, page: await getGuardLocks(query, options) }
-})
+}, { cache: 'guard.profiles', key: () => JSON.stringify([state.scope.value, view.value, page.value, pageSize.value]) })
 const profileRows = computed(() => data.value?.kind === 'profiles' ? data.value.page.items.map(row => ({ ...row, id: row.key + '/' + row.protocol })) : [])
 const lockRows = computed(() => data.value?.kind === 'locks' ? data.value.page.items.map(row => ({ ...row, lockId: row.id, id: String(row.id) })) : [])
 const profileColumns = computed<TableColumn[]>(() => ['key', 'protocol', 'requests', 'blocked', 'warned', 'upstream_rejections', 'cyber_policy_rejections', 'maximum_score', 'last_seen_at'].map(key => ({ key, label: t('console.guard.profileColumns.' + key), width: key === 'key' ? '18%' : key === 'protocol' ? '12%' : key === 'last_seen_at' ? '110px' : undefined, kind: key === 'last_seen_at' ? 'time' : ['key', 'protocol'].includes(key) ? undefined : 'number' })))
@@ -46,7 +48,6 @@ function check() { selected.value = null; refresh() }
 <template>
   <div class="gp">
     <UNotice v-if="error" tone="danger">{{ error }}</UNotice>
-    <p v-if="data?.kind === 'profiles'" class="faint gp__note">{{ t('console.guard.profileSnapshot', { time: formatDate(data.page.observedAt) }) }}</p>
     <ListPanel>
       <template #toolbar><ListToolbar><template #filters><USegmented v-model="view" :options="[{ value: 'profiles', label: t('console.guard.tabs.profiles') }, { value: 'locks', label: t('console.guard.activeLocks') }]" :aria-label="t('console.guard.tabs.profiles')" /><span class="faint gp__note">{{ t(view === 'profiles' ? 'console.guard.profilesHint' : 'console.guard.locksHint') }}</span></template></ListToolbar></template>
       <UTable v-if="view === 'profiles'" :rows="profileRows" :columns="profileColumns" :loading="loading" :interactive="false">

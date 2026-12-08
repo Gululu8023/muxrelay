@@ -357,6 +357,8 @@ fn create_command(key: Option<&str>) -> CreateClientKey {
 fn mutation_context() -> MutationContext {
     MutationContext {
         source_ip: None,
+        client_ip: None,
+        ip_source: None,
         actor: MutationActor::System,
         request_id: "custom-key-test".to_owned(),
     }

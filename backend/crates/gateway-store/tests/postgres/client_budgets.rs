@@ -67,6 +67,8 @@ pub(super) async fn status(database: &TestDatabase, key: &str) -> ClientBudgetSt
 pub(super) fn context() -> MutationContext {
     MutationContext {
         source_ip: None,
+        client_ip: None,
+        ip_source: None,
         actor: MutationActor::System,
         request_id: "budget-test".to_owned(),
     }

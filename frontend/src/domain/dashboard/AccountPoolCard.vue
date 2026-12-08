@@ -98,8 +98,9 @@ const full = computed(() => pct.value !== null && pct.value >= 100)
 .pc__val small { font-size: var(--text-xs); }
 
 .pc__counts { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-2); }
-/* 状态面板：用各自状态色的淡底，图标与数字着状态色，一眼按颜色找到异常；不再用灰底（灰底会吃掉淡彩色） */
-.pc__counts > div { --c: var(--text-3); display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 10px; padding: 10px var(--space-3); border-radius: var(--radius-md); background: color-mix(in srgb, var(--c) 9%, var(--surface)); border: 1px solid color-mix(in srgb, var(--c) 22%, var(--surface)); }
+/* 状态面板：用各自状态色的色块底（--stat-mix，浅 20% / 深 28%，按主题取值），图标与数字着状态色，一眼按颜色找到异常；
+   不再用灰底（灰底会吃掉淡彩色），也不用写死比例（深色主题需要更高比例才看得出） */
+.pc__counts > div { --c: var(--text-3); display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 10px; padding: 10px var(--space-3); border-radius: var(--radius-md); background: color-mix(in srgb, var(--c) var(--stat-mix), var(--surface)); border: 1px solid color-mix(in srgb, var(--c) var(--cmix-border), var(--surface)); }
 .pc__counts > div.is-ok { --c: var(--ok-solid); }
 .pc__counts > div.is-warn { --c: var(--warn-solid); }
 .pc__counts > div.is-info { --c: var(--info-solid); }

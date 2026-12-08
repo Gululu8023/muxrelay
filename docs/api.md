@@ -825,6 +825,16 @@ veil 未就绪时，有效 Claude 推理、计数、目录、诊断与后台请�
 
 Claude 使用原生 Messages/count_tokens 终端，保持 JSON/SSE 的协议语义和一次性响应恢复。
 
+账号级限额在尚未交付内容且允许安全重放时触发内部换号；仍有可用账号时立即继续调度，
+失败账号的长 `Retry-After` 不延迟其他账号，也不进入换号成功的响应。
+本地调度确认本次请求范围内所有账号额度均耗尽时，返回 `429 rate_limit_error`，
+`error.details.error_code` 为 `account_pool_quota_exhausted`，并附 `x-should-retry: false`。
+已知恢复时间时附以秒向上取整的 `Retry-After`（最少 1 秒），表示预计可重试时间，不能保证额度已恢复；
+未知时省略。其他本地账号池不可用返回 `503 api_error` 和 `account_pool_unavailable`，
+已知冷却时间仍附等待提示，但不附停止重试头。换号预算耗尽、请求级错误和已开始输出的失败
+保持各自终态语义，不推断为全池额度耗尽。客户端是否遵循停止重试头由其实现决定。
+请求记录将上述本地账号池拒绝归为网关错误，不伪造上游 HTTP 状态码。
+
 Messages 和 count_tokens 保留原始 query 的编码、顺序与重复参数，固定转发到各自上游端点。
 本次支持原生 HTTP JSON/SSE 与 Messages Thread；不提供透明 tunnel，也不将 Responses WebSocket 转成 Claude。
 
@@ -2112,7 +2122,7 @@ Claude 与审查配置不属于通用设置更新，使用以下管理员接口�
 
 - `GET /api/admin/audit`：必填 `page`、`pageSize`（1–100）；可选 `actor`、`action`、`entityKind`、`entityRef`、`requestId`、`result`、`start`、`end`。
 - 文本字段精确匹配；`result` 为 `succeeded / failed / conflict`。时间须带时区，范围为 `[start, end)`；服务端按 `createdAt DESC, id DESC` 稳定分页，计数与页内容共用一个语句快照。
-- 返回 `{items,total,page,pageSize,entityKinds}`，列表包含事件 ID、操作者类型与标识、请求 ID、动作、对象类型及标识、配置版本、结果、连接对端 IP、涉及字段名和创建时间。`entityKinds` 的完整历史类别最多缓存 60 秒，本页出现的新类别立即加入；缓存不参与记录计数和分页。
+- 返回 `{items,total,page,pageSize,entityKinds}`，列表包含事件 ID、操作者类型与标识、请求 ID、动作、对象类型及标识、配置版本、结果、涉及字段名和创建时间。`sourceIp` 保留连接对端语义；`clientIp` 和 `ipSource` 分别为可信边界解析的客户端地址及来源（`peer/x-forwarded-for/x-real-ip/cf-connecting-ip`），历史未采集时为 null。失败登录另提供 `attemptedUsername`，不授予认证身份；未采集、超过 128 字节或含控制字符的输入不记录该字段。搜索匹配尝试用户名和两种 IP。`entityKinds` 的完整历史类别最多缓存 60 秒，本页出现的新类别立即加入；缓存不参与记录计数和分页。
 - `GET /api/admin/audit/{id}` 按需读取详情，在摘要字段之外返回 `beforeValues / afterValues`。无记录返回 404；不根据当前配置补造历史值。
 
 字段差异来自服务端静态白名单，同业务写入事务保存。账号和 Key 批量写入、导入及定价变更按对象单独记录；金额保持十进制字符串。凭据、代理认证地址、隐私规则正文与映射、学习证据不进入差异。没有安全差异不等于操作没有执行。来源 IP 只取服务端连接对端，不信任客户端转发头；未观测时为 null。
@@ -2334,7 +2344,7 @@ Chat Completions 和 Responses 通过原生 OpenAI Provider 选号时，缺少�
 | `GET` | `/api/admin/settings/pricing` | 必填 `page/pageSize`，可选 `provider/search/source`；返回精简 `items/total/page/pageSize/configRevision/syncedAt/providers` |
 | `GET` | `/api/admin/settings/pricing/model` | 必填 `provider/model`；返回合并后全档位 `pricing`、`sourcePricing`、`override`、`deletable` 与 `configRevision`，不存在 404 |
 | `POST` | `/api/admin/settings/pricing/update` | `{ configRevision, provider, models, change }`，成功返回 `{ saved: true, configRevision }` |
-| `POST` | `/api/admin/settings/pricing/sync/preview` | `{ query: {page,pageSize,provider?,search?}, preview? }`；返回 `preview: {prices,skipped}`、分页差异 `items/total/page/pageSize` 与 `configRevision`，不写入配置 |
+| `POST` | `/api/admin/settings/pricing/sync/preview` | `{ query: {page,pageSize,provider?,search?}, preview? }`；返回 `preview: {prices,skipped}`、分页差异 `items/total/page/pageSize`、完整可选名单 `selectable: [{id,provider,model}]` 与 `configRevision`，不写入配置 |
 | `POST` | `/api/admin/settings/pricing/sync` | `{ configRevision, preview: { prices, skipped }, models: { openai: ["gpt-5.4"] } }`；成功返回 `{ saved: true, configRevision }` |
 
 价目使用 `Provider → 精确上游模型 ID → { multiplierBps, bands }` 的映射。优先级为人工覆盖、已同步价目、
@@ -2383,7 +2393,9 @@ MuxRelay 的 Ultrafast 内置价固定为对应标准价的 6 倍，长上下文
 
 所有写入均在配置行锁下核对 `configRevision`，过期返回 409。一批更新原子提交并写审计，不覆盖未选中的模型。新前端批量操作逐项提交并沿返回版本推进，明确展示成功、失败、未知和未执行；遇到版本冲突或结果未知后停止后续项。未知字段、错误类型和非法价格字符串等 JSON 合同错误
 返回 422；Provider、模型 ID、批量数量、倍率上限和不支持的档位等业务校验错误返回 400。
-同步预览可携带首次返回的 `preview` 翻页，服务端对全量差异筛选再分页；列表差异包含原／新来源价格及是否已有人工覆盖。该预览不是可信写入凭证，提交时仍重新获取来源并比较。
+同步预览可携带首次返回的 `preview` 翻页，服务端对全量差异筛选再分页；列表差异包含原／新来源价格及是否已有人工覆盖。`selectable` 使用同一筛选集合生成并排除人工覆盖项，支持跨页全选；提交上限仍为 10000 项。差异中的 null 来源表示尚未同步或将移除来源价，不表示模型当前有效价格未知。该预览不是可信写入凭证，提交时仍重新获取来源并比较。
+
+列表 `cacheWritePrices` 展示当前标准档未乘倍率的实际写入单价：统一价用 `unified`，按 TTL 计价用 `fiveMinutes/oneHour`，不适用字段为 null。Provider 与实际计费共用规则，不按价格来源标签推算；倍率覆盖本身不会把 Anthropic 的 TTL 价变成统一写入价。
 models.dev 同步只导入可表示为当前文本 Token 计价的 OpenAI/Anthropic 模型；不完整价格、其他输出模态及
 不匹配的上下文梯度在 `skipped` 中返回 `provider/model`。确认会重新抓取价目；若与预览不同返回 400，
 需重新预览。来源不可用返回 502，已有价目保持不变。`preview` 必须原样提交，`models` 按 Provider
@@ -2976,6 +2988,7 @@ Provider metadata 分别保留 `requestedServiceTier` 与 `upstreamServiceTier` 
 Anthropic 请求的 `metadata.billingKind` 为 `api_equivalent_estimate`，`rawUsage` 保存原始计数、缓存 TTL 细分及已知服务档位、速度枚举，
 `pricing` 保存当次计价依据，`costBreakdown` 保存同精度费用项。输入总量包含普通输入及缓存读写；独立 total_tokens 未报告时保持未知。
 5 分钟／1 小时混合写入不投影为单一官方单价，附加工具费或未知速度价目无法确认时不生成完整总费用；订阅剩余额度另从真实窗口观测
+请求列表与详情的 `billing` 展示字段由这份记录还原：金额取 `costBreakdown`，单价取 `pricing` 中的当次费率，倍率单列；混合 TTL 写入时 `cacheWritePriceDisplay` 分别列出 5m／1h 单价。记录与账本总额不符或字段不全时各项为 `—`，只展示总额，不按当前价目重算。
 
 ## 11. 版本、更新与重启
 

@@ -13,6 +13,16 @@ export function requestColumns(): TableColumn[] {
   }))
 }
 export type RequestSort = UsageSort
+// 只认调度器明确记录的本地账号池错误；429 和缺少 accountId 都不能证明账号池耗尽。
+export function accountPoolFailure(record: Pick<UsageListRecord, 'errorKind'> | null | undefined) {
+  if (record?.errorKind === 'account_pool_quota_exhausted') return 'quota'
+  if (record?.errorKind === 'account_pool_unavailable') return 'unavailable'
+  return null
+}
+export function accountPoolHint(record: Pick<UsageListRecord, 'errorKind'> | null | undefined) {
+  const failure = accountPoolFailure(record)
+  return failure ? t('console.requests.accountPool.' + failure + 'Hint') : null
+}
 // 账本已将 Anthropic 普通输入和缓存读写归一化为总输入；缓存是子集，不能再次相加。
 export function cacheRate(row: UsageListRecord) {
   const { inputTokens, cachedInputTokens } = row.tokenDetails

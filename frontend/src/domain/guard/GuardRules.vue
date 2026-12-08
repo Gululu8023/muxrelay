@@ -8,13 +8,14 @@ import { getGuardCandidates, getGuardRules, getGuardSettings, saveGuardSettings 
 import type { GuardPolicy } from '@/api/modules/guard'
 import { operationError } from '@/utils/errors'
 import { useRemoteData } from '@/composables/useRemoteData'
+import { usePageState } from '@/composables/usePageCache'
 import { useToast } from '@/composables/useToast'
 import { useGuardState } from './state'
 import { t, formatNumber } from '@/i18n'
 import ListPanel from '@/patterns/ListPanel.vue'
 import ListToolbar from '@/patterns/ListToolbar.vue'
 import GuardCandidateDialog from './GuardCandidateDialog.vue'
-const state = useGuardState(), toast = useToast(), search = ref(''), category = ref(''), source = ref(''), page = ref(1), pageSize = ref(20)
+const state = useGuardState(), toast = useToast(), search = usePageState('guard.rules.search', ''), category = usePageState('guard.rules.category', ''), source = usePageState('guard.rules.source', ''), page = usePageState('guard.rules.page', 1), pageSize = usePageState('guard.rules.size', 20)
 const candidate = ref<number | null>(null), busy = ref(false), actionError = ref(''), needsCheck = ref(false), controller = new AbortController()
 onScopeDispose(() => controller.abort())
 const { query: searchQuery, submit: submitSearch } = useDebouncedSearch(search)
@@ -24,7 +25,7 @@ const { data, loading, error, refresh } = useRemoteData(async signal => {
   const value = await getGuardRules({ page: page.value, pageSize: pageSize.value, search: searchQuery.value.trim() || undefined, category: category.value || undefined, source: source.value || undefined }, { signal, silent: true })
   if (!signal.aborted) needsCheck.value = false
   return value
-})
+}, { cache: 'guard.rules', key: () => JSON.stringify([searchQuery.value, category.value, source.value, page.value, pageSize.value]) })
 const columns = computed<TableColumn[]>(() => [
   { key: 'name', label: t('console.guard.ruleFields.name'), width: '34%' },
   { key: 'category', label: t('console.guard.ruleFields.category'), width: '120px', kind: 'tag' },
@@ -91,7 +92,7 @@ async function editMetadata(row: GuardPolicy['rules'][number]) {
 .gr__chip { display: inline-flex; align-items: center; height: 22px; padding: 0 9px; border-radius: var(--radius-pill); font-size: var(--text-xs); font-weight: 600; white-space: nowrap; background: var(--tint-bg); color: var(--tint-fg); }
 .gr__chip.is-neutral { background: var(--surface-2); color: var(--text-2); }
 .gr__weight { display: inline-flex; align-items: center; justify-content: flex-end; gap: 8px; }
-.gr__bar { display: block; width: 56px; height: 4px; border-radius: 2px; background: var(--surface-2); overflow: hidden; }
+.gr__bar { display: block; width: 56px; height: 4px; border-radius: 2px; background: var(--progress-track); overflow: hidden; }
 .gr__bar > i { display: block; height: 100%; background: var(--accent); }
 .rules { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: var(--space-3); }
 </style>

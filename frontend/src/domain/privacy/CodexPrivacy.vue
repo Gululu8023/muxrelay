@@ -11,6 +11,7 @@ import { ApiError } from '@/api/request'
 import { operationError } from '@/utils/errors'
 import { useToast } from '@/composables/useToast'
 import { t } from '@/i18n'
+import { usePageState, useSavedSnapshot } from '@/composables/usePageCache'
 import ListPanel from '@/patterns/ListPanel.vue'
 import ListToolbar from '@/patterns/ListToolbar.vue'
 import PrivacyStatusBar from './PrivacyStatusBar.vue'
@@ -20,13 +21,15 @@ import { presets, createPreset } from './presets'
 import BulkBar from '@/patterns/BulkBar.vue'
 import StatusText from '@/domain/shared/StatusText.vue'
 import ConfigPublicationStatus from '@/domain/shared/ConfigPublicationStatus.vue'
-const toast = useToast(), draft = ref<CodexPrivacyPolicy | null>(null), baseline = ref<PrivacySettings | null>(null), latest = ref<PrivacySettings | null>(null)
+const props = withDefaults(defineProps<{ active?: boolean }>(), { active: true })
+const baseline = useSavedSnapshot<PrivacySettings>('privacy.saved')
+const toast = useToast(), draft = ref<CodexPrivacyPolicy | null>(baseline.value ? JSON.parse(JSON.stringify(baseline.value.policy)) : null), latest = ref<PrivacySettings | null>(null)
 const loading = ref(false), saving = ref(false), error = ref(''), blocked = ref(false), editor = ref(false), rule = ref<PrivacyRule | null>(null)
 const trying = ref(false), previewing = ref(false), sample = ref(''), preview = ref<PrivacyPreviewResult | null>(null), previewError = ref('')
 let controller = new AbortController(), previewController = new AbortController()
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value))
 const changed = computed(() => !!draft.value && !!baseline.value && JSON.stringify(draft.value) !== JSON.stringify(baseline.value.policy))
-const search = ref(''), status = ref('all'), page = ref(1), pageSize = ref(20), selected = ref(new Set<string>())
+const search = usePageState('privacy.search', ''), status = usePageState('privacy.status', 'all'), page = usePageState('privacy.page', 1), pageSize = usePageState('privacy.size', 20), selected = ref(new Set<string>())
 const filtering = computed(() => search.value.trim() !== '' || status.value !== 'all')
 watch([search, status, pageSize], () => { page.value = 1; selected.value.clear() }, { flush: 'sync' })
 // 草稿最多 32 步；筛选无需把整份规则和替换值发送回服务端。
@@ -55,19 +58,25 @@ function apply(value: PrivacySettings) { selected.value.clear(); baseline.value 
 async function load(check = false) {
   if (loading.value || saving.value) return
   const signal = controller.signal; loading.value = true; error.value = ''
-  try { const result = await getPrivacySettings({ signal, silent: true }); if (!signal.aborted) { if (check) latest.value = result; else apply(result) } }
+  try { const result = await getPrivacySettings({ signal, silent: true }); if (!signal.aborted) {
+    if (check || changed.value || editor.value) {
+      if (check || result.revision !== baseline.value?.revision) { latest.value = result; blocked.value = true }
+    } else apply(result)
+  } }
   catch (cause) { if (!signal.aborted) error.value = operationError(cause) }
   finally { if (!signal.aborted) loading.value = false }
 }
-onMounted(() => { void load() })
+onMounted(() => { if (props.active) void load() })
+watch(() => props.active, active => { if (active) void load() })
 onScopeDispose(() => { controller.abort(); previewController.abort(); sample.value = ''; preview.value = null })
-// query 标签切换也会卸载本组件，需要与离开页面使用同一份草稿保护。
+// 分区切换也先确认草稿；后台重读只能更新基线或待核对版本，不能覆盖编辑内容。
 const { confirm } = useConfirm()
 async function confirmLeave() { return !saving.value && ((!changed.value && !editor.value) || await confirm(t('console.privacy.unsaved'))) }
 onBeforeRouteLeave(confirmLeave)
 onBeforeRouteUpdate(to => to.query.tab !== 'claude' || confirmLeave())
 async function save() {
-  if (!draft.value || !baseline.value || saving.value || blocked.value || editor.value) return
+  // 缓存恢复后可继续编辑，但读取与保存必须互斥，防止旧查询覆盖刚保存的配置。
+  if (!draft.value || !baseline.value || loading.value || saving.value || blocked.value || editor.value) return
   const signal = controller.signal; saving.value = true; error.value = ''
   try {
     const result = await savePrivacySettings({ revision: baseline.value.revision, policy: clone(draft.value) }, { signal, silent: true })
@@ -132,7 +141,7 @@ onScopeDispose(()=>clearTimeout(previewTimer))
       <div v-if="latest"><p>{{ t('console.privacy.version', { version: latest.revision }) }}</p><pre>{{ JSON.stringify(latest.policy, null, 2) }}</pre><UButton @click="reconcile(false)">{{ t('console.group.useLatest') }}</UButton><UButton @click="reconcile(true)">{{ t('console.group.keepDraft') }}</UButton></div>
     </div>
     <template v-if="draft">
-    <Transition name="pbar"><div v-if="changed" class="cp__bar" role="region" :aria-label="t('console.settings.changed')">{{ t('console.privacy.v782aa86dfe') }} {{ totalSteps }} / {{ MAX_STEPS }} {{ t('console.privacy.va621b7cd7a') }}<div class="cp__ba"><UButton variant="ghost" :disabled="saving" @click="draft = clone(baseline!.policy)">{{ t('console.privacy.v926a50b98e') }}</UButton><UButton variant="primary" :loading="saving" :disabled="blocked || editor" @click="save">{{ t('console.privacy.v991bb7cfe5') }}</UButton></div></div></Transition>
+    <Transition name="pbar"><div v-if="changed" class="cp__bar" role="region" :aria-label="t('console.settings.changed')">{{ t('console.privacy.v782aa86dfe') }} {{ totalSteps }} / {{ MAX_STEPS }} {{ t('console.privacy.va621b7cd7a') }}<div class="cp__ba"><UButton variant="ghost" :disabled="saving" @click="draft = clone(baseline!.policy)">{{ t('console.privacy.v926a50b98e') }}</UButton><UButton variant="primary" :loading="saving" :disabled="loading || blocked || editor" @click="save">{{ t('console.privacy.v991bb7cfe5') }}</UButton></div></div></Transition>
     <!-- 状态条放控制整个规则列表的全局设置；规则数只在列表标题显示一次，步骤用量接近上限时转警告色 -->
     <PrivacyStatusBar>
       <label class="cp__item"><b>{{ t('console.privacy.enabled') }}</b><USwitch v-model="draft.enabled" :disabled="saving" :label="t('console.privacy.enabled')" /></label>
@@ -162,8 +171,9 @@ onScopeDispose(()=>clearTimeout(previewTimer))
         </BulkBar>
       </template>
 
+      <!-- 已恢复的规则在后台刷新期间继续显示，不重新切换为首次加载的骨架屏。 -->
       <UTable
-        :columns="columns" :rows="visibleRules" :loading="loading" selectable
+        :columns="columns" :rows="visibleRules" :loading="loading && !baseline" selectable
         :selected="selected" :all-selected="allSelected" :some-selected="someSelected"
         expandable :expanded="expanded" @row-click="r => toggleExpand(r.id)" @toggle-expand="toggleExpand" @toggle="toggle" @toggle-all="toggleAll"
       >

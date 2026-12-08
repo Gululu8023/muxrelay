@@ -27,6 +27,9 @@ async fn control_plane_replacement_commits_one_writer_per_revision_and_preserves
         audit: AdminAuditEvent {
             result: Default::default(),
             source_ip: None,
+            client_ip: None,
+            ip_source: None,
+            attempted_username: None,
             before_values: Default::default(),
             after_values: Default::default(),
             id: id.into(),

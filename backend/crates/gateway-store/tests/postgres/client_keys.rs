@@ -38,6 +38,8 @@ async fn custom_keys_persist_exactly_and_keep_short_keys_masked() {
         PgAdminClientKeyStore::new(database.pool.clone(), super::observability_query_budget());
     let context = MutationContext {
         source_ip: None,
+        client_ip: None,
+        ip_source: None,
         actor: MutationActor::System,
         request_id: "custom-key-test".to_owned(),
     };
@@ -107,6 +109,8 @@ async fn duplicate_custom_keys_conflict_atomically_without_extra_audits() {
         PgAdminClientKeyStore::new(database.pool.clone(), super::observability_query_budget());
     let context = MutationContext {
         source_ip: None,
+        client_ip: None,
+        ip_source: None,
         actor: MutationActor::System,
         request_id: "duplicate-test".to_owned(),
     };
@@ -179,6 +183,8 @@ async fn client_key_names_are_checked_atomically_on_create_and_rename() {
         PgAdminClientKeyStore::new(database.pool.clone(), super::observability_query_budget());
     let context = MutationContext {
         source_ip: None,
+        client_ip: None,
+        ip_source: None,
         actor: MutationActor::System,
         request_id: "duplicate-name-test".to_owned(),
     };
@@ -753,6 +759,8 @@ async fn key_profile_override_roundtrips_and_explicit_clear_restores_inheritance
         PgAdminClientKeyStore::new(database.pool.clone(), super::observability_query_budget());
     let context = MutationContext {
         source_ip: None,
+        client_ip: None,
+        ip_source: None,
         actor: MutationActor::System,
         request_id: "profile-test".to_owned(),
     };

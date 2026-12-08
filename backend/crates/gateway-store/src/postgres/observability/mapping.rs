@@ -807,6 +807,8 @@ fn restore_recorded_billing(
             source: source.clone(),
             total: total.clone(),
             metadata,
+            // 展示明细需要 Provider 解析原生记录，由管理用例补全
+            detail: None,
         });
     }
     billing

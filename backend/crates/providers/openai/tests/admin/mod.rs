@@ -715,6 +715,8 @@ async fn openai_admin_provider_persists_the_full_pending_envelope_and_binds_owne
     .expect("OpenAI bundle");
     let start_context = MutationContext {
         source_ip: None,
+        client_ip: None,
+        ip_source: None,
         actor: MutationActor::AdminSession {
             admin_user_id: "admin-owner".to_owned(),
         },
@@ -775,6 +777,8 @@ async fn openai_admin_provider_persists_the_full_pending_envelope_and_binds_owne
             settings: None,
             context: MutationContext {
                 source_ip: None,
+                client_ip: None,
+                ip_source: None,
                 actor: MutationActor::AdminSession {
                     admin_user_id: "different-owner".to_owned(),
                 },
@@ -821,6 +825,8 @@ async fn oauth_connection_failures_preserve_safe_diagnostics_and_release_the_cla
         .unwrap();
         let context = MutationContext {
             source_ip: None,
+            client_ip: None,
+            ip_source: None,
             actor: MutationActor::System,
             request_id: "oauth-connection-failure".to_owned(),
         };
@@ -927,6 +933,8 @@ async fn openai_reauthorization_pending_payload_reuses_the_account_installation_
     .expect("OpenAI bundle");
     let context = MutationContext {
         source_ip: None,
+        client_ip: None,
+        ip_source: None,
         actor: MutationActor::AdminApiKey,
         request_id: "request-pending-reauth".to_owned(),
     };

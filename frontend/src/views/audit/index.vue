@@ -16,21 +16,24 @@ import StatusText from '@/domain/shared/StatusText.vue'
 import { getAuditDetail, getAuditEvents } from '@/api/modules/audit'
 import type { AuditResult, AuditSummary } from '@/api/modules/audit'
 import { useRemoteData } from '@/composables/useRemoteData'
+import { usePageScope, usePageState } from '@/composables/usePageCache'
 import { i18n, t } from '@/i18n'
 import { fmtDateTime } from '@/utils/format'
 
-const { query: timeQuery } = useTimeRange()
-const page = ref(1), pageSize = ref(20), selectedId = ref<string | null>(null)
-const search = ref(''), category = ref(''), result = ref<'' | AuditResult>('')
+const { query: timeQuery, resourceKey } = useTimeRange()
+const page = usePageState('audit.page', 1), pageSize = usePageState('audit.size', 20), selectedId = ref<string | null>(null)
+usePageScope('audit', resourceKey, page)
+const search = usePageState('audit.search', ''), category = usePageState('audit.category', ''), result = usePageState<'' | AuditResult>('audit.result', '')
 const { query: searchQuery, submit: submitSearch } = useDebouncedSearch(search)
-watch([searchQuery, category, result, pageSize, timeQuery], () => { page.value = 1; selectedId.value = null }, { flush: 'sync' })
+watch([searchQuery, category, result, pageSize, resourceKey], () => { page.value = 1; selectedId.value = null }, { flush: 'sync' })
 const columns = computed<TableColumn[]>(() => [
-  { key: 'createdAt', label: t('console.audit.fields.createdAt'), width: '190px', nowrap: true, kind: 'time' },
-  { key: 'actorRef', label: t('console.audit.fields.actorRef'), width: '110px' },
-  { key: 'action', label: t('console.audit.fields.action'), width: '24%' },
-  { key: 'entityKind', label: t('console.audit.fields.entityKind'), width: '110px', kind: 'tag' },
-  { key: 'entityRef', label: t('console.audit.fields.entityRef'), width: '30%' },
-  { key: 'result', label: t('console.audit.fields.result'), width: '110px' },
+  { key: 'createdAt', label: t('console.audit.fields.createdAt'), width: '180px', nowrap: true, kind: 'time' },
+  { key: 'actorRef', label: t('console.audit.fields.actorRef'), width: '152px' },
+  { key: 'clientIp', label: t('console.audit.fields.originIp'), width: '176px' },
+  { key: 'action', label: t('console.audit.fields.action'), width: '184px' },
+  { key: 'result', label: t('console.audit.fields.result'), width: '88px' },
+  { key: 'entityKind', label: t('console.audit.fields.entityKind'), width: '104px', kind: 'tag' },
+  { key: 'entityRef', label: t('console.audit.fields.entityRef'), width: '240px' },
 ])
 const tones = { succeeded: 'ok', failed: 'danger', conflict: 'warn' } as const
 const categoryTint: Record<string, string> = { provider_account: 'tint-blue', client_api_key: 'tint-purple', outbound_proxy: 'tint-green', account_group: 'tint-cyan', prompt_guard_candidate: 'tint-orange', prompt_guard_lock: 'tint-orange' }
@@ -40,6 +43,7 @@ function label(kind: 'categories' | 'actions' | 'actors' | 'changeFields' | 'val
   return i18n.global.te(key) ? t(key) : value
 }
 function actor(row: AuditSummary) {
+  if (row.actorKind === 'anonymous' && row.attemptedUsername) return row.attemptedUsername
   // 只翻译身份类型；管理员名称及未知标识保留原值，完整审计标识仍可悬停核对。
   if (row.actorKind === 'admin_session' && row.actorRef.startsWith('admin:')) return row.actorRef.slice(6)
   if (['anonymous', 'admin_api_key', 'system'].includes(row.actorRef)) return label('actors', row.actorRef)
@@ -49,13 +53,13 @@ function entity(row: AuditSummary) {
   if (row.entityKind === 'admin_session' && row.entityRef === 'login') return label('actions', 'admin.login')
   return row.entityRef
 }
-const { data: bounds, loading: boundsLoading, error: boundsError, refresh: refreshBounds } = useRemoteData(signal => getTimeRange(timeQuery.value, { signal, silent: true }))
+const { data: bounds, loading: boundsLoading, pending: boundsPending, error: boundsError, refresh: refreshBounds } = useRemoteData(signal => getTimeRange(timeQuery.value, { signal, silent: true }), { cache: 'audit.bounds', key: resourceKey })
 const { data, loading, error, refresh } = useRemoteData(signal => {
   // 同一时间选择只解析一次；翻页、搜索和排序复用服务端边界。
   const params = { page: page.value, pageSize: pageSize.value, search: searchQuery.value.trim() || undefined, entityKind: category.value || undefined, result: result.value || undefined }
   if (!bounds.value) return Promise.resolve(null)
   return getAuditEvents({ ...params, start: bounds.value.start, end: bounds.value.end }, { signal, silent: true })
-})
+}, { cache: 'audit.records', key: () => JSON.stringify([resourceKey(), page.value, pageSize.value, searchQuery.value, category.value, result.value]), enabled: () => !boundsPending.value && !!bounds.value })
 const position = ref(0), pendingPosition = ref<number | null>(null)
 const summary = computed(() => data.value?.items.find(row => row.id === selectedId.value) ?? null)
 function open(id: string) { selectedId.value = id; position.value = data.value?.items.findIndex(row => row.id === id) ?? 0 }
@@ -64,9 +68,9 @@ const facts = computed(() => {
   const row = detail.value
   if (!row) return []
   // 两列排布：成对的短字段在前，较长的标识独占一行放最后。
-  return ['actorRef', 'actorKind', 'entityKind', 'entityRef', 'sourceIp', 'configRevision', 'requestId', 'id'].map(key => ({
+  return ['actorRef', 'actorKind', 'attemptedUsername', 'entityKind', 'entityRef', 'clientIp', 'sourceIp', 'ipSource', 'configRevision', 'requestId', 'id'].map(key => ({
     key, label: t('console.audit.fields.' + key), value: row[key as keyof typeof row],
-    text: key === 'actorRef' ? actor(row) : key === 'actorKind' ? label('actors', row.actorKind) : key === 'entityKind' ? label('categories', row.entityKind) : key === 'entityRef' ? entity(row) : display(row[key as keyof typeof row]),
+    text: key === 'actorRef' ? actor(row) : key === 'actorKind' ? label('actors', row.actorKind) : key === 'entityKind' ? label('categories', row.entityKind) : key === 'entityRef' ? entity(row) : key === 'ipSource' && row.ipSource === 'peer' ? t('console.audit.directPeer') : display(row[key as keyof typeof row]),
   }))
 })
 // 副标题只放时间；操作者、对象等在下方事件信息里各出现一次，不在副标题、摘要条和标签页间重复。
@@ -112,7 +116,8 @@ watch(data, value => { if (value && pendingPosition.value !== null) { position.v
   </template></ListToolbar></template>
   <UTable :columns="columns" :rows="data?.items ?? []" :loading="loading || boundsLoading" @row-click="row => open(row.id)">
     <template #cell-createdAt="{ row }"><span class="mono muted">{{ fmtDateTime(Date.parse(row.createdAt)) }}</span></template>
-    <template #cell-actorRef="{ row }"><span :title="row.actorRef">{{ actor(row) }}</span></template>
+    <template #cell-actorRef="{ row }"><span :title="row.actorRef">{{ actor(row) }}</span><span v-if="row.actorKind === 'anonymous'" class="faint au__unauthenticated">{{ t('console.audit.unverified') }}</span></template>
+    <template #cell-clientIp="{ row }"><CopyText v-if="row.clientIp || row.sourceIp" :text="row.clientIp ?? row.sourceIp!" @click.stop /><span v-else class="faint">—</span><span v-if="!row.clientIp && row.sourceIp" class="faint au__unauthenticated">{{ t('console.audit.peerOnly') }}</span></template>
     <template #cell-action="{ row }"><b :title="row.action">{{ label('actions', row.action) }}</b></template>
     <template #cell-entityKind="{ row }"><span v-if="categoryTint[row.entityKind]" class="au__cat" :class="categoryTint[row.entityKind]">{{ label('categories', row.entityKind) }}</span><EnumChip v-else :label="label('categories', row.entityKind)" /></template>
     <template #cell-entityRef="{ row }"><span :title="row.entityRef">{{ entity(row) }}</span></template>
@@ -146,6 +151,7 @@ watch(data, value => { if (value && pendingPosition.value !== null) { position.v
   </RecordDialog>
 </div></template>
 <style scoped>
+.au__unauthenticated { display: block; font-size: var(--text-xs); }
 .au__cat { display: inline-flex; align-items: center; height: 22px; padding: 0 9px; border-radius: var(--radius-pill); font-size: var(--text-xs); font-weight: 600; white-space: nowrap; background: var(--tint-bg); color: var(--tint-fg); }
 .au__d { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: var(--text-sm); }
 .au__d th, .au__d td { padding: 9px var(--space-3) 9px 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }

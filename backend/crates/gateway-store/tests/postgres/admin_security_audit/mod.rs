@@ -17,6 +17,9 @@ async fn password_change_commits_audit_atomically_and_rejects_concurrent_old_has
     let audit = |id: &str| AdminAuditEvent {
         result: Default::default(),
         source_ip: None,
+        client_ip: None,
+        ip_source: None,
+        attempted_username: None,
         before_values: Default::default(),
         after_values: Default::default(),
         id: id.into(),
@@ -75,6 +78,9 @@ fn audit_event_rejects_more_than_sixty_four_changed_fields() {
     let event = AdminAuditEvent {
         result: Default::default(),
         source_ip: None,
+        client_ip: None,
+        ip_source: None,
+        attempted_username: None,
         before_values: Default::default(),
         after_values: Default::default(),
         id: "audit-1".to_owned(),

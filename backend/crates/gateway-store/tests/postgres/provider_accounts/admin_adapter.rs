@@ -430,6 +430,8 @@ pub(super) fn command(
 ) -> (AuthorizationCommit, MutationContext) {
     let context = MutationContext {
         source_ip: None,
+        client_ip: None,
+        ip_source: None,
         actor: MutationActor::System,
         request_id: "authorization-account".into(),
     };
@@ -563,6 +565,8 @@ async fn reset_credit_automation_persists_pending_checks_cas_and_follows_account
     };
     let context = MutationContext {
         source_ip: None,
+        client_ip: None,
+        ip_source: None,
         actor: MutationActor::System,
         request_id: "automation-test".into(),
     };

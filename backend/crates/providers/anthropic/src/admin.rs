@@ -282,6 +282,14 @@ impl ProviderAdmin for AnthropicAdmin {
     fn pricing_catalog(&self) -> gateway_admin::model::pricing::ProviderPricingCatalog {
         crate::usage::pricing_catalog()
     }
+
+    fn cache_write_prices(
+        &self,
+        prices: &gateway_core::metering::TokenPriceOverride,
+        explicit_band: bool,
+    ) -> gateway_admin::model::pricing::CacheWritePrices {
+        crate::usage::cache_write_prices(prices, explicit_band)
+    }
     async fn account_unavailable(&self, _account_id: &ProviderAccountId) {}
     async fn account_facts_changed(&self, account_ids: &[ProviderAccountId]) {
         // 导入、OAuth 和手工轮换已提交；后台补齐当前代次目录，不阻塞或回滚账号事务。
@@ -312,6 +320,17 @@ impl ProviderAdmin for AnthropicAdmin {
         ProviderAdminError,
     > {
         Ok(crate::usage::recorded_billing_projection(input, recorded))
+    }
+
+    fn recorded_billing_detail(
+        &self,
+        input: &ProviderBillingInput,
+        recorded: &Value,
+    ) -> Result<
+        Option<gateway_admin::model::observability::RecordedBillingDetail>,
+        ProviderAdminError,
+    > {
+        Ok(crate::usage::recorded_billing_detail(input, recorded))
     }
 
     fn calculated_billing(

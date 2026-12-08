@@ -148,9 +148,10 @@ const hoverPct = computed(() => (hover.value == null ? 0 : (x(hover.value) / W) 
         <div class="u-area__cursor" :style="{ left: `${hoverPct}%` }" />
         <div class="u-area__tip" :class="{ 'is-right': hoverPct > 60 }" :style="{ left: `${hoverPct}%` }">
           <div class="u-area__tip-label">{{ labels[hover] }}</div>
+          <!-- 缺失指标保留占位行，避免悬浮框高度随时间点变化。 -->
           <div v-for="(s, index) in series" :key="s.name" class="u-area__tip-row">
             <i :style="{ background: s.color }" />{{ s.name }}
-            <b class="num">{{ formatPoint ? formatPoint(index, hover) : s.values[hover] == null ? t('console.unknown') : formatValue(s.values[hover]!) }}</b>
+            <b class="num">{{ formatPoint ? formatPoint(index, hover) : s.values[hover] == null ? '—' : formatValue(s.values[hover]!) }}</b>
           </div>
         </div>
       </template>

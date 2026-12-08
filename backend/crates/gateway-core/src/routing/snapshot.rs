@@ -938,12 +938,8 @@ impl RuntimeSnapshot {
             return false;
         };
         let upstream = self.mapped_model(provider, public_model.as_str());
-        if !scope.allows_model(account, &upstream)
-            || !self.contains_public_model_for_provider(public_model, provider)
-        {
-            return false;
-        }
-        true
+        scope.allows_model(account, &upstream)
+            && self.contains_public_model_for_provider(public_model, provider)
     }
 
     fn is_known_upstream_model(&self, upstream_model: &UpstreamModelId) -> bool {

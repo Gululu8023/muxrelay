@@ -3,11 +3,12 @@ import { computed, ref, watch } from 'vue'
 import { UButton, UInput, UNotice, USelect } from '@/ui'
 import { useAccountOptions } from '@/domain/account/useAccountOptions'
 import { t } from '@/i18n'
-// searchable=false 时不显示搜索框，仍可用底部分页翻看全部选项（批量设置等只需从列表里选的场景）
-const props = withDefaults(defineProps<{ kind: 'groups' | 'proxies', emptyValue: string, emptyLabel: string, label: string, disabled?: boolean, knownLabel?: string, searchable?: boolean }>(), { searchable: true })
+const props = defineProps<{ kind: 'groups' | 'proxies', emptyValue: string, emptyLabel: string, label: string, disabled?: boolean, knownLabel?: string }>()
 const selected = defineModel<string>({ required: true })
 const active = ref(false), names = ref(new Map<string, { name: string, enabled: boolean }>())
-const { items, page, search, submitSearch, totalPages, loading, error, refresh } = useAccountOptions(props.kind, () => active.value)
+const { items, page, search, submitSearch, total, totalPages, loading, error, refresh } = useAccountOptions(props.kind, () => active.value)
+// 与 GroupPicker 同一规则：选项超过一页才需要搜索；已有搜索词时保留输入框以便修改或清空
+const searchable = computed(() => total.value > 50 || !!search.value)
 watch(items, items => { for (const item of items) names.value.set(item.id, { name: item.name, enabled: item.enabled }) })
 const optionLabel = (item: { name: string, enabled: boolean }) => item.name + (item.enabled ? '' : ' · ' + t('console.disabled'))
 const options = computed(() => [

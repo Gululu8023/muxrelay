@@ -172,6 +172,18 @@ pub trait ProviderAdmin: Send + Sync {
         Default::default()
     }
 
+    fn cache_write_prices(
+        &self,
+        prices: &gateway_core::metering::TokenPriceOverride,
+        _explicit_band: bool,
+    ) -> crate::model::pricing::CacheWritePrices {
+        crate::model::pricing::CacheWritePrices {
+            unified: Some(prices.cache_write.into()),
+            five_minutes: None,
+            one_hour: None,
+        }
+    }
+
     fn evaluate_usage_pricing(
         &self,
         _input: &ProviderUsagePricingInput,
@@ -274,6 +286,17 @@ pub trait ProviderAdmin: Send + Sync {
         &self,
         input: &ProviderBillingInput,
     ) -> Result<Option<CalculatedBillingBreakdown>, ProviderAdminError>;
+
+    /// 从请求时保存的 Provider 原生计费记录还原逐项展示明细，不能套用当前价目；
+    /// 记录不完整或与账本总额不符时返回 None，调用方只展示总额。
+    fn recorded_billing_detail(
+        &self,
+        _input: &ProviderBillingInput,
+        _recorded: &serde_json::Value,
+    ) -> Result<Option<crate::model::observability::RecordedBillingDetail>, ProviderAdminError>
+    {
+        Ok(None)
+    }
 
     /// 从请求时保存的 Provider 原生快照恢复费用场景，不能套用当前价目。
     fn recorded_billing_projection(
@@ -428,6 +451,38 @@ pub struct ProviderAdminRegistry {
 }
 
 impl ProviderAdminRegistry {
+    pub(crate) fn populate_cache_write_prices(
+        &self,
+        directory: &mut crate::model::pricing::PricingDirectory,
+    ) {
+        for (kind, provider) in self.providers.iter() {
+            let Some(models) = directory.prices.get(kind.as_str()) else {
+                continue;
+            };
+            let output = directory
+                .cache_write_prices
+                .entry(kind.as_str().to_owned())
+                .or_default();
+            for (model, prices) in models {
+                let Some(standard) = prices.bands.get("standard") else {
+                    continue;
+                };
+                let explicit = [&directory.catalog.synced, &directory.catalog.overrides]
+                    .iter()
+                    .any(|catalog| {
+                        catalog
+                            .get(kind.as_str())
+                            .and_then(|models| models.get(model))
+                            .is_some_and(|prices| prices.bands.contains_key("standard"))
+                    });
+                output.insert(
+                    model.clone(),
+                    provider.cache_write_prices(standard, explicit),
+                );
+            }
+        }
+    }
+
     pub fn pricing_catalog(&self) -> gateway_core::metering::PricingOverrides {
         self.providers
             .iter()
@@ -529,6 +584,18 @@ impl ProviderAdminRegistry {
     {
         self.require(provider_kind)?
             .recorded_billing_projection(input, recorded)
+    }
+
+    /// 按平台从原生计费记录还原逐项展示明细
+    pub fn recorded_billing_detail(
+        &self,
+        provider_kind: &ProviderKind,
+        input: &ProviderBillingInput,
+        recorded: &serde_json::Value,
+    ) -> Result<Option<crate::model::observability::RecordedBillingDetail>, ProviderAdminError>
+    {
+        self.require(provider_kind)?
+            .recorded_billing_detail(input, recorded)
     }
 }
 

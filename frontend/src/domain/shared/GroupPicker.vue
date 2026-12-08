@@ -26,7 +26,8 @@ function toggle(id: string, checked: boolean) { selected.value = checked ? [...n
         <i v-if="variant !== 'list' && 'color' in group" class="gpick__sw" :style="{ '--g': group.color }" />{{ group.name }}<span v-if="group.enabled === false" class="faint">{{ t('console.disabled') }}</span>
       </label>
     </div>
-    <UEmpty v-if="!loading && !error && !items.length && !outside.length" :title="t('console.none')" />
+    <!-- 未激活时不查询目录，空列表不代表「没有分组」，只在实际查询后显示空状态 -->
+    <UEmpty v-if="active && !loading && !error && !items.length && !outside.length" :title="t('console.none')" />
     <div v-if="totalPages > 1" class="gpick__pages"><UButton :disabled="disabled || loading || page <= 1" :aria-label="t('console.directory.previous')" @click="page--">←</UButton><span class="faint">{{ page }} / {{ totalPages }}</span><UButton :disabled="disabled || loading || page >= totalPages" :aria-label="t('console.directory.next')" @click="page++">→</UButton></div>
   </div>
 </template>
@@ -38,7 +39,7 @@ function toggle(id: string, checked: boolean) { selected.value = checked ? [...n
 .gpick__group { display: flex; align-items: center; gap: 8px; height: var(--control-h); padding: 0 var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); font-size: var(--text-sm); cursor: pointer; }
 .gpick__group.is-on { border-color: var(--accent); background: var(--accent-soft); }
 .gpick__groups.is-off .gpick__group { cursor: not-allowed; }
-.gpick__sw { flex: none; width: 14px; height: 14px; border-radius: 4px; background: color-mix(in srgb, var(--g) 45%, var(--surface)); }
+.gpick__sw { flex: none; width: 14px; height: 14px; border-radius: 4px; background: var(--g); box-shadow: inset 0 0 0 1px rgb(0 0 0 / 8%); }
 .gpick--compact .gpick__group { height: auto; min-width: 0; padding: 8px 10px; }
 .gpick--compact .gpick__group:not(.is-on) { background: var(--surface-2); }
 .gpick--list .gpick__groups { display: block; margin: var(--space-3) 0 0; }

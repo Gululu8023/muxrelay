@@ -6,7 +6,9 @@ import { computed } from 'vue'
  *  - 默认：色块，悬停显示名称（账号这类一行常有 3~4 个分组的列表）
  *  - labeled：色点 + 名称（密钥这类通常只绑 1~2 个分组、需要直接读出名字的列表）；
  *    超过 maxLabeled 个时退化成色块，避免撑宽列
- * 色块统一与表面色混合成柔和色，任意取色也能保持整体感。
+ * 色块按分组保存的颜色（含透明度）原样显示，与分组编辑里的预览一致；
+ * 不再与表面色混合，否则带透明度的颜色会被二次稀释，在隔行底色上几乎看不见。
+ * 内描边保证浅色或半透明色块在任意行底色上仍有边界。
  */
 const props = withDefaults(defineProps<{
   groups: { name: string, color: string }[]
@@ -30,7 +32,7 @@ const showLabels = computed(() => props.labeled && props.groups.length <= props.
 <style scoped>
 .gs { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; vertical-align: middle; }
 .gs.is-labeled { gap: 12px; }
-.gs__swatch { flex: none; width: 16px; height: 16px; border-radius: 5px; background: color-mix(in srgb, var(--g) 45%, var(--surface)); cursor: pointer; }
+.gs__swatch { flex: none; width: 16px; height: 16px; border-radius: 5px; background: var(--g); box-shadow: inset 0 0 0 1px rgb(0 0 0 / 8%); cursor: pointer; }
 .gs__item { display: inline-flex; align-items: center; gap: 6px; min-width: 0; font-size: var(--text-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.gs__dot { flex: none; width: 10px; height: 10px; border-radius: 3px; background: color-mix(in srgb, var(--g) 70%, var(--surface)); }
+.gs__dot { flex: none; width: 10px; height: 10px; border-radius: 3px; background: var(--g); box-shadow: inset 0 0 0 1px rgb(0 0 0 / 8%); }
 </style>

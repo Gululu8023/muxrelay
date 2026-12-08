@@ -20,6 +20,7 @@ import { locationText as formatLocation } from '@/domain/proxy/locationText'
 import EgressProbeDialog from '@/domain/proxy/EgressProbeDialog.vue'
 import { useColumnVisibility } from '@/composables/useColumnVisibility'
 import { useRemoteData } from '@/composables/useRemoteData'
+import { usePageScope, usePageState } from '@/composables/usePageCache'
 import { useToast } from '@/composables/useToast'
 import { deleteProxy, getProxies, getProxy, testProxy, updateProxy } from '@/api/modules/proxies'
 import type { OutboundProxyRecord } from '@/api/modules/proxies'
@@ -30,18 +31,20 @@ import { fmtRelative } from '@/utils/format'
 
 const toast = useToast()
 const initialQ = useRoute().query.q
-const search = ref(typeof initialQ === 'string' ? initialQ : '')
-const enabledFilter = ref<'all' | 'on' | 'off'>('all')
-const testFilter = ref<'all' | 'succeeded' | 'failed' | 'untested'>('all')
-const page = ref(1)
-const pageSize = ref(20)
+const search = usePageState('proxies.search', '')
+if (typeof initialQ === 'string') search.value = initialQ
+const enabledFilter = usePageState<'all' | 'on' | 'off'>('proxies.enabled', 'all')
+const testFilter = usePageState<'all' | 'succeeded' | 'failed' | 'untested'>('proxies.test', 'all')
+const page = usePageState('proxies.page', 1)
+const pageSize = usePageState('proxies.size', 20)
+usePageScope('proxies', () => typeof initialQ === 'string' ? initialQ : '', page)
 const { query: searchQuery, submit: submitSearch } = useDebouncedSearch(search)
 watch([searchQuery, enabledFilter, testFilter, pageSize], () => { page.value = 1 }, { flush: 'sync' })
 const { data, loading, error, refresh } = useRemoteData(signal => getProxies({
   page: page.value, pageSize: pageSize.value, search: searchQuery.value.trim() || undefined,
   enabled: enabledFilter.value === 'all' ? undefined : enabledFilter.value === 'on',
   testStatus: testFilter.value === 'all' ? undefined : testFilter.value,
-}, { signal, silent: true }))
+}, { signal, silent: true }), { cache: 'proxies', key: () => JSON.stringify([searchQuery.value, enabledFilter.value, testFilter.value, page.value, pageSize.value]) })
 watch(data, value => {
   if (value && page.value > Math.max(1, value.page.totalPages)) page.value = Math.max(1, value.page.totalPages)
 })

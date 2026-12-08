@@ -66,7 +66,7 @@ fn failed_swap_preserves_both_versions_and_reports_compensation_failures() {
                     let original = if directory {
                         current.join("asset")
                     } else {
-                        current.clone()
+                        current
                     };
                     assert_eq!(fs::read_to_string(original).unwrap(), "current version");
                 }

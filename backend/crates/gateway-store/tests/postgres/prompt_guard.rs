@@ -18,6 +18,8 @@ async fn published_metadata_update_is_atomic_and_preserves_matching_rules() {
     let store = PgPromptGuardStore::new(db.pool.clone());
     let context = MutationContext {
         source_ip: None,
+        client_ip: None,
+        ip_source: None,
         actor: MutationActor::System,
         request_id: "guard-metadata".into(),
     };
@@ -94,6 +96,8 @@ async fn published_metadata_update_is_atomic_and_preserves_matching_rules() {
         .execute(&db.pool).await.unwrap();
     let failure_context = MutationContext {
         source_ip: None,
+        client_ip: None,
+        ip_source: None,
         actor: MutationActor::System,
         request_id: "guard-rollback".into(),
     };
@@ -124,6 +128,8 @@ async fn published_metadata_update_is_atomic_and_preserves_matching_rules() {
     assert_eq!(audit_count, before_audit);
     let success_context = MutationContext {
         source_ip: None,
+        client_ip: None,
+        ip_source: None,
         actor: MutationActor::System,
         request_id: "guard-metadata-success".into(),
     };

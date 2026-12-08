@@ -10,6 +10,36 @@ diff --git a/Cargo.toml b/Cargo.toml
 +rusqlite = { version = "0.41.1", features = ["bundled"] }
  hmac = "0.12"
  zeroize = { version = "1.8", features = ["derive"] }
+diff --git a/crates/veil-engine/Cargo.toml b/crates/veil-engine/Cargo.toml
+--- a/crates/veil-engine/Cargo.toml
++++ b/crates/veil-engine/Cargo.toml
+@@ -7,3 +7,6 @@
++# Keep upstream lint defaults for this independent workspace.
++[lints]
++
+ [dependencies]
+ thiserror.workspace = true
+ serde.workspace = true
+diff --git a/crates/veil-store/Cargo.toml b/crates/veil-store/Cargo.toml
+--- a/crates/veil-store/Cargo.toml
++++ b/crates/veil-store/Cargo.toml
+@@ -7,3 +7,6 @@
++# Keep upstream lint defaults for this independent workspace.
++[lints]
++
+ [dependencies]
+ veil-engine = { path = "../veil-engine" }
+ aes-gcm.workspace = true
+diff --git a/crates/veil/Cargo.toml b/crates/veil/Cargo.toml
+--- a/crates/veil/Cargo.toml
++++ b/crates/veil/Cargo.toml
+@@ -8,3 +8,6 @@
++# Keep upstream lint defaults for this independent workspace.
++[lints]
++
+ [dependencies]
+ veil-engine = { path = "../veil-engine" }
+ veil-store = { path = "../veil-store" }
 diff --git a/crates/veil-engine/src/lib.rs b/crates/veil-engine/src/lib.rs
 index 4b0a3a7..78ff414 100644
 --- a/crates/veil-engine/src/lib.rs

@@ -3438,6 +3438,15 @@ fn non_idempotent_explicit_429_rejection_rotates_account_before_output() {
                 UpstreamSendState::Sent,
             )
             .with_status(429)
+            // 长冷却只约束失败账号，不能阻止立即换号或泄漏到成功响应。
+            .with_retry_after(Duration::from_secs(4000))
+            .with_client_visible_upstream_response(
+                ClientVisibleUpstreamResponse::new(429, None, Bytes::from_static(b"limited"))
+                    .with_headers(vec![gateway_core::event::ProviderResponseHeader::new(
+                        "retry-after",
+                        Bytes::from_static(b"4000"),
+                    )]),
+            )
             .with_replay_safe())],
         },
         Script::Stream {
@@ -3456,6 +3465,10 @@ fn non_idempotent_explicit_429_rejection_rotates_account_before_output() {
     ))
     .expect("start execution");
     block_on(session.collect_uncommitted()).expect("second account succeeds");
+    assert!(!session.response_headers().iter().any(|header| {
+        header.name().eq_ignore_ascii_case("retry-after")
+            || header.name().eq_ignore_ascii_case("x-should-retry")
+    }));
     block_on(session.commit_downstream(Some(200))).expect("commit response");
 
     let contexts = provider.contexts.lock().expect("contexts lock");
@@ -3469,6 +3482,75 @@ fn non_idempotent_explicit_429_rejection_rotates_account_before_output() {
     assert_eq!(state.attempts.len(), 2);
     assert_eq!(state.intermediate_failures, 1);
     assert_eq!(state.finalizations[0].outcome, ExecutionOutcome::Succeeded);
+    assert_eq!(state.finalizations[0].retry_after_ms, None);
+}
+
+#[test]
+fn account_pool_quota_exhaustion_remains_local_after_rotation() {
+    for previous_attempt in [false, true] {
+        let operation = generate_operation();
+        let route_plan = plan(&operation);
+        let mut scripts = Vec::new();
+        if previous_attempt {
+            scripts.push(Script::Stream {
+                account_id: "acct_first",
+                items: vec![Err(ProviderError::new(
+                    ProviderErrorKind::RateLimited,
+                    UpstreamSendState::Sent,
+                )
+                .with_status(429)
+                .with_retry_after(Duration::from_secs(7200))
+                .with_replay_safe())],
+            });
+        }
+        scripts.push(Script::Error(
+            ProviderError::new(
+                ProviderErrorKind::AccountPoolQuotaExhausted,
+                UpstreamSendState::NotSent,
+            )
+            .with_retry_after(Duration::from_secs(4000))
+            .with_retry_prohibited(),
+        ));
+        let (coordinator, store, provider) = coordinator(scripts);
+        let mut session = block_on(coordinator.start(
+            model_request(&operation, SystemTime::now() + Duration::from_secs(30)),
+            operation,
+            route_plan,
+            None,
+            None,
+            CancellationToken::new(),
+        ))
+        .unwrap();
+        let error = block_on(session.collect_uncommitted()).unwrap_err();
+        let EngineError::Provider(error) = error else {
+            panic!("provider error")
+        };
+        assert_eq!(error.kind(), ProviderErrorKind::AccountPoolQuotaExhausted);
+        assert_eq!(error.upstream_status(), None);
+        assert_eq!(error.retry_after(), Some(Duration::from_secs(4000)));
+        assert_eq!(
+            provider.contexts.lock().unwrap().len(),
+            1 + usize::from(previous_attempt),
+        );
+        let state = store.state.lock().unwrap();
+        let finalization = &state.finalizations[0];
+        assert_eq!(finalization.attempt_count, u32::from(previous_attempt));
+        assert_eq!(
+            finalization.error_kind,
+            Some(GatewayErrorKind::AccountPoolQuotaExhausted),
+        );
+        assert_eq!(finalization.upstream_status_code, None);
+        assert_eq!(finalization.provider_error_code, None);
+        assert_eq!(finalization.retry_after_ms, Some(4_000_000));
+        assert_eq!(
+            finalization.send_state,
+            if previous_attempt {
+                UpstreamSendState::Sent
+            } else {
+                UpstreamSendState::NotSent
+            },
+        );
+    }
 }
 
 #[test]
@@ -4329,7 +4411,7 @@ fn retry_after_at_or_below_the_configured_limit_keeps_the_full_wait() {
             cancellation.clone(),
         ))
         .unwrap();
-        let trace = session.trace().clone();
+        let trace = session.trace();
         let mut collection = Box::pin(session.collect_uncommitted());
         assert!(block_on(async { futures::poll!(&mut collection) }).is_pending());
         let trace = trace.snapshot().unwrap();
@@ -7084,7 +7166,7 @@ fn prepare_failure_can_forbid_provider_fallback_without_affecting_ordinary_empty
             }],
         ));
         let mut registry = ProviderRegistry::builder();
-        registry.register(openai.clone()).unwrap();
+        registry.register(openai).unwrap();
         registry.register(xai.clone()).unwrap();
         let coordinator = AttemptCoordinator::new(GatewayEngine::new(
             Arc::new(FakeStore::default()),
@@ -7148,6 +7230,11 @@ fn configured_rotation_budget_limits_actual_account_changes() {
                     == Duration::from_secs(168 * 3600)
         }));
         let state = store.state.lock().unwrap();
+        // 预算耗尽只说明本次停止换号，不是调度器确认全池额度耗尽。
+        assert_eq!(
+            state.finalizations[0].error_kind,
+            Some(GatewayErrorKind::RateLimited),
+        );
         let trace: Value = serde_json::from_str(
             state.finalizations[0]
                 .diagnostic_trace_json

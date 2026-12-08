@@ -527,6 +527,8 @@ fn client_key_id(value: &str) -> ClientApiKeyId {
 fn context(request_id: &str) -> MutationContext {
     MutationContext {
         source_ip: None,
+        client_ip: None,
+        ip_source: None,
         actor: MutationActor::System,
         request_id: request_id.to_owned(),
     }

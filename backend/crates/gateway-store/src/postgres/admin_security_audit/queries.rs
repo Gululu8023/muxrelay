@@ -16,6 +16,9 @@ struct AuditRow {
     changed_fields: Vec<String>,
     result: String,
     source_ip: Option<String>,
+    client_ip: Option<String>,
+    ip_source: Option<String>,
+    attempted_username: Option<String>,
     created_at: DateTime<Utc>,
 }
 impl AuditRow {
@@ -37,6 +40,9 @@ impl AuditRow {
             config_revision: self.config_revision,
             result,
             source_ip: self.source_ip,
+            client_ip: self.client_ip,
+            ip_source: self.ip_source,
+            attempted_username: self.attempted_username,
             changed_fields: self.changed_fields,
             created_at: self.created_at,
         })
@@ -51,7 +57,7 @@ impl PgAdminSecurityAuditRepository {
         if let Some(search) = &input.search {
             // 原型搜索是字面子串匹配；绑定参数且不用 LIKE，避免把 % 和 _ 当通配符。
             query
-                .push(" and strpos(lower(actor_ref || ' ' || action || ' ' || entity_ref), lower(")
+                .push(" and strpos(lower(concat_ws(' ', actor_ref, attempted_username, action, entity_ref, host(client_ip), host(source_ip))), lower(")
                 .push_bind(search)
                 .push(")) > 0");
         }
@@ -78,7 +84,7 @@ impl PgAdminSecurityAuditRepository {
         // 同一语句固定计数和当前页快照；不读取全量差异 JSON，也不在客户端筛当前页。
         query.push("), page_ids as (select id from filtered order by created_at desc, id desc limit ")
             .push_bind(i64::from(input.page_size)).push(" offset ").push_bind(i64::from(input.page - 1) * i64::from(input.page_size))
-            .push("), page as (select e.id, e.actor_kind, e.actor_ref, e.admin_request_id, e.action, e.entity_kind, e.entity_ref, e.config_revision, e.changed_fields, e.result, host(e.source_ip) as source_ip, e.created_at from admin_audit_events e join page_ids using(id)) select (select count(*) from filtered)::bigint as total, coalesce((select jsonb_agg(to_jsonb(page) order by created_at desc, id desc) from page), '[]'::jsonb) as items");
+            .push("), page as (select e.id, e.actor_kind, e.actor_ref, e.admin_request_id, e.action, e.entity_kind, e.entity_ref, e.config_revision, e.changed_fields, e.result, host(e.source_ip) as source_ip, host(e.client_ip) as client_ip, e.ip_source, e.attempted_username, e.created_at from admin_audit_events e join page_ids using(id)) select (select count(*) from filtered)::bigint as total, coalesce((select jsonb_agg(to_jsonb(page) order by created_at desc, id desc) from page), '[]'::jsonb) as items");
         let row = query
             .build()
             .fetch_one(&self.pool)
@@ -127,7 +133,7 @@ impl PgAdminSecurityAuditRepository {
     }
 
     pub(crate) async fn audit_detail(&self, id: &str) -> StoreResult<Option<AuditDetail>> {
-        let row = sqlx::query("select id, actor_kind, actor_ref, admin_request_id, action, entity_kind, entity_ref, config_revision, changed_fields, result, host(source_ip) as source_ip, created_at, before_values, after_values from admin_audit_events where id = $1")
+        let row = sqlx::query("select id, actor_kind, actor_ref, admin_request_id, action, entity_kind, entity_ref, config_revision, changed_fields, result, host(source_ip) as source_ip, host(client_ip) as client_ip, ip_source, attempted_username, created_at, before_values, after_values from admin_audit_events where id = $1")
             .bind(id).fetch_optional(&self.pool).await.map_err(|source| postgres_unavailable("read audit detail", source))?;
         row.map(|row| {
             let record = AuditRow::from_row(&row)

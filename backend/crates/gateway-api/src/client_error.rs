@@ -182,6 +182,16 @@ pub const fn gateway_error_contract(
             "server_error",
             "no_available_provider",
         ),
+        GatewayErrorKind::AccountPoolUnavailable => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "server_error",
+            "account_pool_unavailable",
+        ),
+        GatewayErrorKind::AccountPoolQuotaExhausted => (
+            StatusCode::TOO_MANY_REQUESTS,
+            "rate_limit_error",
+            "account_pool_quota_exhausted",
+        ),
         GatewayErrorKind::AccountCapacityUnavailable => (
             StatusCode::SERVICE_UNAVAILABLE,
             "server_error",

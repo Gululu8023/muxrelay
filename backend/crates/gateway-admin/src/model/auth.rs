@@ -22,6 +22,8 @@ pub enum AdminPrincipal {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdminRequestContext {
     pub source_ip: Option<std::net::IpAddr>,
+    pub client_ip: Option<std::net::IpAddr>,
+    pub ip_source: Option<String>,
     pub principal: AdminPrincipal,
     pub request_id: String,
 }
@@ -37,6 +39,8 @@ impl AdminRequestContext {
         };
         MutationContext {
             source_ip: self.source_ip,
+            client_ip: self.client_ip,
+            ip_source: self.ip_source.clone(),
             actor,
             request_id: self.request_id.clone(),
         }
@@ -188,6 +192,9 @@ pub enum AuditActorKind {
 pub struct AdminAuditEvent {
     pub result: super::audit::AuditResult,
     pub source_ip: Option<std::net::IpAddr>,
+    pub client_ip: Option<std::net::IpAddr>,
+    pub ip_source: Option<String>,
+    pub attempted_username: Option<String>,
     pub id: String,
     pub actor_kind: AuditActorKind,
     pub actor_admin_user_id: Option<String>,
@@ -199,4 +206,31 @@ pub struct AdminAuditEvent {
     pub config_revision: Option<Revision>,
     pub changed_fields: Vec<String>,
     pub occurred_at: DateTime<Utc>,
+}
+
+/// HTTP 边界解析的来源事实；历史 source_ip 始终保留连接对端语义。
+#[derive(Debug, Clone)]
+pub struct AuthRequestSource {
+    pub peer_ip: std::net::IpAddr,
+    pub client_ip: std::net::IpAddr,
+    pub ip_source: String,
+    pub request_id: Option<String>,
+}
+
+impl AuthRequestSource {
+    pub fn direct(peer_ip: std::net::IpAddr) -> Self {
+        Self {
+            peer_ip,
+            client_ip: peer_ip,
+            ip_source: "peer".to_owned(),
+            request_id: None,
+        }
+    }
+
+    pub fn apply(&self, event: &mut AdminAuditEvent) {
+        event.source_ip = Some(self.peer_ip);
+        event.client_ip = Some(self.client_ip);
+        event.ip_source = Some(self.ip_source.clone());
+        event.request_id.clone_from(&self.request_id);
+    }
 }

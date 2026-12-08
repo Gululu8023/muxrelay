@@ -185,6 +185,9 @@ fn audit_event(
     AdminAuditEvent {
         result: Default::default(),
         source_ip: None,
+        client_ip: None,
+        ip_source: None,
+        attempted_username: None,
         id: format!("audit_{}", uuid::Uuid::now_v7().simple()),
         actor_kind: AuditActorKind::System,
         actor_admin_user_id: None,

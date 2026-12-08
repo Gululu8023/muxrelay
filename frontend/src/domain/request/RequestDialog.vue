@@ -22,7 +22,7 @@ import { useRemoteData } from '@/composables/useRemoteData'
 import { useToast } from '@/composables/useToast'
 import { operationError } from '@/utils/errors'
 import { formatDate, formatMoney, t } from '@/i18n'
-import { count, milliseconds, outboundLabel, outcomeLabel, outcomeTone, requestEnumLabel, requestTimingRows } from './requestColumns'
+import { accountPoolFailure, accountPoolHint, count, milliseconds, outboundLabel, outcomeLabel, outcomeTone, requestEnumLabel, requestTimingRows } from './requestColumns'
 
 const props = defineProps<{ row: UsageListRecord | null, index: number, total: number, navigationLoading?: boolean, navigationError?: string }>()
 const emit = defineEmits<{ close: [], prev: [], next: [], retryNavigation: [] }>()
@@ -50,14 +50,18 @@ const { data: keyState, error: keyError, refresh: refreshKey } = useRemoteData(s
   ? currentResource(async () => keyAvailability(await getApiKey(data.value!.clientApiKeyId!, { signal, silent: true }))) : Promise.resolve(undefined))
 const identityFields = ['requestId', 'clientApiKeyId', 'provider', 'authenticationKind', 'accountId', 'accountName', 'accountEmail', 'route', 'protocol', 'requestedModel', 'upstreamModel', 'serviceTier', 'clientTransport', 'upstreamTransport', 'clientIp', 'userAgent', 'responseId', 'upstreamRequestId', 'routingScope', 'routingGroupNamesSnapshot'] as const
 const facts = computed(() => identityFields.map(key => ({ label: t('console.requests.fields.' + key), value: key === 'clientTransport' || key === 'upstreamTransport' ? requestEnumLabel('transports', data.value?.[key]) : data.value?.[key] })))
-const tokens = ['inputTokens', 'cachedInputTokens', 'cacheWriteInputTokens', 'outputTokens', 'reasoningOutputTokens', 'imageInputTokens', 'imageOutputTokens', 'totalTokens'] as const
+// 子项紧跟所属总数并缩进（不再用「其中」前缀）：缓存读写、图片输入属于输入，推理、图片输出属于输出
+const tokens = ['inputTokens', 'cachedInputTokens', 'cacheWriteInputTokens', 'imageInputTokens', 'outputTokens', 'reasoningOutputTokens', 'imageOutputTokens', 'totalTokens'] as const
+const TOKEN_SUBS = new Set<string>(['cachedInputTokens', 'cacheWriteInputTokens', 'imageInputTokens', 'reasoningOutputTokens', 'imageOutputTokens'])
 const timings = computed(() => data.value ? requestTimingRows(data.value, data.value.executionContext) : [])
 const attemptContext = (index: number) => data.value?.executionContext?.attempts[index]
 const billingFields = ['inputAmountDisplay', 'outputAmountDisplay', 'cacheReadAmountDisplay', 'cacheWriteAmountDisplay', 'standardAmountDisplay', 'totalAmountDisplay', 'inputPriceDisplay', 'outputPriceDisplay', 'cacheReadPriceDisplay', 'cacheWritePriceDisplay', 'serviceTierDisplay', 'multiplierDisplay'] as const
 const failed = computed(() => !!props.row && ['failed', 'error', 'incomplete', 'cancelled'].includes(props.row.logicalOutcome))
 const statusCode = computed(() => data.value?.clientStatusCode ?? props.row?.clientStatusCode ?? null)
+const poolFailure = computed(() => accountPoolFailure(data.value))
+const errorTitle = computed(() => poolFailure.value ? t('console.requests.accountPool.' + poolFailure.value + 'Title') : `${statusCode.value ?? '—'} · ${requestEnumLabel('origins', data.value?.errorOrigin)}`)
 const context = computed(() => [
-  { label: t('console.requests.dimensions.account'), value: data.value?.accountName ?? data.value?.accountEmail ?? data.value?.accountId, path: '/accounts', id: data.value?.accountId },
+  { label: t('console.requests.dimensions.account'), value: data.value?.accountName ?? data.value?.accountEmail ?? data.value?.accountId ?? (poolFailure.value ? t('console.requests.accountPool.unavailableTitle') : null), path: '/accounts', id: data.value?.accountId },
   { label: t('console.requests.dimensions.apiKey'), value: props.row?.clientApiKeyName ?? data.value?.clientApiKeyId, path: '/keys', id: data.value?.clientApiKeyId },
   { label: t('console.requests.history.outboundLastAttempt'), value: data.value && attemptContext(data.value.attemptCount)?.outbound ? outboundLabel(attemptContext(data.value.attemptCount)?.outbound) : null, path: null, id: null },
   { label: t('console.requests.history.configRevision'), value: data.value?.executionContext?.configRevision?.toString(), path: null, id: null },
@@ -89,6 +93,8 @@ const stats = computed(() => data.value ? [
 ] : [])
 const nextStep = computed(() => {
   if (!data.value || !failed.value) return ''
+  const poolHint = accountPoolHint(data.value)
+  if (poolHint) return poolHint
   if (data.value.errorOrigin === 'connection') return t('console.requests.v53084c6a2e')
   if (data.value.errorOrigin === 'upstream') return t('console.requests.vdff4925cc3')
   if (data.value.errorOrigin === 'proxy') return t('console.requests.v01e4fd6c72')
@@ -122,7 +128,7 @@ function downloadDiagnosis() {
       <template v-if="data">
         <!-- 概览：失败时错误诊断置顶；关联对象与请求参数左右两列，行数相近、天然等高 -->
         <template v-if="tab === 'overview'">
-          <PanelSection v-if="failed" :title="t('console.requests.veff520e0bf')"><UNotice tone="danger" :title="`${statusCode ?? '—'} · ${requestEnumLabel('origins', data.errorOrigin)}`">{{ nextStep }}</UNotice><pre class="rq__code mono">{{ data.upstreamError?.message ?? data.message }}</pre><p v-if="data.retryAfterMs !== null" class="faint">{{ t('console.requests.retryAfter') }} {{ milliseconds(data.retryAfterMs) }}</p><p v-if="data.recovered" class="faint">{{ t('console.requests.recovered') }}</p><div class="rd__next"><UButton v-if="data.errorKind === 'policy_denied' || data.errorKind === 'request_policy_denied'" size="sm" @click="go('/guard', data.requestId)">{{ t('console.guard.tabs.records') }} <ArrowUpRight :size="14" /></UButton><UButton v-if="data.accountId" size="sm" @click="go('/accounts', data.accountId)">{{ t('console.account.title') }} <ArrowUpRight :size="14" /></UButton><UButton v-else-if="data.clientApiKeyId" size="sm" @click="go('/keys', data.clientApiKeyId)">{{ t('console.nav.keys') }} <ArrowUpRight :size="14" /></UButton></div></PanelSection>
+          <PanelSection v-if="failed" :title="t('console.requests.veff520e0bf')"><UNotice tone="danger" :title="errorTitle">{{ nextStep }}</UNotice><pre class="rq__code mono">{{ data.upstreamError?.message ?? data.message }}</pre><p v-if="data.retryAfterMs !== null" class="faint">{{ t(poolFailure ? 'console.requests.accountPool.estimatedRetryAfter' : 'console.requests.retryAfter') }} {{ milliseconds(data.retryAfterMs) }}</p><p v-if="data.recovered" class="faint">{{ t('console.requests.recovered') }}</p><div class="rd__next"><UButton v-if="data.errorKind === 'policy_denied' || data.errorKind === 'request_policy_denied'" size="sm" @click="go('/guard', data.requestId)">{{ t('console.guard.tabs.records') }} <ArrowUpRight :size="14" /></UButton><UButton v-if="data.accountId" size="sm" @click="go('/accounts', data.accountId)">{{ t('console.account.title') }} <ArrowUpRight :size="14" /></UButton><UButton v-else-if="data.clientApiKeyId" size="sm" @click="go('/keys', data.clientApiKeyId)">{{ t('console.nav.keys') }} <ArrowUpRight :size="14" /></UButton></div></PanelSection>
           <div class="rq__cols">
             <PanelSection :title="t('console.requests.v3baa6c1086')"><DetailList :items="context"><template #default="{ index: i }"><template v-if="context[i]?.value"><CopyText :text="context[i]!.value!" :title="i === 3 ? t('console.requests.history.configRevisionHint') : undefined" /><template v-if="i === 0 && accountState"><span class="faint">{{ t('console.requests.resources.currently') }}</span><AccountStatusBadge :status="accountState" /></template><StatusText v-else-if="i === 1 && keyState" :tone="keyState.tone">{{ t('console.requests.resources.currently') }} {{ keyState.label }}</StatusText><span v-else-if="(i === 0 && accountState === null) || (i === 1 && keyState === null)" class="faint">{{ t('console.requests.resources.resourceDeleted') }}</span><button v-if="context[i]?.path && context[i]?.id" type="button" class="rd__go" :title="t('console.requests.resources.goResource')" @click="go(context[i]!.path!, context[i]!.id)"><ArrowUpRight :size="14" /></button></template><UValue v-else :value="null" :unknown-hint="i > 1 ? t('console.requests.history.notRecorded') : t('console.requests.vd33ef932fb')" /></template></DetailList><UNotice v-if="accountError || keyError" tone="warn">{{ t('console.requests.resources.resourceUnavailable') }} <UButton size="sm" @click="refreshAccount(); refreshKey()">{{ t('console.retry') }}</UButton></UNotice><details class="rq__more"><summary>{{ t('console.requests.history.budgetSnapshot') }}</summary><RequestBudgetSnapshot :admission="data.executionContext?.admission" /></details></PanelSection>
             <PanelSection :title="t('console.dashboard.tabs.requests')"><DetailList :items="requestFacts"><template #default="{ index: i }"><ProviderMark v-if="i === 0" :provider="data.provider ?? 'unknown'" /><UValue v-else :value="requestFacts[i]?.value ?? null" /></template></DetailList></PanelSection>
@@ -155,7 +161,7 @@ function downloadDiagnosis() {
         <template v-else-if="tab === 'billing'">
           <p class="faint">{{ t('console.requests.billingHint') }} {{ t('console.requests.coverage', { ...data.costCoverage }) }}</p>
           <div class="rq__cols">
-            <PanelSection title="Token"><div v-for="field in tokens" :key="field" class="rq__kv"><span>{{ t('console.requests.tokens.' + field) }}</span><span class="mono">{{ count(data.tokenDetails[field]) }}</span></div></PanelSection>
+            <PanelSection title="Token"><div v-for="field in tokens" :key="field" class="rq__kv" :class="{ 'is-sub': TOKEN_SUBS.has(field) }"><span>{{ t('console.requests.tokens.' + field) }}</span><span class="mono">{{ count(data.tokenDetails[field]) }}</span></div></PanelSection>
             <PanelSection :title="t('console.dashboard.tabs.cost')"><template v-if="data.billing"><div v-for="field in billingFields" :key="field" class="rq__kv"><span>{{ t('console.requests.billingFields.' + field) }}</span><span class="mono">{{ data.billing[field] }}</span></div></template><UValue v-else :value="null" /></PanelSection>
           </div>
         </template>
@@ -182,7 +188,8 @@ function downloadDiagnosis() {
 .rq__grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2) var(--space-4); margin: var(--space-2) 0 0; padding: var(--space-3); border-radius: var(--radius-md); background: var(--surface-2); }
 .rq__grid dt { font-size: var(--text-xs); color: var(--text-3); }
 .rq__grid dd { margin: 2px 0 0; font-size: var(--text-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.rq__more summary { cursor: pointer; color: var(--text-2); margin-bottom: var(--space-2); }
-.rq__kv { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; font-size: var(--text-sm); }.rq__kv > :last-child { text-align: right; overflow-wrap: anywhere; }
+.rq__kv { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; font-size: var(--text-sm); }
+.rq__kv.is-sub > :first-child { padding-left: 12px; color: var(--text-3); }.rq__kv > :last-child { text-align: right; overflow-wrap: anywhere; }
 .rq__attempt { border-top: 1px solid var(--line); padding: 12px 0; display: grid; gap: 6px; }
 .rd__go { display: inline-grid; place-items: center; width: 22px; height: 22px; margin-left: 2px; padding: 0; border: 0; border-radius: var(--radius-sm); background: none; color: var(--accent-text); cursor: pointer; }
 .rd__go:hover { background: var(--surface-hover); }

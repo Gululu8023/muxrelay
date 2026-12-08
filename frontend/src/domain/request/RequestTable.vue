@@ -10,7 +10,7 @@ import PlanTag from '@/domain/shared/PlanTag.vue'
 import StatusText from '@/domain/shared/StatusText.vue'
 import RequestCostDetails from './RequestCostDetails.vue'
 import RequestLatencyDetails from './RequestLatencyDetails.vue'
-import { cacheRate as recordedCacheRate, count, milliseconds, outcomeLabel } from './requestColumns'
+import { accountPoolFailure, accountPoolHint, cacheRate as recordedCacheRate, count, milliseconds, outcomeLabel } from './requestColumns'
 const props = withDefaults(defineProps<{ columns: TableColumn[], rows: UsageListRecord[], loading?: boolean, sortKey?: string | null, sortDir?: 'asc' | 'desc' }>(), { sortKey: null, sortDir: 'desc' })
 const emit = defineEmits<{ rowClick: [row: UsageListRecord], sort: [key: string] }>()
 type Transport = 'sse' | 'ws' | 'http' | 'unknown'
@@ -22,36 +22,40 @@ function extra(row: UsageListRecord) { return {
   outcome: row.logicalOutcome, retries: Math.max(0, row.attemptCount - 1), upstreamModel: row.upstreamModel && row.upstreamModel !== row.requestedModel ? row.upstreamModel : null,
   effort: row.reasoningEffort, reasoning: row.thinkingMode === 'enabled' || row.thinkingMode === 'adaptive', fast: row.speed === 'fast',
   clientTransport: transportOf(row.clientTransport), upstreamTransport: transportOf(row.upstreamTransport), endpoint: row.route,
-  cacheWrite: row.tokenDetails.cacheWriteInputTokens, clientIp: row.clientIp, userAgent: row.userAgent,
+  clientIp: row.clientIp, userAgent: row.userAgent,
 } }
 const n = (value: number | null | undefined) => value == null ? '—' : formatNumber(value)
 const tokenCompact = (value: number | null | undefined) => value == null ? '—' : fmtCompact(value)
-const accountLabel = (row: UsageListRecord) => row.authenticationKind === 'oauth' ? row.accountEmail ?? row.accountName ?? row.accountId ?? '—' : row.accountName ?? row.accountId ?? '—'
+const accountLabel = (row: UsageListRecord) => row.authenticationKind === 'oauth' ? row.accountEmail ?? row.accountName ?? row.accountId ?? '—' : row.accountName ?? row.accountEmail ?? row.accountId ?? '—'
 const failed = (row: UsageListRecord) => row.logicalOutcome === 'failed'
 const hasIssue = (row: UsageListRecord) => failed(row) || row.logicalOutcome === 'incomplete'
 const status = (row: UsageListRecord) => row.clientStatusCode ?? row.upstreamStatusCode
+// 两端都是 WebSocket 时单次请求没有 HTTP 状态，记录保持未知；列表改显示结果文字，不补造状态码。
+const statusText = (row: UsageListRecord) => status(row) ?? outcomeLabel(row.logicalOutcome)
 const resultTone = (row: UsageListRecord) => hasIssue(row) ? (status(row) ?? 0) >= 500 ? 'danger' : 'warn' : row.logicalOutcome === 'succeeded' ? 'ok' : 'neutral'
 const issueTone = (row: UsageListRecord) => (status(row) ?? 0) >= 500 ? 'danger' : 'warn'
-const issueOf = (row: UsageListRecord) => ({ source: row.errorOrigin, code: row.errorCode, text: row.errorMessage ?? t('console.requests.unknownError') })
+const issueOf = (row: UsageListRecord) => ({ source: row.errorOrigin, code: row.errorCode, text: accountPoolHint(row) ?? row.errorMessage ?? t('console.requests.unknownError') })
 const retryTitle = (row: UsageListRecord) => t('console.requests.retryOutcome', { count: extra(row).retries, outcome: outcomeLabel(row.logicalOutcome) })
 const sourceLabel = (source: string) => t('console.requests.origins.' + source)
 const cacheRate = (row: UsageListRecord) => { const rate = recordedCacheRate(row); return rate == null ? null : rate * 100 }
-function tokenBreakdown(row: UsageListRecord) {
-  const tokens = row.tokenDetails, openai = row.provider === 'openai'
-  // 账本输入已归一化为包含缓存读写的总输入；仅在三项均已知时还原 Anthropic 原生普通输入。
-  const input = openai ? tokens.inputTokens : tokens.inputTokens !== null && tokens.cachedInputTokens !== null && tokens.cacheWriteInputTokens !== null ? tokens.inputTokens - tokens.cachedInputTokens - tokens.cacheWriteInputTokens : null
-  return { openai, input, cacheRead: tokens.cachedInputTokens, cacheWrite: tokens.cacheWriteInputTokens, output: tokens.outputTokens, reasoning: tokens.reasoningOutputTokens, total: tokens.totalTokens }
-}
-// 总输入含缓存读写、输出含推理；五项均已知且拆分后不为负时才画互斥占比条，未知不按 0 补。
+// 命中率着色：≥50% 绿、<15% 橙，单元格与弹层同一规则
+const cacheTone = (row: UsageListRecord) => { const rate = cacheRate(row); return rate == null ? '' : rate >= 50 ? 'is-good' : rate < 15 ? 'is-low' : '' }
+/**
+ * 两家同一结构：账本输入已归一化为含缓存读写的总输入，输出含推理/thinking，子项缩进列在总数下。
+ * 协议差异只体现在子项：缓存写入仅 Anthropic 有；推理在 Anthropic 叫 thinking（其用量不单列，通常未知）。
+ */
+const isOpenAI = (row: UsageListRecord) => row.provider === 'openai'
+// 互斥占比条：只要求输入、输出总数已知；某个子项未知时不拆它，并回所属总数段，不把未知按 0 补
 function tokenMix(row: UsageListRecord) {
   const k = row.tokenDetails
-  if ([k.inputTokens, k.cachedInputTokens, k.cacheWriteInputTokens, k.outputTokens, k.reasoningOutputTokens].some(value => value === null)) return []
+  if (k.inputTokens === null || k.outputTokens === null) return []
+  const cacheKnown = k.cachedInputTokens !== null && (isOpenAI(row) || k.cacheWriteInputTokens !== null)
   const parts = [
-    { key: 'input', label: t('console.requests.v05f47276aa'), value: k.inputTokens! - k.cachedInputTokens! - k.cacheWriteInputTokens!, tone: 'var(--accent)' },
-    { key: 'cacheRead', label: t('console.pricing.prices.cacheRead'), value: k.cachedInputTokens!, tone: 'var(--info-solid)' },
-    { key: 'cacheWrite', label: t('console.pricing.prices.cacheWrite'), value: k.cacheWriteInputTokens!, tone: 'var(--line-strong)' },
-    { key: 'output', label: t('console.pricing.prices.output'), value: k.outputTokens! - k.reasoningOutputTokens!, tone: 'var(--warn-solid)' },
-    { key: 'reasoning', label: t('console.requests.v132411ba41'), value: k.reasoningOutputTokens!, tone: 'var(--text-3)' },
+    { key: 'input', label: t(cacheKnown ? 'console.requests.v05f47276aa' : 'console.pricing.prices.input'), value: k.inputTokens - (k.cachedInputTokens ?? 0) - (k.cacheWriteInputTokens ?? 0), tone: 'var(--accent)' },
+    { key: 'cacheRead', label: t('console.pricing.prices.cacheRead'), value: k.cachedInputTokens ?? 0, tone: 'var(--info-solid)' },
+    { key: 'cacheWrite', label: t('console.pricing.prices.cacheWrite'), value: k.cacheWriteInputTokens ?? 0, tone: 'var(--line-strong)' },
+    { key: 'output', label: t('console.pricing.prices.output'), value: k.outputTokens - (k.reasoningOutputTokens ?? 0), tone: 'var(--warn-solid)' },
+    { key: 'reasoning', label: isOpenAI(row) ? t('console.requests.v132411ba41') : 'thinking', value: k.reasoningOutputTokens ?? 0, tone: 'var(--text-3)' },
   ]
   const sum = parts.reduce((acc, part) => acc + part.value, 0)
   if (sum <= 0 || parts.some(part => part.value < 0)) return []
@@ -75,7 +79,7 @@ const highCost = (row: UsageListRecord) => row.aboveCostP95 === true
         <UPopover v-else-if="hasIssue(row)">
           <template #trigger>
             <StatusText :tone="failed(row) ? resultTone(row) : 'warn'" emphasis class="rt__issue-trigger">
-              <span v-if="failed(row)" class="mono">{{ status(row) }}</span><template v-else>{{ t('console.requests.vf9d19345a0') }}</template>
+              <span v-if="failed(row)" :class="{ mono: status(row) != null }">{{ statusText(row) }}</span><template v-else>{{ t('console.requests.vf9d19345a0') }}</template>
             </StatusText>
           </template>
           <div class="rt__pop">
@@ -88,7 +92,7 @@ const highCost = (row: UsageListRecord) => row.aboveCostP95 === true
             <p class="rt__pop-meta">{{ t('console.requests.v98dd9452c4') }}</p>
           </div>
         </UPopover>
-        <StatusText v-else :tone="resultTone(row)"><span class="mono">{{ status(row) }}</span></StatusText>
+        <StatusText v-else :tone="resultTone(row)"><span :class="{ mono: status(row) != null }">{{ statusText(row) }}</span></StatusText>
         <span v-if="extra(row).retries" class="rt__retry" :title="retryTitle(row)">
           <RotateCw :size="11" />{{ extra(row).retries }}
         </span>
@@ -98,11 +102,12 @@ const highCost = (row: UsageListRecord) => row.aboveCostP95 === true
     <template #cell-key="{ row }"><span :title="row.clientApiKeyId">{{ row.clientApiKeyName ?? row.clientApiKeyId ?? '—' }}</span></template>
 
     <template #cell-account="{ row }">
-      <span v-if="row.accountId" class="rt__line">
+      <span v-if="row.accountId || row.accountName || row.accountEmail" class="rt__line">
         <!-- 完整邮箱；列宽不够时末尾截断，保住有区分度的前缀；API Key 账号没有邮箱，显示名称 -->
         <span class="rt__name" :title="accountLabel(row)">{{ accountLabel(row) }}</span>
       </span>
-      <span v-else class="faint">{{ t('console.deleted') }}</span>
+      <span v-else-if="accountPoolFailure(row)" class="faint">{{ t('console.requests.accountPool.unavailableTitle') }}</span>
+      <UValue v-else :value="null" :unknown-hint="t('console.requests.history.notRecorded')" />
     </template>
 
     <!-- 平台与认证方式合为一列：两者关联紧密，需要隐藏时一起隐藏；账号与模型格不再各带图标 -->
@@ -112,6 +117,8 @@ const highCost = (row: UsageListRecord) => row.aboveCostP95 === true
 
     <template #cell-plan="{ row }">
       <PlanTag v-if="row.accountPlanTypeDisplay" :plan="row.accountPlanTypeDisplay" />
+      <!-- API Key 上游没有订阅套餐，用固定的 API 胶囊标明接入方式，不显示为未知 -->
+      <PlanTag v-else-if="row.authenticationKind === 'api_key'" plan="API" tint="info" strong />
       <UValue v-else :value="null" :unknown-hint="t('console.requests.vf5506c1d16')" />
     </template>
 
@@ -147,28 +154,29 @@ const highCost = (row: UsageListRecord) => row.aboveCostP95 === true
           <div v-if="tokenMix(row).length" class="rt__mix" role="img" :aria-label="tokenMix(row).map(part => part.label + ' ' + fmtPercent(part.pct, 0)).join('，')">
             <i v-for="part in tokenMix(row)" :key="part.key" :title="part.label + ' ' + fmtPercent(part.pct, 0)" :style="{ width: part.pct + '%', background: part.tone }" />
           </div>
-          <template v-if="tokenBreakdown(row).openai">
-            <div class="rt__kv"><span>{{ t('console.pricing.prices.input') }}</span><b class="mono">{{ n(tokenBreakdown(row).input) }}</b></div>
-            <div class="rt__kv is-sub"><span>{{ t('console.requests.tokens.cachedInputTokens') }}</span><span class="mono">{{ tokenBreakdown(row).cacheRead == null ? '—' : n(tokenBreakdown(row).cacheRead!) }}</span></div>
-          </template>
-          <template v-else>
-            <div class="rt__kv"><span>{{ t('console.requests.v05f47276aa') }}</span><b class="mono">{{ n(tokenBreakdown(row).input) }}</b></div>
-            <div class="rt__kv"><span>{{ t('console.pricing.prices.cacheRead') }}</span><b class="mono">{{ tokenBreakdown(row).cacheRead == null ? '—' : n(tokenBreakdown(row).cacheRead!) }}</b></div>
-            <div class="rt__kv"><span>{{ t('console.pricing.prices.cacheWrite') }}</span><b class="mono">{{ tokenBreakdown(row).cacheWrite == null ? '—' : n(tokenBreakdown(row).cacheWrite!) }}</b></div>
-          </template>
-          <div class="rt__kv"><span>{{ t('console.pricing.prices.output') }}</span><b class="mono">{{ n(tokenBreakdown(row).output) }}</b></div>
-          <div class="rt__kv is-sub"><span>{{ t('console.requests.vd7a112821a') }}{{ tokenBreakdown(row).openai ? t('console.requests.v132411ba41') : ' thinking' }}</span><span class="mono">{{ tokenBreakdown(row).reasoning == null ? '—' : n(tokenBreakdown(row).reasoning!) }}</span></div>
-          <div class="rt__kv is-total"><span>{{ t('console.requests.billingFields.totalAmountDisplay') }}</span><b class="mono">{{ n(tokenBreakdown(row).total) }}</b></div>
-          <p class="rt__note">{{ tokenBreakdown(row).openai ? t('console.requests.v9daeb89efe') : t('console.requests.v1ab0a8ed6b') }}</p>
+          <div class="rt__kv"><span>{{ t('console.pricing.prices.input') }}</span><b class="mono">{{ n(row.tokenDetails.inputTokens) }}</b></div>
+          <div class="rt__kv is-sub"><span>{{ t('console.pricing.prices.cacheRead') }}</span><span class="mono">{{ n(row.tokenDetails.cachedInputTokens) }}</span></div>
+          <div v-if="!isOpenAI(row)" class="rt__kv is-sub"><span>{{ t('console.pricing.prices.cacheWrite') }}</span><span class="mono">{{ n(row.tokenDetails.cacheWriteInputTokens) }}</span></div>
+          <div class="rt__kv"><span>{{ t('console.pricing.prices.output') }}</span><b class="mono">{{ n(row.tokenDetails.outputTokens) }}</b></div>
+          <div class="rt__kv is-sub"><span>{{ isOpenAI(row) ? t('console.requests.v132411ba41') : 'thinking' }}</span><span class="mono">{{ n(row.tokenDetails.reasoningOutputTokens) }}</span></div>
+          <div class="rt__kv is-total"><span>{{ t('console.requests.billingFields.totalAmountDisplay') }}</span><b class="mono">{{ n(row.tokenDetails.totalTokens) }}</b></div>
         </div>
       </UPopover>
     </template>
 
+    <!-- 与 Token 明细同一弹层样式：比例条长度即命中率（缓存读取 ÷ 含缓存的总输入，两家口径一致），子项缩进列在输入下 -->
     <template #cell-cacheHitRate="{ row }">
-      <span
-        v-if="cacheRate(row) != null" class="num" :class="cacheRate(row)! >= 50 ? 'is-good' : cacheRate(row)! < 15 ? 'is-low' : ''"
-        :title="t('console.requests.v14f85c569c', { value0: tokenCompact(row.tokenDetails.cachedInputTokens), value1: extra(row).cacheWrite != null ? t('console.requests.v5c6cfde09a', { value0: tokenCompact(extra(row).cacheWrite) }) : '', value2: row.provider === 'openai' ? t('console.requests.vf9f6bdcaa2') : t('console.requests.v8a488653c5') })"
-      >{{ fmtPercent(cacheRate(row)!, 0) }}</span>
+      <UPopover v-if="cacheRate(row) != null">
+        <template #trigger><span class="num" :class="cacheTone(row)">{{ fmtPercent(cacheRate(row)!, 0) }}</span></template>
+        <div class="rt__detail">
+          <b class="rt__detail-title">{{ t('console.requests.cacheDetails') }}</b>
+          <div class="rt__mix" role="img" :aria-label="t('console.requests.columns.cacheHitRate') + ' ' + fmtPercent(cacheRate(row)!, 0)"><i :style="{ width: cacheRate(row) + '%', background: 'var(--info-solid)' }" /></div>
+          <div class="rt__kv"><span>{{ t('console.requests.columns.cacheHitRate') }}</span><b class="num" :class="cacheTone(row)">{{ fmtPercent(cacheRate(row)!, 0) }}</b></div>
+          <div class="rt__kv"><span>{{ t('console.pricing.prices.input') }}</span><b class="mono">{{ n(row.tokenDetails.inputTokens) }}</b></div>
+          <div class="rt__kv is-sub"><span>{{ t('console.pricing.prices.cacheRead') }}</span><span class="mono">{{ n(row.tokenDetails.cachedInputTokens) }}</span></div>
+          <div v-if="!isOpenAI(row)" class="rt__kv is-sub"><span>{{ t('console.pricing.prices.cacheWrite') }}</span><span class="mono">{{ n(row.tokenDetails.cacheWriteInputTokens) }}</span></div>
+        </div>
+      </UPopover>
       <UValue v-else :value="null" :unknown-hint="t('console.requests.v14fd0acfc4')" />
     </template>
 
@@ -239,14 +247,13 @@ const highCost = (row: UsageListRecord) => row.aboveCostP95 === true
 .rt__sec em { font-style: normal; font-size: var(--text-xs); font-weight: 500; color: var(--text-3); }
 .rt__detail { display: grid; gap: 6px; min-width: 240px; font-size: var(--text-sm); user-select: text; }
 .rt__detail-title { margin-bottom: 2px; }
-.rt__mix { display: flex; height: 6px; margin-bottom: 4px; overflow: hidden; border-radius: var(--radius-pill); background: var(--surface-2); }
+.rt__mix { display: flex; height: 6px; margin-bottom: 4px; overflow: hidden; border-radius: var(--radius-pill); background: var(--progress-track); }
 .rt__kv { display: flex; justify-content: space-between; gap: 16px; color: var(--text-2); }
 .rt__kv b { color: var(--text); font-weight: 600; }
 .rt__kv.is-sub { padding-left: 12px; font-size: var(--text-xs); color: var(--text-3); }
 .rt__kv.is-total { padding-top: 6px; border-top: 1px solid var(--line); color: var(--text); }
 .rt__grid { display: grid; grid-template-columns: auto auto auto auto; gap: 4px 14px; font-size: var(--text-xs); }
 .rt__grid > span:not(:nth-child(4n + 1)) { text-align: right; }
-.rt__note { margin: 2px 0 0; max-width: 300px; color: var(--text-3); font-size: var(--text-xs); line-height: 1.5; }
 .rt__unpriced { color: var(--warn); font-size: var(--text-xs); font-weight: 600; cursor: pointer; }
 /* 有错误详情的结果加虚线下划线，提示可悬停 */
 .rt__issue-trigger { text-decoration: underline dotted; text-underline-offset: 3px; }
