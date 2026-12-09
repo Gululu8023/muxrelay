@@ -107,11 +107,11 @@ const selectedBucket = computed(() => {
     (value.health.points[index + 1]?.bucket ?? value.rangeEnd) === selection.interval?.endTime)
   return hour < 0 ? null : { hour, cls: selection.cls }
 })
-const querySignature = (value: LocationQueryRaw) => JSON.stringify([value.code, value.source, value.view, value.window, value.windowEnd])
+const querySignature = (value: LocationQueryRaw) => JSON.stringify([value.code, value.source, value.view, value.window, value.windowEnd, value.requestId])
 let appliedQuery: string | undefined
 let externalEntry = false
 function syncDrilldownQuery() {
-  const value = { ...route.query, code: reason.value?.code, source: reason.value?.source, view: undefined,
+  const value = { ...route.query, code: reason.value?.code, source: reason.value?.source, view: undefined, requestId: undefined,
     window: windowRange.value ? String(Date.parse(windowRange.value.startTime)) : undefined,
     windowEnd: windowRange.value ? String(Date.parse(windowRange.value.endTime)) : undefined }
   appliedQuery = querySignature(value)
@@ -122,6 +122,7 @@ watch(() => route.query, value => {
   // 返回缓存页时不重建相同条件，否则会触发分页和选中详情的重置。
   if (route.name !== 'requests' || signature === appliedQuery) return
   appliedQuery = signature
+  if (typeof value.requestId === 'string') search.value = value.requestId
   if (!active.value) {
     // 外部下钻使用明确携带的范围，不能因缓存恢复而打开上次查看的详情。
     externalEntry = true
@@ -211,7 +212,7 @@ onActivated(() => {
       <CardRow cap cols="repeat(2, minmax(0, 1fr))"><LatencyCard :data="overview?.performance" :loading="overviewLoading" /><ErrorReasonsCard :groups="overview?.errorReasons" :health="overview?.health" :loading="overviewLoading" :selected="reason ? reason.source + ':' + reason.code : null" @pick="pickReason" /></CardRow>
     </template>
     <UNotice v-if="error" tone="danger">{{ error }}</UNotice>
-    <ListPanel id="request-records" class="rq__records" :fill="false" :title="t('console.requests.records')" :count="gateway ? gatewayTotal : records?.total" :description="t(gateway ? 'console.requests.gatewayErrorsHint' : 'console.requests.recordSelectionHint')">
+    <ListPanel id="request-records" class="rq__records" :fill="false" :title="t('console.requests.records')" :count="gateway ? gatewayTotal : records?.total">
       <template #toolbar><ListToolbar>
         <template #filters>
           <UInput v-model="search" @keydown.enter="submitSearch" :placeholder="t('console.requests.v5dd37e9fdd')" :aria-label="t('console.requests.v8e355d0549')" clearable><template #icon><Search :size="14" /></template></UInput>

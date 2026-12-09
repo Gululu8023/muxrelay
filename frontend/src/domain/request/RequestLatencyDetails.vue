@@ -12,19 +12,20 @@ const props = defineProps<{ row: UsageListRecord }>()
 const { data, loading, error, refresh } = useUsageDetail(() => props.row.id)
 const total = computed(() => data.value?.latencyMs ?? props.row.latencyMs)
 const firstText = computed(() => (data.value ?? props.row).latencyDetails?.firstTextMs)
-// 与性能统计共用上游响应时长，不能用网关总耗时减首文本时间替代。
+// 与性能统计共用已终结请求的平均输出速率，完整请求耗时包含等待与思考，不扣除首字时间。
 const rate = computed(() => {
   const record = data.value ?? props.row
-  const duration = record.latencyDetails?.upstreamResponseMs
+  if (record.logicalOutcome === 'running' || record.completedAt == null) return null
+  const duration = record.latencyMs
   const output = record.tokenDetails.outputTokens
   return duration != null && duration > 0 && output != null && output > 0 ? output * 1000 / duration : null
 })
 
-// 首文本已在顶部摘要，不在分组里重复；分组只是阅读顺序，不表示阶段首尾相接。
+// 首字已在顶部摘要，不在分组里重复；分组只是阅读顺序，不表示阶段首尾相接。
 const GROUPS = [
   { key: 'gateway', timings: ['gatewayPreparationMs', 'keyQueueWaitMs', 'admissionDecisionMs'] },
   { key: 'schedule', timings: ['accountSelectionWaitMs', 'lastAccountSelectionMs', 'lastAccountQueueWaitMs', 'transportDecisionWaitMs'] },
-  { key: 'upstream', timings: ['wsConnectMs', 'upstreamHeadersMs', 'firstEventMs', 'firstReasoningMs', 'upstreamResponseMs'] },
+  { key: 'upstream', timings: ['wsConnectMs', 'upstreamHeadersMs', 'firstEventMs', 'firstReasoningMs', 'firstTokenLatencyMs', 'upstreamResponseMs'] },
   { key: 'reported', timings: ['upstreamApiOverheadMs', 'upstreamEngineMs', 'openaiProcessingMs'] },
 ] as const
 const timings = computed(() => requestTimingRows(data.value ?? props.row, data.value?.executionContext))
@@ -50,7 +51,7 @@ const missing = computed(() => timings.value.filter(row => row.key !== 'firstTex
     <UNotice v-if="error" tone="danger">{{ error }} <UButton @click="refresh">{{ t('console.retry') }}</UButton></UNotice>
     <dl class="rl__kpi">
       <div><dt>{{ t('console.requests.columns.firstText') }}</dt><dd class="mono">{{ milliseconds(firstText) }}</dd></div>
-      <div><dt>{{ t('console.requests.metrics.throughput') }}</dt><dd class="mono">{{ rate == null ? '—' : rate.toFixed(1) }}<small v-if="rate != null"> tok/s</small></dd></div>
+      <div :title="t('console.requests.throughputHint')"><dt>{{ t('console.requests.metrics.throughput') }}</dt><dd class="mono">{{ rate == null ? '—' : rate.toFixed(1) }}<small v-if="rate != null"> tok/s</small></dd></div>
       <div><dt>{{ t('console.requests.metrics.latency') }}</dt><dd class="mono">{{ milliseconds(total) }}</dd></div>
     </dl>
     <p v-if="loading" class="faint">{{ t('console.loading') }}</p>

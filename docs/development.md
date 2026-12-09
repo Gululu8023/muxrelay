@@ -18,6 +18,8 @@
 
 Node、Rust 和构建镜像版本由 `.github/scripts/toolchains.rb`、`backend/rust-toolchain.toml` 及容器配置核对；pnpm 版本以 `frontend/package.json` 的 `packageManager` 为准。数据库使用 PostgreSQL 18 和 Redis 8。
 
+Rust 使用仓库固定的已验证版本，开发、CI 与发行构建保持一致。新版本发布不构成升级要求；遇到安全、兼容或编译器问题时再安排升级并验证。依赖沿用锁文件和安全审计，普通版本更新按需采用。
+
 ~~~bash
 pnpm --dir frontend install --frozen-lockfile
 sh scripts/prepare-veil.sh

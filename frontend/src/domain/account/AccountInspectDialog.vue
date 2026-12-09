@@ -44,7 +44,7 @@ async function action(kind: 'refreshModels' | 'catalog') {
     </template>
     <template v-else-if="kind === 'concurrency'">
       <UNotice tone="info">{{ t('console.account.concurrencyFacts') }}</UNotice><p v-if="concurrency">{{ formatDate(concurrency.observedAt) }}</p>
-      <UTable :columns="columns" :rows="(concurrency?.entries ?? []).map(item => ({ ...item, id: item.leaseId }))" :loading="loading"><template #cell-startedAt="{ row }">{{ formatDate(row.startedAt) }}</template></UTable>
+      <UTable :columns="columns" :rows="(concurrency?.entries ?? []).map(item => ({ ...item, id: item.leaseId }))" :loading="loading"><template #cell-startedAt="{ row }"><span class="mono">{{ formatDate(row.startedAt) }}</span></template></UTable>
       <UPagination v-model:page="page" :page-size="20" :sizes="[20]" :total="concurrency?.total ?? 0" :disabled="loading" /><UButton @click="readConcurrency">{{ t('console.refresh') }}</UButton>
     </template>
     <template #footer><UButton :disabled="busy" @click="emit('close')">{{ t('console.close') }}</UButton></template>

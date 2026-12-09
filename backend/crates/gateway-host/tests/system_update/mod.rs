@@ -268,6 +268,8 @@ impl Fixture {
 #[derive(Clone, Copy)]
 enum ArchiveKind {
     Safe,
+    #[cfg(target_os = "linux")]
+    Executable(&'static [u8]),
     UnsafePath(&'static str),
 }
 
@@ -281,7 +283,12 @@ enum ChecksumKind {
 fn release_archive(kind: ArchiveKind) -> Vec<u8> {
     let encoder = GzEncoder::new(Vec::new(), Compression::default());
     let mut tar = Builder::new(encoder);
-    append_file(&mut tar, BINARY_NAME, b"new-binary", 0o755, false);
+    let binary: &[u8] = match kind {
+        #[cfg(target_os = "linux")]
+        ArchiveKind::Executable(content) => content,
+        _ => b"new-binary",
+    };
+    append_file(&mut tar, BINARY_NAME, binary, 0o755, false);
     append_file(&mut tar, "web/dist/index.html", b"new-web", 0o755, false);
     if let ArchiveKind::UnsafePath(name) = kind {
         append_file(&mut tar, name, b"escape", 0o755, true);

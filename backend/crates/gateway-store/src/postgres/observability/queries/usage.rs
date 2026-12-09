@@ -196,6 +196,13 @@ pub(crate) const USAGE_LIST_RECORD_SELECT: &str =
               as provider_account_authentication_kind,
             mr.upstream_model_id, mr.upstream_transport, mr.service_tier,
             mr.input_tokens, mr.output_tokens, mr.cached_input_tokens, mr.cache_write_input_tokens,
+            jsonb_build_object(
+              'ordinaryInput', mr.provider_observation_json #> '{rawUsage,input_tokens}',
+              'openai30m', mr.provider_observation_json #> '{rawUsage,input_tokens_details,cache_write_tokens_details,ttl_30m_tokens}',
+              'openai12h', mr.provider_observation_json #> '{rawUsage,input_tokens_details,cache_write_tokens_details,ttl_12h_tokens}',
+              'anthropic5m', mr.provider_observation_json #> '{rawUsage,cache_creation,ephemeral_5m_input_tokens}',
+              'anthropic1h', mr.provider_observation_json #> '{rawUsage,cache_creation,ephemeral_1h_input_tokens}'
+            ) as token_details_json,
             mr.reasoning_output_tokens, mr.image_input_tokens, mr.image_output_tokens,
             mr.total_tokens, mr.billing_snapshot_json, mr.cost_source, mr.cost_amount::text, mr.cost_currency,
             jsonb_build_object(
@@ -214,7 +221,7 @@ pub(crate) const USAGE_LIST_RECORD_SELECT: &str =
        mr.provider_observation_json #>> '{rawUsage,speed}' as speed,
        (mr.request_observation_json #>> '{request,thinkingBudgetTokens}')::bigint as thinking_budget_tokens,
        (mr.request_observation_json #>> '{request,reasoningObserved}')::boolean as reasoning_observed, mr.subagent_kind, mr.compact,
-            mr.started_at
+            mr.started_at, mr.completed_at
      from model_request_observations mr
      cross join lateral ";
 
@@ -271,6 +278,13 @@ pub(crate) const USAGE_RECORD_DETAIL_SELECT: &str =
             mr.error_details, mr.continuation_unavailable_reason, mr.upstream_connection_exit_reason,
             (mr.recovery_request_id is not null and mr.recovered_at is not null) as recovered,
             mr.input_tokens, mr.output_tokens, mr.cached_input_tokens, mr.cache_write_input_tokens,
+            jsonb_build_object(
+              'ordinaryInput', mr.provider_observation_json #> '{rawUsage,input_tokens}',
+              'openai30m', mr.provider_observation_json #> '{rawUsage,input_tokens_details,cache_write_tokens_details,ttl_30m_tokens}',
+              'openai12h', mr.provider_observation_json #> '{rawUsage,input_tokens_details,cache_write_tokens_details,ttl_12h_tokens}',
+              'anthropic5m', mr.provider_observation_json #> '{rawUsage,cache_creation,ephemeral_5m_input_tokens}',
+              'anthropic1h', mr.provider_observation_json #> '{rawUsage,cache_creation,ephemeral_1h_input_tokens}'
+            ) as token_details_json,
             mr.reasoning_output_tokens, mr.image_input_tokens, mr.image_output_tokens,
             mr.total_tokens, mr.billing_snapshot_json, mr.cost_source, mr.cost_amount::text,
             mr.cost_currency, mr.transport_decision_wait_ms, mr.connect_ms, mr.headers_ms,

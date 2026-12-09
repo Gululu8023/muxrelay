@@ -137,6 +137,9 @@ impl<'a> AnalyticsSnapshot<'a> {
             input_tokens: state.count("input_tokens"),
             cached_input_tokens: state.count("cached_input_tokens"),
             total_tokens: state.count("total_tokens"),
+            cache_rate_input_tokens: state.count("cache_rate_input_tokens"),
+            cache_rate_cached_input_tokens: state.count("cache_rate_cached_input_tokens"),
+            cache_rate_sample_count: state.count("cache_rate_sample_count"),
             billing_usd: state
                 .costs()?
                 .into_iter()
@@ -167,6 +170,9 @@ impl<'a> AnalyticsSnapshot<'a> {
                         "input_tokens",
                         "output_tokens",
                         "cached_input_tokens",
+                        "cache_rate_input_tokens",
+                        "cache_rate_cached_input_tokens",
+                        "cache_rate_sample_count",
                         "total_tokens",
                     ]),
                     distribution_names: None,
@@ -448,6 +454,7 @@ impl<'a> AnalyticsSnapshot<'a> {
         let distribution_names: &[&str] = match metric {
             UsageInsightMetric::Latency => &["latency_ms"],
             UsageInsightMetric::FirstToken => &["first_token_ms"],
+            UsageInsightMetric::FirstText => &["first_text_ms"],
             UsageInsightMetric::Throughput => &["throughput"],
             UsageInsightMetric::Load => &["admission_decision_ms", "account_selection_wait_ms"],
             _ => &[],
@@ -489,6 +496,9 @@ impl<'a> AnalyticsSnapshot<'a> {
                 "cached_input_tokens",
                 "cache_hit_request_count",
                 "cache_eligible_request_count",
+                "cache_rate_input_tokens",
+                "cache_rate_cached_input_tokens",
+                "cache_rate_sample_count",
                 "provider_reported_count",
                 "calculated_count",
                 "unavailable_count",
@@ -752,6 +762,7 @@ impl<'a> AnalyticsSnapshot<'a> {
                         "total_tokens",
                         "latency_ms_sum",
                         "first_token_ms_sum",
+                        "first_text_ms_sum",
                         "cancelled_count",
                         "incomplete_count",
                         "caller_error_count",
@@ -761,7 +772,7 @@ impl<'a> AnalyticsSnapshot<'a> {
                         "calculated_count",
                         "unavailable_count",
                     ]),
-                    distribution_names: Some(&["latency_ms", "first_token_ms"]),
+                    distribution_names: Some(&["latency_ms", "first_token_ms", "first_text_ms"]),
                 },
             )
             .await?;
@@ -805,6 +816,9 @@ impl<'a> AnalyticsSnapshot<'a> {
                 average_first_token_ms: (metrics.first_token_latency_count > 0).then(|| {
                     metrics.first_token_latency_sum_ms / metrics.first_token_latency_count
                 }),
+                average_first_text_ms: (metrics.first_text_latency_count > 0)
+                    .then(|| metrics.first_text_latency_sum_ms / metrics.first_text_latency_count),
+                first_text_count: metrics.first_text_latency_count,
                 average_latency_ms: (metrics.latency_count > 0).then(|| {
                     (metrics.latency_sum_ms as f64 / metrics.latency_count as f64).round() as u64
                 }),
@@ -813,6 +827,9 @@ impl<'a> AnalyticsSnapshot<'a> {
                     .map(|value| value.round() as u64),
                 first_token_p95_ms: state
                     .percentile("first_token_ms", 0.95)
+                    .map(|value| value.round() as u64),
+                first_text_p95_ms: state
+                    .percentile("first_text_ms", 0.95)
                     .map(|value| value.round() as u64),
                 cancelled_count: metrics.cancelled_count,
                 incomplete_count: metrics.incomplete_count,

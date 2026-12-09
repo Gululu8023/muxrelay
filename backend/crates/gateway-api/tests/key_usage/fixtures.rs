@@ -58,6 +58,9 @@ pub(super) async fn fixture() -> AdminTestFixture {
         input_tokens: 1000,
         output_tokens: 100,
         cached_input_tokens: 900,
+        cache_rate_input_tokens: 1000,
+        cache_rate_cached_input_tokens: 900,
+        cache_rate_sample_count: 1,
         reasoning_output_tokens: 40,
         total_tokens: 1100,
         token_observations: gateway_admin::model::observability::TokenObservationCounts {
@@ -141,9 +144,11 @@ fn usage_record() -> UsageListRecord {
         upstream_transport: Some("websocket".to_owned()),
         service_tier: Some("private-sentinel".to_owned()),
         input_tokens: Some(1000),
+        ordinary_input_tokens: Some(100),
         output_tokens: Some(100),
         cached_input_tokens: Some(900),
         cache_write_input_tokens: Some(0),
+        cache_write_details: Vec::new(),
         reasoning_output_tokens: Some(40),
         image_input_tokens: None,
         image_output_tokens: None,
@@ -185,5 +190,6 @@ fn usage_record() -> UsageListRecord {
         subagent_kind: Some("private-sentinel".to_owned()),
         compact: false,
         started_at: Utc::now(),
+        completed_at: Some(Utc::now()),
     }
 }

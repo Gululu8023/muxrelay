@@ -11,8 +11,9 @@ use gateway_admin::model::{
 use serde::Serialize;
 
 use crate::admin::observability::{
-    BillingView, HealthTimelineView, PageData, TokenDetailsView, billing_view,
-    health_timeline_view, usage_list_token_details,
+    BillingView, CacheWriteDetailView, HealthTimelineView, PageData, TokenDetailsView,
+    TokenObservationView, billing_view, cache_write_details_view, health_timeline_view,
+    token_observation_view, usage_list_token_details,
 };
 
 #[derive(Serialize)]
@@ -108,6 +109,12 @@ struct MetricsView {
     cache_write_input_tokens: Option<u64>,
     reasoning_output_tokens: Option<u64>,
     total_tokens: Option<u64>,
+    token_observations: TokenObservationView,
+    cached_token_rate: Option<f64>,
+    first_text_p50_ms: Option<f64>,
+    first_text_p95_ms: Option<f64>,
+    first_text_p99_ms: Option<f64>,
+    first_text_count: u64,
     tokens_incomplete: bool,
     cost_usd: Option<String>,
     cost_incomplete: bool,
@@ -137,6 +144,24 @@ fn metrics(value: &RequestMetrics, costs: &[CurrencyCost], coverage: &CostCovera
         ),
         reasoning_output_tokens: observed(value.reasoning_output_tokens, samples.reasoning_output),
         total_tokens: observed(value.total_tokens, samples.total),
+        token_observations: token_observation_view(samples),
+        // 缓存比例只使用同时观测到输入与缓存读的样本，不能用独立合计相除。
+        cached_token_rate: (value.cache_rate_input_tokens > 0).then(|| {
+            value.cache_rate_cached_input_tokens as f64 / value.cache_rate_input_tokens as f64
+        }),
+        first_text_p50_ms: value
+            .first_text_latency_percentiles
+            .p50_ms
+            .map(|value| value.as_f64()),
+        first_text_p95_ms: value
+            .first_text_latency_percentiles
+            .p95_ms
+            .map(|value| value.as_f64()),
+        first_text_p99_ms: value
+            .first_text_latency_percentiles
+            .p99_ms
+            .map(|value| value.as_f64()),
+        first_text_count: value.first_text_latency_count,
         tokens_incomplete: samples.total < value.request_count,
         cost_usd: costs
             .iter()
@@ -249,6 +274,7 @@ pub(super) struct RecordView {
     provider: Option<String>,
     id: String,
     created_at: DateTime<Utc>,
+    completed_at: Option<DateTime<Utc>>,
     created_at_display: String,
     model: Option<String>,
     route: Option<String>,
@@ -259,6 +285,8 @@ pub(super) struct RecordView {
     client_transport: Option<String>,
     upstream_transport: Option<String>,
     token_details: Option<TokenDetailsView>,
+    ordinary_input_tokens: Option<u64>,
+    cache_write_details: Vec<CacheWriteDetailView>,
     billing: Option<BillingView>,
     cost_amount: Option<String>,
     cost_currency: Option<String>,
@@ -291,8 +319,9 @@ struct OutputTimingView {
 }
 
 pub(super) fn usage_record(value: UsageListRecord, time: crate::time::TimePresenter) -> RecordView {
-    let token_details = [
+    let has_token_details = [
         value.input_tokens,
+        value.ordinary_input_tokens,
         value.output_tokens,
         value.cached_input_tokens,
         value.cache_write_input_tokens,
@@ -303,13 +332,17 @@ pub(super) fn usage_record(value: UsageListRecord, time: crate::time::TimePresen
     ]
     .iter()
     .any(Option::is_some)
-    .then(|| usage_list_token_details(&value));
+        || !value.cache_write_details.is_empty();
+    // 普通输入或 TTL 可以独立已知，统一总量缺失时仍需保留明细入口。
+    let token_details = has_token_details.then(|| usage_list_token_details(&value));
     let billing = billing_view(value.billing.as_ref());
+    let cache_write_details = cache_write_details_view(&value.cache_write_details);
     RecordView {
         failure_reason: failure_reason(&value),
         provider: value.provider_kind,
         id: value.id,
         created_at: value.started_at,
+        completed_at: value.completed_at,
         created_at_display: time.datetime(&value.started_at),
         model: value.requested_model_id,
         route: Some(value.endpoint),
@@ -320,6 +353,8 @@ pub(super) fn usage_record(value: UsageListRecord, time: crate::time::TimePresen
         client_transport: Some(value.client_transport),
         upstream_transport: value.upstream_transport,
         token_details,
+        ordinary_input_tokens: value.ordinary_input_tokens,
+        cache_write_details,
         billing,
         // 不用 HTTP 状态或终态猜测费用：取消及流中断也可能已经产生真实用量。
         cost_amount: value.cost_amount.map(|amount| amount.to_string()),
@@ -356,6 +391,7 @@ pub(super) struct RecordSummaryView {
     provider: Option<String>,
     id: String,
     created_at: DateTime<Utc>,
+    completed_at: Option<DateTime<Utc>>,
     model: Option<String>,
     status: &'static str,
     status_code: Option<u16>,
@@ -364,6 +400,7 @@ pub(super) struct RecordSummaryView {
     cost_currency: Option<String>,
     cost_source: String,
     first_token_latency_ms: Option<u64>,
+    first_text_latency_ms: Option<u64>,
     latency_ms: Option<u64>,
 }
 
@@ -383,6 +420,7 @@ pub(super) fn records(
                     provider: record.provider,
                     id: record.id,
                     created_at: record.created_at,
+                    completed_at: record.completed_at,
                     model: record.model,
                     status: record.status,
                     status_code: record.status_code,
@@ -391,6 +429,7 @@ pub(super) fn records(
                     cost_currency: record.cost_currency,
                     cost_source: record.cost_source,
                     first_token_latency_ms: record.first_token_latency_ms,
+                    first_text_latency_ms: record.latency_details.first_text_ms,
                     latency_ms: record.latency_ms,
                 }
             })

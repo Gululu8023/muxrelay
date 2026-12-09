@@ -142,6 +142,10 @@ impl HostPromptGuard {
                 assessment.coverage = Coverage::Incomplete;
                 return Ok((assessment.clone(), None, false));
             }
+            // 首次进入审查先记录进度；重试须保留上次指纹，直到完成复用判断。
+            if context.state.snapshot().is_none() {
+                context.state.progress(assessment.clone());
+            }
             let (rules_revision, rules) = self.active_rules().await?;
             let mut digest = Sha256::new();
             for fact in [
@@ -186,6 +190,7 @@ impl HostPromptGuard {
             .map_err(|_| "prompt_guard_unavailable")??;
             let mut classification = classification;
             assessment = local_decision(&classification, &config);
+            let local_blocked = assessment.action == GuardAction::Block;
             assessment.rules_version = format!("{VERSION}:{rules_revision}");
             assessment.mode = config.mode.clone();
             assessment.local_ms = elapsed(started);
@@ -207,9 +212,13 @@ impl HostPromptGuard {
                     .await
                     .map_err(|_| "prompt_guard_store_unavailable")?;
             context.state.set_feedback(
-                serde_json::to_value(feedback).map_err(|_| "prompt_guard_unavailable")?,
+                serde_json::to_value(&feedback).map_err(|_| "prompt_guard_unavailable")?,
             );
             if locked {
+                // 观察模式只保留拟处置，不占用事件请求 ID，后续上游拒绝仍须写入证据。
+                if config.mode == "enforce" {
+                    self.record_local_incident(context, &feedback, true).await?;
+                }
                 assessment.action = GuardAction::Block;
                 assessment.terminal = true;
                 assessment.reason_code = Some("prompt_guard_conversation_locked".into());
@@ -253,6 +262,15 @@ impl HostPromptGuard {
                 }
             }
             assessment.would_action = assessment.action;
+            // 只把有本地证据且最终实际拦截的请求升级为会话限制，模型判定或复审故障不单独写锁。
+            if !locked
+                && local_blocked
+                && assessment.action == GuardAction::Block
+                && config.mode == "enforce"
+            {
+                self.record_local_incident(context, &feedback, false)
+                    .await?;
+            }
             if config.mode == "observe" {
                 assessment.action = GuardAction::Allow;
             }
@@ -564,7 +582,11 @@ impl PromptGuard for HostPromptGuard {
         let (assessment, fingerprint, reused) = match result {
             Ok(result) => result,
             Err(kind) => {
-                let mut assessment = context.state.snapshot().unwrap_or_else(pending);
+                let Some(mut assessment) = context.state.snapshot() else {
+                    // 尚未进入已启用的审查阶段，取消只属于普通请求记录。
+                    return Err(ProviderError::new(kind, UpstreamSendState::NotSent)
+                        .with_retry_prohibited());
+                };
                 assessment.action = GuardAction::Cancelled;
                 assessment.would_action = GuardAction::Cancelled;
                 assessment.reason_code = Some(
@@ -581,7 +603,7 @@ impl PromptGuard for HostPromptGuard {
                 );
             }
         };
-        if !reused {
+        if !reused && assessment.action != GuardAction::Disabled {
             context.state.record(assessment.clone(), fingerprint);
         }
         match assessment.action {

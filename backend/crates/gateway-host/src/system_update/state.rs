@@ -41,6 +41,10 @@ struct PersistedOperation {
     error: Option<String>,
     started_at: Option<String>,
     finished_at: Option<String>,
+    #[serde(default)]
+    origin_instance: Option<String>,
+    #[serde(default)]
+    expected_files: Option<ReleaseFiles>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize)]
@@ -241,6 +245,9 @@ pub(crate) fn recover_interrupted(path: &Path, lock_path: &Path) -> Result<(), O
     if !matches!(state.operation.status, PersistedStatus::Running) {
         return Ok(());
     }
+    if matches!(state.operation.kind, Some(PersistedKind::Restart)) {
+        return Ok(());
+    }
     let _lock = match OperationFileLock::acquire(lock_path) {
         Ok(lock) => lock,
         Err(error) if error.kind() == SystemOperationErrorKind::Conflict => return Ok(()),
@@ -288,6 +295,8 @@ pub(crate) fn set_running(
         error: None,
         started_at: Some(Utc::now().to_rfc3339()),
         finished_at: None,
+        origin_instance: None,
+        expected_files: None,
     };
     write_persisted(path, &state)
 }
@@ -325,12 +334,93 @@ pub(crate) fn finish(
                 state.previous_version = current;
                 std::mem::swap(&mut state.current_files, &mut state.previous_files);
             }
-            SystemOperationKind::Restart => {}
+            SystemOperationKind::Restart => {
+                state.operation.message = Some("服务重启已确认".to_owned());
+            }
         }
         state.operation.target_version = version;
     }
     state.operation.finished_at = Some(Utc::now().to_rfc3339());
+    state.operation.origin_instance = None;
+    state.operation.expected_files = None;
     write_persisted(path, &state)
+}
+
+pub(crate) fn set_progress(path: &Path, id: &str, message: &str) -> Result<(), OperationError> {
+    let mut state = read_persisted(path)?;
+    if state.operation.operation_id.as_deref() == Some(id)
+        && matches!(state.operation.status, PersistedStatus::Running)
+    {
+        state.operation.message = Some(message.to_owned());
+        write_persisted(path, &state)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn start_restart(
+    config: &SystemUpdateConfig,
+    operation_id: &str,
+    instance: &str,
+) -> Result<(), OperationError> {
+    let mut state = read_persisted(&config.update_state_file)?;
+    let files = ReleaseFiles::installed(config)?;
+    let started_at = Utc::now().to_rfc3339();
+    state.operation = PersistedOperation {
+        operation_id: Some(operation_id.to_owned()),
+        kind: Some(PersistedKind::Restart),
+        // 旧版（含 1.1.0）会将无锁 running 判为中断；磁盘终态只确认交接已安排。
+        // 新版以确认标记继续对外返回 running，直到新实例核对版本及文件。
+        status: PersistedStatus::Succeeded,
+        target_version: Some(
+            state
+                .current_version
+                .clone()
+                .unwrap_or_else(|| config.version.clone()),
+        ),
+        message: Some("已安排服务重启".to_owned()),
+        error: None,
+        started_at: Some(started_at.clone()),
+        finished_at: Some(started_at),
+        origin_instance: Some(instance.to_owned()),
+        expected_files: Some(files),
+    };
+    write_persisted(&config.update_state_file, &state)
+}
+
+pub(crate) fn recover_restart(
+    config: &SystemUpdateConfig,
+    running: &ReleaseFiles,
+    instance: &str,
+) -> Result<(), OperationError> {
+    let state = read_persisted(&config.update_state_file)?;
+    if !matches!(state.operation.kind, Some(PersistedKind::Restart))
+        || !(matches!(state.operation.status, PersistedStatus::Running)
+            || matches!(state.operation.status, PersistedStatus::Succeeded)
+                && state.operation.origin_instance.is_some())
+        || state.operation.origin_instance.as_deref() == Some(instance)
+    {
+        return Ok(());
+    }
+    let _lock = match OperationFileLock::acquire(&config.update_lock_file) {
+        Ok(lock) => lock,
+        Err(error) if error.kind() == SystemOperationErrorKind::Conflict => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    // 同版本重启也由新实例核对文件指纹，旧进程可响应不代表重启完成。
+    let confirmed = state.operation.expected_files.as_ref() == Some(running)
+        && state.operation.target_version.as_deref() == Some(config.version.as_str())
+        && ReleaseFiles::installed(config)? == *running;
+    if let Some(id) = state.operation.operation_id.as_deref() {
+        finish(
+            &config.update_state_file,
+            id,
+            SystemOperationKind::Restart,
+            Some(config.version.clone()),
+            None,
+            (!confirmed).then(|| "服务已启动，但运行版本或文件与重启目标不一致".to_owned()),
+        )?;
+    }
+    Ok(())
 }
 
 pub(crate) fn read_status(
@@ -338,7 +428,16 @@ pub(crate) fn read_status(
     need_restart: bool,
 ) -> Result<SystemUpdateStatus, OperationError> {
     let state = read_persisted(path)?;
-    let operation = state.operation;
+    let mut operation = state.operation;
+    if matches!(operation.kind, Some(PersistedKind::Restart))
+        && matches!(operation.status, PersistedStatus::Succeeded)
+        && operation.origin_instance.is_some()
+    {
+        // 兼容终态不能让仍可响应的旧实例提前向客户端确认重启成功。
+        operation.status = PersistedStatus::Running;
+        operation.message = Some("等待服务重启并确认运行文件".to_owned());
+        operation.finished_at = None;
+    }
     Ok(SystemUpdateStatus {
         need_restart,
         previous_version: state.previous_version,

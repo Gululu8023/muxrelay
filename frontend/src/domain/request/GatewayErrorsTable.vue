@@ -4,6 +4,10 @@ import { computed, ref, watch } from 'vue'
 import { UButton, UEmpty, UNotice, UTable } from '@/ui'
 import type { TableColumn } from '@/ui'
 import RecordDialog from '@/patterns/RecordDialog.vue'
+import PanelSection from '@/patterns/PanelSection.vue'
+import DetailList from '@/patterns/DetailList.vue'
+import CopyText from '@/domain/shared/CopyText.vue'
+import RequestFailure from './RequestFailure.vue'
 import StatusText from '@/domain/shared/StatusText.vue'
 import { getDiagnosticsDownloadUrl, getOpsErrors } from '@/api/modules/usage'
 import type { UsageRangeQuery } from '@/api/modules/usage'
@@ -35,7 +39,7 @@ const columns = computed<TableColumn[]>(() => [
 ])
 const failure = (value: string) => requestEnumLabel('failureKinds', value)
 
-// 详情：沿用记录弹窗的翻条头部，内容少，单页显示事实、错误信息与受控详情
+// 详情：与请求详情同一结构——失败原因、上下文，追踪信息与错误详情默认折叠；没有值的字段不显示
 const position = computed(() => rows.value.findIndex(row => row.id === selectedId.value))
 const current = computed(() => rows.value[position.value] ?? null)
 // 诊断包由服务端按附件返回并重新脱敏；用链接下载，沿用当前会话 Cookie
@@ -45,17 +49,20 @@ const facts = computed(() => {
   const row = current.value
   return row ? [
     { label: t('console.requests.errorSource'), value: row.metadata.source, mono: true },
-    { label: t('console.portal.route'), value: row.route, mono: true },
-    { label: 'HTTP', value: [row.clientStatusCode, row.upstreamStatusCode].filter(code => code != null).join(' / ') || null, mono: true },
     { label: t('console.requests.errorCode'), value: row.providerErrorCode, mono: true },
+    // 客户端状态码已在标题旁；只有上游另有状态码时才列出
+    { label: t('console.requests.upstreamStatus'), value: row.upstreamStatusCode == null ? null : String(row.upstreamStatusCode), mono: true },
+    { label: t('console.portal.route'), value: row.route, mono: true },
     { label: t('console.requests.columns.key'), value: row.clientApiKeyName },
     { label: t('console.requests.columns.account'), value: row.accountName ?? row.accountEmail },
     { label: t('console.requests.columns.model'), value: row.model, mono: true },
     { label: t('console.requests.columns.ip'), value: row.clientIp, mono: true },
-    { label: t('console.requests.columns.id'), value: row.requestId, mono: true, wide: true },
-    { label: 'ID', value: row.id, mono: true, wide: true },
-  ] : []
+  ].filter(fact => fact.value) : []
 })
+const trace = computed(() => current.value ? [
+  { label: t('console.requests.columns.id'), value: current.value.requestId },
+  { label: t('console.requests.errorId'), value: current.value.id },
+].filter((item): item is { label: string, value: string } => !!item.value) : [])
 </script>
 
 <template>
@@ -74,11 +81,14 @@ const facts = computed(() => {
     <template #status><StatusText v-if="current" tone="danger">{{ current.clientStatusCode ?? current.upstreamStatusCode ?? '—' }}</StatusText></template>
     <template #main>
       <template v-if="current">
-        <p class="ge__message">{{ current.message }}</p>
-        <dl class="ge__facts">
-          <div v-for="fact in facts" :key="fact.label" :class="{ 'is-wide': fact.wide }"><dt>{{ fact.label }}</dt><dd :class="{ mono: fact.mono }">{{ fact.value ?? '—' }}</dd></div>
-        </dl>
-        <section v-if="current.errorDetails"><h4 class="ge__h">{{ t('console.requests.errorDetails') }}</h4><pre class="ge__pre">{{ current.errorDetails }}</pre></section>
+        <div class="ge">
+          <PanelSection :title="t('console.requests.failureReason')"><RequestFailure :title="failure(current.failureClass)" :message="current.message" /></PanelSection>
+          <PanelSection v-if="facts.length" :title="t('console.requests.context')">
+            <DetailList :items="facts"><template #default="{ index: i }"><span :class="{ mono: facts[i]!.mono }">{{ facts[i]!.value }}</span></template></DetailList>
+          </PanelSection>
+          <details v-if="trace.length" class="ge__fold"><summary>{{ t('console.requests.traceInfo') }}</summary><DetailList :items="trace"><template #default="{ index: i }"><CopyText :text="trace[i]!.value" /></template></DetailList></details>
+          <details v-if="current.errorDetails" class="ge__fold"><summary>{{ t('console.requests.errorDetails') }}</summary><pre class="ge__pre">{{ current.errorDetails }}</pre></details>
+        </div>
       </template>
     </template>
     <template #footer>
@@ -92,12 +102,9 @@ const facts = computed(() => {
 .ge__err { display: flex; align-items: baseline; gap: var(--space-2); min-width: 0; }
 .ge__err b { flex: none; font-weight: 600; }
 .ge__msg { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); font-size: var(--text-sm); }
-.ge__message { margin: 0; font-size: var(--text-md); line-height: 1.5; }
-.ge__facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3) var(--space-5); margin: 0; padding: var(--space-4); border-radius: var(--radius-md); background: var(--surface-2); }
-.ge__facts div { display: grid; gap: 2px; min-width: 0; }
-.ge__facts .is-wide { grid-column: 1 / -1; }
-.ge__facts dt { font-size: var(--text-xs); color: var(--text-3); }
-.ge__facts dd { margin: 0; font-size: var(--text-sm); overflow-wrap: anywhere; }
-.ge__h { margin: 0 0 var(--space-2); font-size: var(--fs-section); font-weight: 650; }
+.ge { display: grid; gap: var(--space-5); min-width: 0; }
+/* 折叠区与请求详情、审查详情同一样式 */
+.ge__fold summary { cursor: pointer; color: var(--text-2); font-size: var(--fs-section); font-weight: var(--fw-title); }
+.ge__fold[open] summary { margin-bottom: var(--space-2); }
 .ge__pre { margin: 0; max-height: 280px; overflow: auto; padding: var(--space-3); border-radius: var(--radius-md); background: var(--surface-2); font-family: var(--font-mono); font-size: var(--text-xs); white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>

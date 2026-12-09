@@ -40,6 +40,7 @@ pub(super) fn router() -> Router<crate::ApiState> {
         )
         .route("/api/admin/prompt-guard/policy", get(guard_policy))
         .route("/api/admin/prompt-guard/rules", get(guard_rules))
+        .route("/api/admin/prompt-guard/rules/stats", get(guard_rule_stats))
         .route(
             "/api/admin/prompt-guard/candidates/{id}",
             get(guard_candidate),
@@ -61,6 +62,14 @@ pub(super) fn router() -> Router<crate::ApiState> {
         .route("/api/admin/prompt-guard/profiles", get(guard_profiles))
         .route("/api/admin/prompt-guard/locks", get(guard_locks))
         .route("/api/admin/prompt-guard/locks/release", post(guard_release))
+        .route(
+            "/api/admin/prompt-guard/records/disposition",
+            post(guard_dispose),
+        )
+        .route(
+            "/api/admin/prompt-guard/records/{request_id}/history",
+            get(guard_history),
+        )
 }
 
 async fn settings(
@@ -347,9 +356,23 @@ fn guard_list_response(
     if let Some(items) = page["items"].as_array_mut() {
         for item in items {
             item["startedAtDisplay"] = json!(time.rfc_display(item["startedAt"].as_str()));
+            if let Some(workflow) = item["workflow"].as_object_mut() {
+                // 列表只携带状态与操作版本，人工备注和操作者按详情读取。
+                workflow.retain(|key, _| {
+                    matches!(
+                        key.as_str(),
+                        "eventRequestId"
+                            | "needsReview"
+                            | "status"
+                            | "revision"
+                            | "restriction"
+                            | "followupCount"
+                    )
+                });
+            }
             // 列表只下发列表事实，完整命中、复审与策略版本通过详情按需读取。
             if let Some(assessment) = item["assessment"].as_object_mut() {
-                // 类别列只需要名称，不把完整命中、匹配内容或复审证据带进列表。
+                // 类别列只需要名称，不把完整命中、匹配内容或复审证据带进列表；原因码用于日志说明处置来源。
                 let names = assessment
                     .get("categories")
                     .and_then(serde_json::Value::as_array)
@@ -371,6 +394,7 @@ fn guard_list_response(
                             | "coverage"
                             | "totalMs"
                             | "upstreamPolicy"
+                            | "reasonCode"
                             | "categoryNames"
                     )
                 });
@@ -398,15 +422,20 @@ async fn guard_record(
         protocol: None,
         model: None,
         action: None,
+        processing_status: None,
+        events_only: false,
         mode: None,
         category: None,
         policy_version: None,
         review_result: None,
         upstream_policy: None,
         origin: None,
+        rule_id: None,
         min_score: None,
         max_score: None,
         include_charts: false,
+        sort: None,
+        restriction: None,
     };
     let record = state
         .admin
@@ -543,7 +572,21 @@ async fn guard_profiles(
         .profiles(query)
         .await
         .map_err(map_admin_service_error)?;
-    with_display_time(&state, &mut result, "last_seen_at");
+    with_display_time(&state, &mut result, "last_triggered_at");
+    Ok(AdminResponse::new(
+        StatusCode::OK,
+        AdminEnvelope::ok(result),
+    ))
+}
+async fn guard_rule_stats(
+    _auth: AdminAuth,
+    State(state): State<crate::ApiState>,
+    AdminQuery(query): AdminQuery<gateway_admin::ports::prompt_guard::GuardRuleStatsQuery>,
+) -> Result<impl IntoResponse, AdminError> {
+    let result = guard_control(&state)?
+        .rule_stats(query)
+        .await
+        .map_err(map_admin_service_error)?;
     Ok(AdminResponse::new(
         StatusCode::OK,
         AdminEnvelope::ok(result),
@@ -569,6 +612,9 @@ async fn guard_locks(
 struct GuardRelease {
     id: i64,
     revision: i64,
+    request_id: String,
+    review_revision: i64,
+    reason: String,
 }
 async fn guard_release(
     auth: AdminAuth,
@@ -576,12 +622,54 @@ async fn guard_release(
     AdminJson(input): AdminJson<GuardRelease>,
 ) -> Result<impl IntoResponse, AdminError> {
     guard_control(&state)?
-        .release_lock(&auth.context().mutation_context(), input.id, input.revision)
+        .dispose(
+            &auth.context().mutation_context(),
+            gateway_admin::ports::prompt_guard::GuardDisposition {
+                targets: vec![gateway_admin::ports::prompt_guard::GuardDispositionTarget {
+                    request_id: input.request_id,
+                    revision: input.review_revision,
+                    lock_id: Some(input.id),
+                    lock_revision: Some(input.revision),
+                }],
+                action: "release".into(),
+                reason: input.reason,
+            },
+        )
         .await
         .map_err(map_admin_service_error)?;
     Ok(AdminResponse::new(
         StatusCode::OK,
         AdminEnvelope::ok(json!({"released":true})),
+    ))
+}
+
+async fn guard_dispose(
+    auth: AdminAuth,
+    State(state): State<crate::ApiState>,
+    AdminJson(input): AdminJson<gateway_admin::ports::prompt_guard::GuardDisposition>,
+) -> Result<impl IntoResponse, AdminError> {
+    guard_control(&state)?
+        .dispose(&auth.context().mutation_context(), input)
+        .await
+        .map_err(map_admin_service_error)?;
+    Ok(AdminResponse::new(
+        StatusCode::OK,
+        AdminEnvelope::ok(json!({"processed": true})),
+    ))
+}
+
+async fn guard_history(
+    _auth: AdminAuth,
+    State(state): State<crate::ApiState>,
+    axum::extract::Path(request_id): axum::extract::Path<String>,
+) -> Result<impl IntoResponse, AdminError> {
+    let history = guard_control(&state)?
+        .disposition_history(&request_id)
+        .await
+        .map_err(map_admin_service_error)?;
+    Ok(AdminResponse::new(
+        StatusCode::OK,
+        AdminEnvelope::ok(history),
     ))
 }
 

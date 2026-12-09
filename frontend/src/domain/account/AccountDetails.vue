@@ -34,18 +34,14 @@ const cap = computed(() => ({ profile: current.value.capabilities.basicProfile |
 const hasActions = computed(() => Object.values(cap.value).some(Boolean))
 const mix = computed(() => {
   const usage = current.value.usage
-  const known = [usage.inputTokens, usage.outputTokens, usage.cachedInputTokens, usage.cacheWriteInputTokens, usage.reasoningOutputTokens].every(value => value !== null)
-  const input = known ? usage.inputTokens! - usage.cachedInputTokens! - usage.cacheWriteInputTokens! : usage.inputTokens
-  const output = known ? usage.outputTokens! - usage.reasoningOutputTokens! : usage.outputTokens
-  // 输入包含缓存、输出包含推理；只在组成完整且不重叠时绘制占比，不重复累计 Token。
-  const disjoint = known && input! >= 0 && output! >= 0
-  const rows = [{ key: 'input', label: t('console.key.inputTokens'), value: input, tone: 'var(--accent)' },
-    { key: 'cacheRead', label: t('console.key.cachedTokens'), value: usage.cachedInputTokens, tone: 'var(--info-solid)' },
-    { key: 'output', label: t('console.key.outputTokens'), value: output, tone: 'var(--warn-solid)' },
-    { key: 'reasoning', label: t('console.key.reasoningTokens'), value: usage.reasoningOutputTokens, tone: 'var(--text-3)' },
-    { key: 'cacheWrite', label: t('console.key.cacheWriteTokens'), value: usage.cacheWriteInputTokens, tone: 'var(--line-strong)' }]
-  const denominator = disjoint ? rows.reduce((sum, row) => sum + row.value!, 0) : null
-  return { total: usage.totalTokens, rows: rows.map(row => ({ ...row, pct: denominator ? row.value! / denominator * 100 : null })) }
+  // 各字段可能来自不同请求的已知合计，不能相减构造普通输入或非推理输出，缓存与推理只列数值。
+  const rows = [{ key: 'input', label: t('console.key.inputTokens'), value: usage.inputTokens, included: true, tone: 'var(--accent)' },
+    { key: 'cacheRead', label: t('console.key.cachedTokens'), value: usage.cachedInputTokens, included: false, tone: 'var(--info-solid)' },
+    { key: 'output', label: t('console.key.outputTokens'), value: usage.outputTokens, included: true, tone: 'var(--warn-solid)' },
+    { key: 'reasoning', label: t('console.key.reasoningTokens'), value: usage.reasoningOutputTokens, included: false, tone: 'var(--text-3)' },
+    { key: 'cacheWrite', label: t('console.key.cacheWriteTokens'), value: usage.cacheWriteInputTokens, included: false, tone: 'var(--line-strong)' }]
+  const denominator = usage.inputTokens !== null && usage.outputTokens !== null ? usage.inputTokens + usage.outputTokens : null
+  return { total: usage.totalTokens, rows: rows.map(row => ({ ...row, pct: denominator && row.included && row.value !== null ? row.value / denominator * 100 : null })) }
 })
 // 数值列给窄基准宽：默认 120px 时六列合计超过 1920 屏下的栏宽，费用列会被挤进横向滚动区。
 const columns = computed<TableColumn[]>(() => [{ key: 'model', label: t('console.account.models'), width: '24%' }, { key: 'calls', label: t('console.account.requests'), width: '72px', kind: 'number' }, { key: 'successRate', label: t('console.account.successRate'), width: '72px', kind: 'number' }, { key: 'tokens', label: t('console.account.prototype.inputOutput'), width: '150px', kind: 'number' }, { key: 'cache', label: t('console.key.cachedTokens'), width: '88px', kind: 'number' }, { key: 'costUsd', label: t('console.account.cost'), width: '96px', kind: 'number' }])

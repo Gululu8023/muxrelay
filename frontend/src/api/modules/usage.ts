@@ -22,6 +22,11 @@ export interface UsageTokenDetails {
   totalTokensDisplay: string
 }
 
+export interface UsageCacheWriteDetail {
+  ttlSeconds: number
+  inputTokens: number
+}
+
 export interface UsageCost {
   currency: string
   estimatedAmount: string
@@ -130,11 +135,14 @@ export interface UsageListRecord extends UsageErrorFacts {
   reasoningPreset: string | null
   subagentKind: string | null
   compact: boolean
+  ordinaryInputTokens?: number | null
+  cacheWriteDetails: UsageCacheWriteDetail[]
   tokenDetails: UsageTokenDetails
   billing: UsageBilling | null
   latencyDetails: UsageLatencyDetails
   firstTokenLatencyMs: number | null
   latencyMs: number | null
+  completedAt: string | null
   createdAt: string
   createdAtDisplay: string
   clientIp: string | null
@@ -193,6 +201,7 @@ export interface UsageRecord extends UsageErrorFacts {
   imageOutputTokens: number | null
   message: string
   metadata: UsageRecordMetadata
+  completedAt: string | null
   createdAt: string
   createdAtDisplay: string
   clientIp: string | null
@@ -206,6 +215,8 @@ export interface UsageRecord extends UsageErrorFacts {
   compact: boolean | null
   requestKind: string | null
   subagentKind: string | null
+  ordinaryInputTokens?: number | null
+  cacheWriteDetails: UsageCacheWriteDetail[]
   tokenDetails: UsageTokenDetails
   billing: UsageBilling | null
   costs: UsageCost[]
@@ -330,6 +341,10 @@ export interface UsageOverviewPerformanceMetrics {
   firstTokenP50Ms: number | null
   firstTokenP95Ms: number | null
   firstTokenP99Ms: number | null
+  firstTextP50Ms: number | null
+  firstTextP95Ms: number | null
+  firstTextP99Ms: number | null
+  firstTextCount: number
   outputThroughputP10: number | null
   outputThroughputP50: number | null
   outputThroughputP90: number | null
@@ -354,12 +369,14 @@ export interface UsageOverviewCostPoint {
   inputTokens: number
   outputTokens: number
   cachedInputTokens: number
+  cacheWriteInputTokens: number
+  reasoningOutputTokens: number
   totalTokens: number
   estimatedCost: string | null
   standardCost: string | null
   noCacheCost: string | null
   cacheSavings: string | null
-  cachedTokenRate: number
+  cachedTokenRate: number | null
   cacheHitRequestRate: number | null
 }
 
@@ -374,11 +391,13 @@ export interface UsageOverviewCost {
   costPerRequest: string | null
   costPerSuccessfulRequest: string | null
   tokensPerRequest: number
-  cachedTokenRate: number
+  cachedTokenRate: number | null
   cacheHitRequestRate: number | null
   inputTokens: number
   outputTokens: number
   cachedInputTokens: number
+  cacheWriteInputTokens: number
+  reasoningOutputTokens: number
   totalTokens: number
   points: UsageOverviewCostPoint[]
   coverage: UsageCostCoverage
@@ -388,7 +407,7 @@ export interface UsageErrorReason { source: UsageErrorOrigin, code: string, coun
 
 export interface UsageInsightsOverviewResponse {
   errorReasons: UsageErrorReason[]
-  comparison: { requestsPercent: number | null, tokensPercent: number | null, costPercent: number | null, successPoints: number | null, firstTokenPercent: number | null, cachePoints: number | null } | null
+  comparison: { requestsPercent: number | null, tokensPercent: number | null, costPercent: number | null, successPoints: number | null, firstTokenPercent: number | null, firstTextPercent: number | null, cachePoints: number | null } | null
   rangeStart: string
   rangeEnd: string
   analytics: AnalyticsMetadata
@@ -398,7 +417,7 @@ export interface UsageInsightsOverviewResponse {
   cost: UsageOverviewCost
 }
 
-export type UsagePerformanceMetric = 'latency' | 'firstToken' | 'throughput' | 'load'
+export type UsagePerformanceMetric = 'latency' | 'firstToken' | 'firstText' | 'throughput' | 'load'
 export type UsageCostMetric = 'cost' | 'savings' | 'cache'
 
 export interface UsageMetricSeries<S, P = S> {
@@ -418,23 +437,27 @@ interface UsageMetricData {
   health: UsageOverviewHealth
   latency: UsageMetricSeries<UsageLatencyPercentiles>
   firstToken: UsageMetricSeries<UsageLatencyPercentiles>
+  firstText: UsageMetricSeries<UsageLatencyPercentiles>
   throughput: UsageMetricSeries<{ p10: number | null, p50: number | null, p90: number | null }>
   load: UsageMetricSeries<UsageOverviewLoad>
   cost: UsageMetricSeries<UsageCostSummary, { estimatedCost: string | null, noCacheCost: string | null }>
   savings: UsageMetricSeries<UsageCostSummary, string | null>
-  cache: UsageMetricSeries<UsageCostSummary, { inputTokens: number, cachedTokenRate: number, cacheHitRequestRate: number | null }>
+  cache: UsageMetricSeries<UsageCostSummary, { inputTokens: number, cachedTokenRate: number | null, cacheHitRequestRate: number | null }>
 }
 
 export type UsageMetricResponse<M extends keyof UsageMetricData> = {
   [K in M]: { analytics: AnalyticsMetadata, granularity: string, metric: K, data: UsageMetricData[K] }
 }[M]
 
-export type UsageDiagnosticSort = 'name' | 'requestCount' | 'errorCount' | 'firstToken' | 'latencyP95' | 'retryCount' | 'cost'
+export type UsageDiagnosticSort = 'name' | 'requestCount' | 'errorCount' | 'firstToken' | 'firstText' | 'latencyP95' | 'retryCount' | 'cost'
 
 export interface UsageDiagnosticItem {
   providers: string[]
   costShare: number | null
   averageFirstTokenMs: number | null
+  averageFirstTextMs: number | null
+  firstTextP95Ms: number | null
+  firstTextCount: number
   key: string
   name: string
   authenticationKind: string | null

@@ -50,6 +50,7 @@ fn admin_routes_should_use_get_post_and_declared_path_parameters() {
             "/api/admin/audit/{id}",
             "/api/admin/prompt-guard/candidates/{id}",
             "/api/admin/prompt-guard/records/{request_id}",
+            "/api/admin/prompt-guard/records/{request_id}/history",
             "/api/admin/settings/client-profiles/{provider}",
             "/api/admin/settings/client-profiles/{provider}/preview",
             "/api/admin/{*path}",

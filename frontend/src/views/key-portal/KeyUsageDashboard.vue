@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { LogOut, PlugZap } from '@lucide/vue'
-import { UAreaChart, UButton, UCard, UEmpty, UNotice, UPagination, UProgress, USegmented, USkeleton, UTable, UTabs, UUnlimited, UValue } from '@/ui'
-import type { TableColumn } from '@/ui'
+import { UAreaChart, UButton, UCard, UEmpty, UNotice, UPagination, UProgress, USegmented, USkeleton, UTable, UUnlimited, UValue } from '@/ui'
+import type { ChartSeries, TableColumn } from '@/ui'
 import { BRAND } from '@/brand/brand'
 import BrandLogo from '@/brand/BrandLogo.vue'
 import ThemeToggle from '@/layout/ThemeToggle.vue'
@@ -14,6 +14,10 @@ import { keyBudgetWindows } from '@/domain/key/budgetWindows'
 import KeyUseDialog from '@/domain/key/KeyUseDialog.vue'
 import RecordDialog from '@/patterns/RecordDialog.vue'
 import RecordStats from '@/patterns/RecordStats.vue'
+import PanelSection from '@/patterns/PanelSection.vue'
+import DetailList from '@/patterns/DetailList.vue'
+import RequestFailure from '@/domain/request/RequestFailure.vue'
+import { tokenTrendSeries } from '@/domain/request/tokenTrendSeries'
 import { getKeyUsageOverview, getKeyUsageRecords, getKeyUsageRecord } from '@/api/modules/key-usage'
 import type { KeyUsageQuery, KeyUsageRecord, KeyUsageRecordKind, KeyUsageRecordSummary, KeyTokenField } from '@/api/modules/key-usage'
 import { useRemoteData } from '@/composables/useRemoteData'
@@ -27,6 +31,13 @@ const page = ref(1), anchor = ref(Date.now()), configuring = ref(false), logoutE
 const period = ref<KeyUsageQuery['period']>('today'), kind = ref<KeyUsageRecordKind>('all')
 const query = computed(() => ({ period: period.value, asOf: anchor.value }))
 watch([period, kind], () => { page.value = 1; selectedId.value = null })
+const trend = ref<'requests' | 'firstText' | 'tokens' | 'cache'>('requests')
+const trendOptions = computed(() => [
+  { value: 'requests', label: t('console.dashboard.tabs.requests') },
+  { value: 'firstText', label: t('console.requests.columns.firstText') },
+  { value: 'tokens', label: t('console.dashboard.tabs.tokens') },
+  { value: 'cache', label: t('console.requests.columns.cacheHitRate') },
+])
 const periods = computed(() => (['today', '7d', '30d'] as const).map(value => ({ value, label: t('console.portal.period.' + value) })))
 const kinds = computed(() => (['all', 'success', 'error'] as const).map(value => ({ value, label: t('console.portal.kind.' + value) })))
 const { data: overview, loading, pending: overviewPending, error } = useRemoteData(signal => getKeyUsageOverview(query.value, { signal, silent: true, retry: false }), { key: () => 'overview' + period.value })
@@ -52,21 +63,57 @@ const columns = computed<TableColumn[]>(() => [
   { key: 'tokens', label: 'Token', width: '100px', kind: 'number' },
   { key: 'cost', label: t('console.dashboard.tabs.cost'), width: '100px', kind: 'number' },
 ])
-const tokenFields: KeyTokenField[] = ['inputTokens', 'outputTokens', 'cachedInputTokens', 'cacheWriteInputTokens', 'reasoningOutputTokens', 'imageInputTokens', 'imageOutputTokens', 'totalTokens']
 const statusTones = { success: 'ok', error: 'danger', incomplete: 'warn', cancelled: 'neutral', running: 'info', unknown: 'neutral' } as const
 const duration = (value: number) => fmtMs(value)
-// 记录详情：与管理端同一套记录弹窗（摘要条 + 标签页），在当前页的记录内上一条 / 下一条。
-const detailTab = ref<'overview' | 'tokens'>('overview')
-watch(() => selectedId.value !== null, open => { if (open) detailTab.value = 'overview' })
-const detailTabs = computed(() => [
-  { value: 'overview' as const, label: t('console.portal.detailTabs.overview') },
-  { value: 'tokens' as const, label: t('console.portal.detailTabs.tokens') },
-])
+// 记录详情：与管理端请求详情同一结构，不分页签：失败原因 → 请求信息 → Token 明细；没有值的字段不显示。
+// 只展示持有者自己的请求事实，不含账号、出站与追踪标识等管理端信息。
+const detailFacts = computed(() => {
+  const r = selected.value
+  if (!r) return []
+  const transport = r.clientTransport && r.upstreamTransport && r.upstreamTransport !== r.clientTransport ? r.clientTransport + ' → ' + r.upstreamTransport : r.clientTransport
+  return [
+    { label: t('console.portal.route'), value: r.route },
+    { label: t('console.portal.transport'), value: transport },
+    { label: t('console.portal.clientIp'), value: r.clientIp },
+    { label: 'User-Agent', value: r.userAgent },
+    { label: t('console.portal.firstToken'), value: r.firstTokenLatencyMs == null ? null : duration(r.firstTokenLatencyMs) },
+    { label: t('console.requests.timings.firstEventMs'), value: r.latencyDetails.firstEventMs == null ? null : duration(r.latencyDetails.firstEventMs) },
+    { label: t('console.requests.timings.firstReasoningMs'), value: r.latencyDetails.firstReasoningMs == null ? null : duration(r.latencyDetails.firstReasoningMs) },
+  ].filter((fact): fact is { label: string, value: string } => !!fact.value)
+})
+// Token 子项紧跟所属总数并缩进，已知零值保留，未知子项不补零。
+const detailTokens = computed(() => {
+  const k = selected.value?.tokenDetails
+  if (!k) return []
+  const rows: { field: KeyTokenField | 'ordinaryInputTokens', sub: boolean }[] = [{ field: 'inputTokens', sub: false }, { field: 'ordinaryInputTokens', sub: true }, { field: 'cachedInputTokens', sub: true }, { field: 'cacheWriteInputTokens', sub: true }, { field: 'imageInputTokens', sub: true }, { field: 'outputTokens', sub: false }, { field: 'reasoningOutputTokens', sub: true }, { field: 'imageOutputTokens', sub: true }, { field: 'totalTokens', sub: false }]
+  return rows.map(row => ({ ...row, value: row.field === 'ordinaryInputTokens' ? selected.value?.ordinaryInputTokens : k[row.field] })).filter(row => row.value != null || row.field === 'cacheWriteInputTokens' && !!selected.value?.cacheWriteDetails.length)
+})
+const trendSeries = computed<ChartSeries[]>(() => {
+  const points = overview.value?.trend ?? []
+  if (trend.value === 'firstText') return (['P50', 'P95', 'P99'] as const).map((q, i) => ({ name: q, color: ['var(--accent)', 'var(--warn-solid)', 'var(--danger-solid)'][i]!, values: points.map(point => point[('firstText' + q + 'Ms') as 'firstTextP50Ms']), fill: i === 0 }))
+  if (trend.value === 'tokens') return tokenTrendSeries(points)
+  if (trend.value === 'cache') return [{ name: t('console.requests.columns.cacheHitRate'), color: 'var(--c-purple-solid)', values: points.map(point => point.cachedTokenRate == null ? null : point.cachedTokenRate * 100) }]
+  return [{ name: t('console.dashboard.tabs.requests'), color: 'var(--accent)', values: points.map(point => point.requests) }, { name: t('console.portal.failedAndInterrupted'), color: 'var(--danger-solid)', values: points.map(point => point.failedRequests + point.incompleteRequests), fill: false }]
+})
+const trendFormat = computed(() => trend.value === 'firstText' ? duration : trend.value === 'cache' ? (value: number) => fmtPercent(value, 1) : formatNumber)
+// 复用原来的四项摘要，Token 与百分比分开切换，不把命中率放到 Token 刻度上。
+const usageStats = computed(() => {
+  const s = overview.value?.summary
+  const compact = (value: number | null | undefined) => value == null ? null : fmtCompact(value)
+  const row = (label: string, value: string | null, hint?: string) => ({ label, value, hint })
+  if (trend.value === 'firstText') return [
+    ...(['P50', 'P95', 'P99'] as const).map(q => row(q, s?.[('firstText' + q + 'Ms') as 'firstTextP50Ms'] == null ? null : duration(s[('firstText' + q + 'Ms') as 'firstTextP50Ms']!))),
+    row(t('console.requests.observedSamples'), compact(s?.firstTextCount), t('console.requests.firstTextSamples', { count: s?.firstTextCount ?? 0 })),
+  ]
+  if (trend.value === 'tokens') return [row(t('console.portal.tokens.inputTokens'), compact(s?.inputTokens)), row(t('console.portal.tokens.outputTokens'), compact(s?.outputTokens)), row(t('console.portal.tokens.reasoningOutputTokens'), compact(s?.reasoningOutputTokens)), row('Token', compact(s?.totalTokens), s?.tokensIncomplete ? t('console.portal.partialTokens') : undefined)]
+  if (trend.value === 'cache') return [row(t('console.requests.columns.cacheHitRate'), s?.cachedTokenRate == null ? null : fmtPercent(s.cachedTokenRate * 100, 1), t('console.requests.cacheHint')), row(t('console.portal.tokens.cachedInputTokens'), compact(s?.cachedInputTokens)), row(t('console.portal.tokens.cacheWriteInputTokens'), compact(s?.cacheWriteInputTokens)), row(t('console.portal.tokens.inputTokens'), compact(s?.inputTokens))]
+  return [row(t('console.portal.requests'), compact(s?.requests)), row('Token', compact(s?.totalTokens), s?.tokensIncomplete ? t('console.portal.partialTokens') : undefined), row(t('console.dashboard.tabs.cost'), s ? formatUsd(s.costUsd) : null, s?.costIncomplete ? t('console.portal.billingHint') : undefined), row(t('common.v47d2ca1352'), s?.successRate == null ? null : fmtPercent(s.successRate * 100), t('console.requests.successRule'))]
+})
 const position = computed(() => records.value?.items.findIndex(item => item.id === selectedId.value) ?? -1)
 function move(offset: number) { const next = records.value?.items[position.value + offset]; if (next) selectedId.value = next.id }
 const detailStats = computed(() => selected.value ? [
   { label: t('console.portal.duration'), value: selected.value.latencyMs == null ? null : duration(selected.value.latencyMs) },
-  { label: t('console.portal.firstToken'), value: selected.value.firstTokenLatencyMs == null ? null : duration(selected.value.firstTokenLatencyMs) },
+  { label: t('console.requests.columns.firstText'), value: selected.value.latencyDetails.firstTextMs == null ? null : duration(selected.value.latencyDetails.firstTextMs) },
   { label: 'Token', value: selected.value.tokenDetails?.totalTokens == null ? null : formatNumber(selected.value.tokenDetails.totalTokens) },
   { label: t('console.portal.cost'), value: cost(selected.value, true) === null ? null : (selected.value.costSource === 'calculated' ? '≈ ' : '') + cost(selected.value, true) },
 ] : [])
@@ -108,14 +155,11 @@ function cost(record: KeyUsageRecord | KeyUsageRecordSummary, exact = false) { r
       </UCard>
 
       <UCard :title="t('console.portal.usage')" :description="t('console.portal.ownTrend')">
-        <template #actions><USegmented v-model="period" size="sm" :options="periods" :aria-label="t('console.portal.range')" /></template>
+        <template #actions><USegmented v-model="trend" size="sm" :options="trendOptions" :aria-label="t('console.dashboard.v7b4a01b186')" /><USegmented v-model="period" size="sm" :options="periods" :aria-label="t('console.portal.range')" /></template>
         <dl class="kp__kpi">
-          <div><dt>{{ t('console.portal.requests') }}</dt><dd class="mono"><USkeleton v-if="loading" width="72px" height="24px" /><UValue v-else :value="overview?.summary.requests" :format="fmtCompact" /></dd></div>
-          <div :title="overview?.summary.tokensIncomplete ? t('console.portal.partialTokens') : undefined"><dt>Token</dt><dd class="mono"><USkeleton v-if="loading" width="72px" height="24px" /><UValue v-else :value="overview?.summary.totalTokens" :format="fmtCompact" /></dd></div>
-          <div :title="overview?.summary.costIncomplete ? t('console.portal.billingHint') : undefined"><dt>{{ t('console.dashboard.tabs.cost') }}</dt><dd class="mono"><USkeleton v-if="loading" width="72px" height="24px" /><UValue v-else :value="overview ? formatUsd(overview.summary.costUsd) : null" /></dd></div>
-          <div :title="t('console.requests.successRule')"><dt>{{ t('common.v47d2ca1352') }}</dt><dd class="mono"><USkeleton v-if="loading" width="72px" height="24px" /><UValue v-else :value="overview?.summary.successRate == null ? null : fmtPercent(overview.summary.successRate * 100)" /></dd></div>
+          <div v-for="stat in usageStats" :key="stat.label" :title="stat.hint"><dt>{{ stat.label }}</dt><dd class="mono"><USkeleton v-if="loading" width="72px" height="24px" /><UValue v-else :value="stat.value" /></dd></div>
         </dl>
-        <UAreaChart :series="[{ name: t('console.dashboard.tabs.requests'), color: 'var(--accent)', values: overview?.trend.map(point => point.requests) ?? [] }, { name: t('console.portal.failedAndInterrupted'), color: 'var(--danger-solid)', values: overview?.trend.map(point => point.failedRequests + point.incompleteRequests) ?? [], fill: false }]" :labels="overview?.trend.map(point => point.label) ?? []" :height="160" />
+        <UAreaChart :series="trendSeries" :labels="overview?.trend.map(point => point.label) ?? []" :format-axis="trend === 'firstText' || trend === 'cache' ? trendFormat : undefined" :format-value="trendFormat" :height="160" />
       </UCard>
 
       <UCard :title="t('console.portal.records')" :description="t('console.portal.failureHint')" flush class="kp__recent">
@@ -123,7 +167,7 @@ function cost(record: KeyUsageRecord | KeyUsageRecordSummary, exact = false) { r
         <UTable :columns="columns" :rows="records?.items ?? []" :loading="recordsLoading" @row-click="selectedId = $event.id">
           <template #cell-createdAt="{ row }"><span class="mono">{{ fmtDateTime(Date.parse(row.createdAt)) }}</span></template>
           <template #cell-model="{ row }"><div class="kp__model"><ProviderMark :provider="row.provider ?? 'unknown'" :label="false" /><span class="mono">{{ row.model }}</span></div></template>
-          <template #cell-status="{ row }"><div class="kp__res"><StatusText :tone="statusTones[row.status]">{{ t('console.portal.statuses.' + row.status) }}<template v-if="row.status === 'success' && row.latencyMs != null"> · {{ fmtMs(row.latencyMs) }}</template></StatusText><span v-if="row.failureReason" class="kp__why" :title="t('console.portal.failureReasons.' + row.failureReason)">{{ t('console.portal.failureReasons.' + row.failureReason) }}</span></div></template>
+          <template #cell-status="{ row }"><div class="kp__res"><StatusText :tone="statusTones[row.status]">{{ t('console.portal.statuses.' + row.status) }}<template v-if="row.status === 'success' && row.latencyMs != null"> · {{ fmtMs(row.latencyMs) }}</template><template v-if="row.completedAt && row.firstTextLatencyMs != null"> · {{ t('console.requests.columns.firstText') }} {{ fmtMs(row.firstTextLatencyMs) }}</template></StatusText><span v-if="row.failureReason" class="kp__why" :title="t('console.portal.failureReasons.' + row.failureReason)">{{ t('console.portal.failureReasons.' + row.failureReason) }}</span></div></template>
           <template #cell-cost="{ row }"><UValue :value="cost(row)" :title="cost(row, true) ?? undefined" :unknown-hint="t('console.portal.billingHint')" /></template>
           <template #cell-tokens="{ row }"><UValue :value="row.totalTokens" :format="fmtCompact" /></template>
           <template #empty><UEmpty :title="t('common.v8789aaa26c')" /></template>
@@ -135,19 +179,20 @@ function cost(record: KeyUsageRecord | KeyUsageRecordSummary, exact = false) { r
     <RecordDialog :open="!!selectedId" :title="selected?.id ?? selectedId ?? ''" :subtitle="detailSubtitle" :index="Math.max(position, 0)" :total="records?.items.length ?? 0" :busy="detailLoading" @close="selectedId = null" @prev="move(-1)" @next="move(1)">
       <template #status><StatusText v-if="selected" :tone="statusTones[selected.status]">{{ t('console.portal.statuses.' + selected.status) }}<template v-if="selected.statusCode != null"> · {{ selected.statusCode }}</template></StatusText></template>
       <template #summary><RecordStats v-if="selected" :items="detailStats" /></template>
-      <template #tabs><UTabs v-if="selected" v-model="detailTab" :items="detailTabs" /></template>
       <template #main>
         <UNotice v-if="detailError" tone="danger">{{ detailError }} <UButton @click="refreshDetail">{{ t('console.retry') }}</UButton></UNotice>
         <p v-if="detailLoading && !selected" class="faint">{{ t('console.loading') }}</p>
         <template v-if="selected">
-          <template v-if="detailTab === 'overview'">
-            <UNotice v-if="selected.failureReason" tone="warn">{{ t('console.portal.failureReasons.' + selected.failureReason) }}</UNotice>
-            <dl class="kp__dl"><dt>{{ t('console.portal.requestId') }}</dt><dd class="mono">{{ selected.id }}</dd><dt>{{ t('console.portal.route') }}</dt><dd><UValue :value="selected.route" /></dd><dt>{{ t('console.portal.model') }}</dt><dd><UValue :value="selected.model" /></dd><dt>{{ t('console.portal.transport') }}</dt><dd><UValue :value="selected.clientTransport" /> → <UValue :value="selected.upstreamTransport" /></dd><dt>{{ t('console.portal.clientIp') }}</dt><dd><UValue :value="selected.clientIp" /></dd><dt>User-Agent</dt><dd><UValue :value="selected.userAgent" /></dd></dl>
-          </template>
-          <template v-else>
-            <dl class="kp__dl kp__dl--2"><template v-for="field in tokenFields" :key="field"><dt>{{ t('console.portal.tokens.' + field) }}</dt><dd class="mono"><UValue :value="selected.tokenDetails?.[field]" :format="formatNumber" /></dd></template></dl>
-            <p class="faint kp__hint">{{ t('console.portal.billingHint') }}</p>
-          </template>
+          <div class="kp__detail">
+            <RequestFailure v-if="selected.failureReason" :title="t('console.portal.statuses.' + selected.status)" :hint="t('console.portal.failureReasons.' + selected.failureReason)" />
+            <PanelSection v-if="detailFacts.length" :title="t('console.portal.requestInfo')">
+              <DetailList :items="detailFacts"><template #default="{ index: i }"><span class="mono">{{ detailFacts[i]!.value }}</span></template></DetailList>
+            </PanelSection>
+            <PanelSection v-if="detailTokens.length" :title="t('console.portal.detailTabs.tokens')">
+              <template v-for="row in detailTokens" :key="row.field"><div class="kp__kv" :class="{ 'is-sub': row.sub }"><span>{{ t('console.portal.tokens.' + row.field) }}</span><span class="mono">{{ row.value == null ? '—' : formatNumber(row.value) }}</span></div><template v-if="row.field === 'cacheWriteInputTokens'"><div v-for="bucket in selected.cacheWriteDetails" :key="bucket.ttlSeconds" class="kp__kv is-sub"><span>{{ t('console.requests.cacheWriteTtl', { seconds: bucket.ttlSeconds }) }}</span><span class="mono">{{ formatNumber(bucket.inputTokens) }}</span></div></template></template>
+              <p class="faint kp__hint">{{ t('console.portal.billingHint') }}</p>
+            </PanelSection>
+          </div>
         </template>
       </template>
     </RecordDialog>
@@ -186,11 +231,9 @@ h1 { font-size: var(--text-xl); font-weight: 650; }
 .kp__res { display: grid; gap: 2px; min-width: 0; }
 .kp__why { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-xs); color: var(--text-2); }
 .kp__back { border: 0; padding: 0; background: none; cursor: pointer; font: inherit; }/* 记录详情键值：标签列固定，值可换行；Token 明细两组并排 */
-.kp__dl { display: grid; grid-template-columns: 140px minmax(0, 1fr); gap: 0 var(--space-4); margin: 0; max-width: 720px; font-size: var(--text-sm); }
-.kp__dl dt, .kp__dl dd { padding: 8px 0; border-bottom: 1px solid var(--line); }
-.kp__dl dt { color: var(--text-3); }
-.kp__dl dd { margin: 0; overflow-wrap: anywhere; }
-.kp__dl--2 { grid-template-columns: 140px minmax(0, 1fr) 140px minmax(0, 1fr); max-width: none; }
 .kp__hint { margin: var(--space-3) 0 0; font-size: var(--text-xs); }
+.kp__detail { display: grid; gap: var(--space-5); min-width: 0; }
+.kp__kv { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; font-size: var(--text-sm); }
+.kp__kv.is-sub > :first-child { padding-left: 12px; color: var(--text-3); }
 
 </style>

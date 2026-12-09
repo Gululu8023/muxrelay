@@ -208,6 +208,9 @@ async fn dashboard_summary_should_compare_separate_yesterday_metrics_with_today_
             request_count: 2,
             input_tokens: 100,
             cached_input_tokens: 20,
+            cache_rate_input_tokens: 100,
+            cache_rate_cached_input_tokens: 20,
+            cache_rate_sample_count: 2,
             total_tokens: 120,
             ..Default::default()
         },
@@ -216,6 +219,9 @@ async fn dashboard_summary_should_compare_separate_yesterday_metrics_with_today_
         request_count: 4,
         input_tokens: 400,
         cached_input_tokens: 200,
+        cache_rate_input_tokens: 400,
+        cache_rate_cached_input_tokens: 200,
+        cache_rate_sample_count: 4,
         total_tokens: 500,
         ..Default::default()
     };
@@ -1662,9 +1668,11 @@ fn total_record(
         upstream_transport: None,
         service_tier: None,
         input_tokens: Some(800),
+        ordinary_input_tokens: Some(800),
         output_tokens: Some(200),
         cached_input_tokens: Some(0),
         cache_write_input_tokens: Some(0),
+        cache_write_details: Vec::new(),
         reasoning_output_tokens: Some(0),
         image_input_tokens: None,
         image_output_tokens: None,
@@ -1707,6 +1715,7 @@ fn total_record(
         subagent_kind: None,
         compact: false,
         started_at: now,
+        completed_at: Some(now),
     }
 }
 
@@ -1722,6 +1731,9 @@ fn health_metric_point(bucket_start: DateTime<Utc>, metrics: RequestMetrics) -> 
 
 fn diagnostic(name: &str, request_count: u64) -> DiagnosticObservation {
     DiagnosticObservation {
+        average_first_text_ms: None,
+        first_text_count: 0,
+        first_text_p95_ms: None,
         average_first_token_ms: None,
         first_token_p95_ms: None,
         cancelled_count: 0,

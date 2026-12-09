@@ -48,7 +48,9 @@ export interface SystemUpdateDetail {
   cached: boolean
   updateSupported: boolean
   unsupportedReason: string | null
+  unsupportedReasonCode?: string | null
   warning: string | null
+  warningCode?: string | null
   retryAt: string | null
   retryAtDisplay: string | null
 }
@@ -70,7 +72,9 @@ export interface SystemUpdateStatus {
     status: 'idle' | 'running' | 'succeeded' | 'failed'
     targetVersion: string | null
     message: string | null
+    messageCode?: string | null
     error: string | null
+    errorCode?: string | null
     startedAt: string | null
     startedAtDisplay: string | null
     finishedAt: string | null

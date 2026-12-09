@@ -24,7 +24,7 @@ const view = computed(() => {
   <div class="pg" role="list">
     <div
       v-for="a in view.cells" :key="a.id" role="listitem" class="pg__cell" :class="`is-${tone(a.status)}`"
-      :title="`${a.name} · ${t('console.dashboard.poolStates.' + ({ normal:'normal',quota_paused:'quotaPaused',quota_exhausted:'quotaExhausted',rate_limited:'rateLimited',disabled:'disabled',error:'error' }[a.status]))}`" :aria-label="`${a.name}，${t('console.dashboard.poolStates.' + ({ normal:'normal',quota_paused:'quotaPaused',quota_exhausted:'quotaExhausted',rate_limited:'rateLimited',disabled:'disabled',error:'error' }[a.status]))}`"
+      :title="`${a.name || t('accountDisplay.unnamed')} · ${t('console.dashboard.poolStates.' + ({ normal:'normal',quota_paused:'quotaPaused',quota_exhausted:'quotaExhausted',rate_limited:'rateLimited',disabled:'disabled',error:'error' }[a.status]))}`" :aria-label="`${a.name || t('accountDisplay.unnamed')}，${t('console.dashboard.poolStates.' + ({ normal:'normal',quota_paused:'quotaPaused',quota_exhausted:'quotaExhausted',rate_limited:'rateLimited',disabled:'disabled',error:'error' }[a.status]))}`"
     />
     <div v-if="view.folded" role="listitem" class="pg__more" :title="t('console.dashboard.v53ede706bf', { value0: view.folded })">+{{ view.folded }}</div>
   </div>

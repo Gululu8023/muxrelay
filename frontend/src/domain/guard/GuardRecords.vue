@@ -1,88 +1,194 @@
 <script setup lang="ts">
 import { useDebouncedSearch } from '@/composables/useDebouncedSearch'
-import { Search } from '@lucide/vue'
+import { Eye, Link2, LockOpen, Search } from '@lucide/vue'
 import { computed, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
-import { UButton, UEmpty, UInput, UNotice, UPagination, USelect, UTable, UValue } from '@/ui'
+import { useRoute, useRouter } from 'vue-router'
+import { ACTION_TONE, UButton, UEmpty, UIconButton, UInput, UNotice, UPagination, USelect, UTable, UTag, UValue } from '@/ui'
 import type { TableColumn } from '@/ui'
 import { getGuardRecordPage, getGuardRules } from '@/api/modules/guard'
+import type { GuardDispositionTarget, GuardListRecord } from '@/api/modules/guard'
 import { useRemoteData } from '@/composables/useRemoteData'
 import { usePageScope, usePageState } from '@/composables/usePageCache'
-import { useGuardState, actionLabel, actionTone } from './state'
+import { useToast } from '@/composables/useToast'
+import { useGuardState, actionLabel, actionTone, guardCategoryLabel, guardResultLabel, guardReasonLabel, guardRuleLabel, queueReasonLabel, remainingLabel, restrictionPaused, restrictionState, upstreamPolicyLabel } from './state'
 import { t, formatDate, formatNumber } from '@/i18n'
 import StatusText from '@/domain/shared/StatusText.vue'
 import ProviderMark from '@/domain/shared/ProviderMark.vue'
 import ListPanel from '@/patterns/ListPanel.vue'
 import ListToolbar from '@/patterns/ListToolbar.vue'
 import GuardRecordDialog from './GuardRecordDialog.vue'
-const state = useGuardState(), route = useRoute()
-const search = usePageState('guard.records.search', ''), action = usePageState('guard.records.action', ''), mode = usePageState('guard.records.mode', ''), category = usePageState('guard.records.category', '')
+import GuardDispositionDialog from './GuardDispositionDialog.vue'
+
+/**
+ * 事件处置与审查日志共用的列表：事件只列原始事件并提供处置，日志按请求列出审查结果。
+ * 打开的详情写入 `?record=<requestId>`：打开用 push、翻条用 replace，浏览器后退可关闭或恢复详情。
+ */
+const props = defineProps<{ eventsOnly?: boolean }>()
+const state = useGuardState(), route = useRoute(), router = useRouter(), toast = useToast(), cacheKey = props.eventsOnly ? 'guard.events' : 'guard.records'
+const processingStatus = usePageState(cacheKey + '.processing', props.eventsOnly ? 'pending' : '')
+const restrictionFilter = usePageState(cacheKey + '.restriction', '')
+// 深链表达完整的筛选意图：核查状态与限制状态一起按链接重置，不能叠加页面缓存里上一次深链留下的条件。
+if (props.eventsOnly && (route.query.processingStatus || route.query.restriction)) {
+  processingStatus.value = route.query.processingStatus === 'pending' || route.query.processingStatus === 'processed' ? route.query.processingStatus : ''
+  restrictionFilter.value = route.query.restriction === 'active' ? 'active' : ''
+}
+const search = usePageState(cacheKey + '.search', ''), action = usePageState(cacheKey + '.action', ''), mode = usePageState(cacheKey + '.mode', ''), category = usePageState(cacheKey + '.category', '')
+// 下钻筛选来自其他页面，以可清除的标签展示；清除时改写地址，列表按新地址重建。
+const clientKeyId = typeof route.query.clientKeyId === 'string' ? route.query.clientKeyId : undefined
+const ruleId = typeof route.query.ruleId === 'string' ? route.query.ruleId : undefined
+const reviewResult = typeof route.query.reviewResult === 'string' ? route.query.reviewResult : undefined
+// 统计下钻的平台只约束当前列表，不改写顶栏的全局范围。
+const protocol = route.query.protocol === 'openai' || route.query.protocol === 'anthropic' ? route.query.protocol : undefined
 if (typeof route.query.q === 'string') search.value = route.query.q
 else if (typeof route.query.requestId === 'string') search.value = route.query.requestId
+if (route.query.processingStatus || route.query.restriction || clientKeyId || ruleId || reviewResult || protocol || typeof route.query.action === 'string') { search.value = ''; action.value = ''; mode.value = ''; category.value = '' }
 if (typeof route.query.q === 'string' || typeof route.query.requestId === 'string') { action.value = ''; mode.value = ''; category.value = '' }
-if (route.query.action === 'missing') { search.value = ''; action.value = 'missing'; mode.value = ''; category.value = '' }
-const page = usePageState('guard.records.page', 1), pageSize = usePageState('guard.records.size', 20), selected = ref<string | null>(null), position = ref(0), pendingPosition = ref<number | null>(null)
-usePageScope('guard.records', () => JSON.stringify([state.scope.value, route.query.q, route.query.requestId, route.query.action, route.query.start, route.query.end, route.query.at]), page)
+if (typeof route.query.action === 'string') action.value = route.query.action
+const page = usePageState(cacheKey + '.page', 1), pageSize = usePageState(cacheKey + '.size', 20)
+// 深链筛选是明确的查询入口，不能沿用此前列表的页码。
+if (route.query.processingStatus || route.query.restriction || clientKeyId || ruleId || reviewResult || protocol || route.query.action || route.query.q || route.query.requestId) page.value = 1
+usePageScope(cacheKey, () => JSON.stringify([state.scope.value, protocol, route.query.q, route.query.requestId, route.query.action, clientKeyId, ruleId, reviewResult, route.query.start, route.query.end, route.query.at]), page)
 const { query: searchQuery, submit: submitSearch } = useDebouncedSearch(search)
 const recordRange = computed(() => {
-  if (route.query.action === 'missing' && typeof route.query.start === 'string' && typeof route.query.end === 'string' && Number.isFinite(Date.parse(route.query.start)) && Number.isFinite(Date.parse(route.query.end)) && Date.parse(route.query.start) < Date.parse(route.query.end)) return { ...state.query.value, start: route.query.start, end: route.query.end }
+  const query = { ...state.query.value, protocol: protocol ?? state.query.value.protocol }
+  if (typeof route.query.start === 'string' && typeof route.query.end === 'string' && Number.isFinite(Date.parse(route.query.start)) && Number.isFinite(Date.parse(route.query.end)) && Date.parse(route.query.start) < Date.parse(route.query.end)) return { ...query, start: route.query.start, end: route.query.end }
   const at = typeof route.query.at === 'string' ? Date.parse(route.query.at) : NaN
   // 从历史请求定位审查记录时使用请求发生时间，不受管理页默认近 24 小时限制。
   return searchQuery.value === route.query.q && Number.isFinite(at)
-    ? { ...state.query.value, start: new Date(at - 1000).toISOString(), end: new Date(at + 1000).toISOString() } : state.query.value
+    ? { ...query, start: new Date(at - 1000).toISOString(), end: new Date(at + 1000).toISOString() } : query
 })
-watch([searchQuery, action, mode, category, pageSize, () => state.scope.value], () => { page.value = 1; selected.value = null; pendingPosition.value = null }, { flush: 'sync' })
-const { data, loading, error, refresh } = useRemoteData(signal => getGuardRecordPage({ ...recordRange.value, page: page.value, pageSize: pageSize.value, requestId: searchQuery.value.trim() || undefined, action: action.value || undefined, mode: mode.value || undefined, category: category.value || undefined }, { signal, silent: true }), { cache: 'guard.records', key: () => JSON.stringify([state.scope.value, searchQuery.value, action.value, mode.value, category.value, page.value, pageSize.value, route.query.at, route.query.start, route.query.end]) })
+
+// 详情与地址同步。deepLink 表示由地址直接打开（非本页列表点击），此时不参与列表翻条。
+const routeRecord = computed(() => typeof route.query.record === 'string' ? route.query.record : typeof route.query.eventId === 'string' ? route.query.eventId : null)
+const selected = ref<string | null>(routeRecord.value), position = ref(0), pendingPosition = ref<number | null>(null)
+const deepLink = ref(selected.value !== null)
+let openedHere = false
+watch(routeRecord, value => { if (value !== selected.value) { selected.value = value; if (!value) { openedHere = false; pendingPosition.value = null } else deepLink.value = true } })
+watch(selected, (value, previous) => {
+  if (value === routeRecord.value) return
+  const query = { ...route.query, eventId: undefined, record: value ?? undefined }
+  if (value && !previous) { openedHere = true; void router.push({ query }) }
+  else if (value) void router.replace({ query })
+  else if (openedHere) { openedHere = false; router.back() }
+  else void router.replace({ query })
+})
+function close() { selected.value = null; pendingPosition.value = null; deepLink.value = false }
+
+watch([searchQuery, action, mode, category, processingStatus, restrictionFilter, pageSize, () => state.scope.value], () => { page.value = 1; selected.value = null; pendingPosition.value = null }, { flush: 'sync' })
+const { data, loading, pending, error, refresh } = useRemoteData(signal => getGuardRecordPage({ ...recordRange.value, page: page.value, pageSize: pageSize.value, requestId: searchQuery.value.trim() || undefined, action: action.value || undefined, eventsOnly: props.eventsOnly || undefined, processingStatus: props.eventsOnly ? (processingStatus.value || undefined) as 'pending' | 'processed' | undefined : undefined, restriction: props.eventsOnly && restrictionFilter.value === 'active' ? 'active' : undefined, sort: props.eventsOnly ? 'restricted_first' : undefined, clientKeyId, ruleId, reviewResult, mode: mode.value || undefined, category: category.value || undefined }, { signal, silent: true }), { cache: cacheKey, key: () => JSON.stringify([state.scope.value, protocol, searchQuery.value, action.value, processingStatus.value, restrictionFilter.value, clientKeyId, ruleId, reviewResult, mode.value, category.value, page.value, pageSize.value, route.query.at, route.query.start, route.query.end]) })
 const { data: catalog, error: catalogError } = useRemoteData(signal => getGuardRules({ page: 1, pageSize: 1 }, { signal, silent: true }), { cache: 'guard.catalog', key: () => 'categories' })
 const rows = computed(() => data.value?.items.map(row => ({ ...row, id: row.requestId })) ?? [])
+const paused = computed(() => restrictionPaused(state.data.value?.config))
+// 待处理事件完成处置后从队列离开，详情从原位置继续。
+function recordSaved(advance: boolean) { if (advance && processingStatus.value === 'pending' && !deepLink.value) pendingPosition.value = position.value; refresh(); state.refreshRange() }
 const total = ref(0)
 // 缓存在注册监听前已恢复；立即同步详情总数，换页加载时仍保留上次总数。
 watch(data, value => { if (value) total.value = value.total }, { immediate: true })
-const columns = computed<TableColumn[]>(() => [
-  { key: 'startedAt', label: t('console.guard.time'), width: '190px', nowrap: true, kind: 'time' },
-  { key: 'key', label: t('console.guard.key'), width: '14%' }, { key: 'model', label: t('console.guard.model'), width: '18%' },
-  { key: 'mode', label: t('console.guard.fields.mode'), width: '72px' }, { key: 'action', label: t('console.guard.disposition'), width: '150px' },
-  { key: 'score', label: t('console.guard.score'), width: '64px', kind: 'number' }, { key: 'category', label: t('console.guard.ruleFields.category'), width: '14%' },
-  { key: 'coverage', label: t('console.guard.coverageLabel'), width: '80px' }, { key: 'upstream', label: t('console.guard.upstreamPolicy'), width: '12%' },
+
+// 列宽为基准宽度，合计控制在约 1000px 内，1280px 视口下不出现横向滚动。
+const columns = computed<TableColumn[]>(() => props.eventsOnly ? [
+  { key: 'startedAt', label: t('guardWorkflow.columns.triggeredAt'), width: '160px', nowrap: true, kind: 'time' },
+  { key: 'key', label: t('console.guard.key'), width: '12%' },
+  { key: 'model', label: t('console.guard.model'), width: '14%' },
+  { key: 'reason', label: t('guardWorkflow.queueReasonTitle'), minWidth: '200px' },
+  { key: 'restriction', label: t('guardWorkflow.restriction'), width: '180px' },
+  { key: 'followups', label: t('guardWorkflow.followupCount'), width: '88px', kind: 'number' },
+  { key: 'processing', label: t('guardWorkflow.statusLabel'), width: '96px' },
+  { key: 'actions', label: '', width: '88px', kind: 'actions' },
+] : [
+  { key: 'startedAt', label: t('console.guard.time'), width: '160px', nowrap: true, kind: 'time' },
+  { key: 'key', label: t('console.guard.key'), width: '10%' },
+  { key: 'model', label: t('console.guard.model'), width: '13%' },
+  { key: 'action', label: t('console.guard.disposition'), width: '140px' },
+  { key: 'reason', label: t('console.guard.reason'), minWidth: '180px' },
+  { key: 'score', label: t('console.guard.score'), width: '72px', kind: 'number' },
+  { key: 'category', label: t('console.guard.ruleFields.category'), width: '9%' },
+  { key: 'coverage', label: t('console.guard.coverageLabel'), width: '72px' },
+  { key: 'event', label: t('guardWorkflow.columns.event'), width: '72px', align: 'center' },
 ])
-function open(id: string) { selected.value = id; position.value = rows.value.findIndex(row => row.requestId === id) }
+function open(id: string) { deepLink.value = false; selected.value = id; position.value = rows.value.findIndex(row => row.requestId === id) }
+// 日志里的“所属事件”就地打开原始事件，不切换页签。
+function openSingle(id: string) { deepLink.value = true; selected.value = id }
 function navigate(offset: number) {
-  if (loading.value) return
+  if (pending.value) return
   const target = position.value + offset
   if (target >= 0 && target < rows.value.length) { position.value = target; selected.value = rows.value[target]!.requestId }
   else if (offset < 0 && page.value > 1) { pendingPosition.value = pageSize.value - 1; page.value-- }
   else if (offset > 0 && page.value * pageSize.value < (data.value?.total ?? 0)) { pendingPosition.value = 0; page.value++ }
 }
-watch(data, value => { if (value && pendingPosition.value !== null) { position.value = Math.min(pendingPosition.value, value.items.length - 1); selected.value = value.items[position.value]?.requestId ?? null; pendingPosition.value = null } })
+watch([data, pending, error], ([value, busy, failed]) => {
+  if (!value || busy || failed) return
+  const maxPage = Math.max(1, Math.ceil(value.total / pageSize.value))
+  // 处置后最后一页可能消失；先回到有效页，等待该页的新结果后再继续详情导航，不能消费缓存旧位置。
+  if (page.value > maxPage) { page.value = maxPage; if (selected.value && !deepLink.value && pendingPosition.value === null) pendingPosition.value = 0; return }
+  if (pendingPosition.value !== null) { position.value = Math.max(0, Math.min(pendingPosition.value, value.items.length - 1)); selected.value = value.items[position.value]?.requestId ?? null; pendingPosition.value = null }
+})
+
+// 下钻筛选标签：显示名称而非 ID；清除时用 replace，不在历史中留下中间状态。
+const filterTags = computed(() => [
+  ...(protocol ? [{ param: 'protocol', label: t('console.guard.profileColumns.protocol'), value: protocol === 'openai' ? 'OpenAI' : 'Anthropic' }] : []),
+  ...(clientKeyId ? [{ param: 'clientKeyId', label: t('console.guard.key'), value: rows.value[0]?.clientKeyName ?? clientKeyId }] : []),
+  ...(ruleId ? [{ param: 'ruleId', label: t('console.guard.candidateColumns.rule'), value: guardRuleLabel({ id: ruleId, source: 'builtin' }) }] : []),
+  ...(reviewResult ? [{ param: 'reviewResult', label: t('console.guard.v1c95bd5df8'), value: guardResultLabel(reviewResult) }] : []),
+])
+function clearFilter(param: string) { void router.replace({ query: { ...route.query, [param]: undefined } }) }
+
+const releasing = ref<GuardListRecord | null>(null)
+const releaseTargets = computed<GuardDispositionTarget[]>(() => releasing.value?.workflow.restriction ? [{ requestId: releasing.value.workflow.eventRequestId, revision: releasing.value.workflow.revision, lockId: releasing.value.workflow.restriction.lockId, lockRevision: releasing.value.workflow.restriction.revision }] : [])
+function released() { releasing.value = null; toast.push(t('console.guard.released'), 'success'); refresh(); state.refreshRange() }
 </script>
 <template>
+  <UNotice v-if="state.data.value && !state.data.value.config.enabled && data?.total" tone="info">{{ t('guardWorkflow.disabledHistory') }}</UNotice>
+  <UNotice v-if="eventsOnly && paused" tone="info">{{ t('guardWorkflow.pausedHint') }}</UNotice>
   <UNotice v-if="error || catalogError" tone="danger">{{ error || catalogError }} <UButton @click="refresh">{{ t('console.retry') }}</UButton></UNotice>
   <ListPanel>
-    <template #toolbar><ListToolbar><template #filters>
-      <UInput v-model="search" @keydown.enter="submitSearch" :placeholder="t('console.guard.requestId')" :aria-label="t('console.guard.requestId')" mono clearable><template #icon><Search :size="14" /></template></UInput>
-      <USelect v-model="action" :options="['', 'block', 'warn', 'allow', 'coverage_error', 'unavailable', 'cancelled', 'disabled', 'missing'].map(value => ({ value, label: value ? actionLabel(value) : t('console.guard.allActions') }))" :aria-label="t('console.guard.disposition')" />
-      <USelect v-model="mode" :options="['', 'enforce', 'observe'].map(value => ({ value, label: value ? t('console.guard.mode.' + value) : t('console.guard.allModes') }))" :aria-label="t('console.guard.fields.mode')" />
-      <USelect v-model="category" :options="[{ label: t('console.guard.allCategories'), value: '' }, ...(catalog?.categories ?? []).map(value => ({ value, label: value }))]" :aria-label="t('console.guard.ruleFields.category')" />
-    </template></ListToolbar></template>
+    <template #toolbar><ListToolbar>
+      <template #filters>
+        <template v-if="eventsOnly">
+          <USelect v-model="processingStatus" :options="['', 'pending', 'processed'].map(value => ({ value, label: value ? t('guardWorkflow.status.' + value) : t('guardWorkflow.allEvents') }))" :aria-label="t('guardWorkflow.statusLabel')" />
+          <USelect v-model="restrictionFilter" :options="['', 'active'].map(value => ({ value, label: value ? t('guardWorkflow.restrictionFilter.active') : t('guardWorkflow.restrictionFilter.all') }))" :aria-label="t('guardWorkflow.restriction')" />
+        </template>
+        <UInput v-model="search" @keydown.enter="submitSearch" :placeholder="t('console.guard.requestId')" :aria-label="t('console.guard.requestId')" mono clearable><template #icon><Search :size="14" /></template></UInput>
+        <template v-if="!eventsOnly">
+          <USelect v-model="action" :options="['', 'block', 'warn', 'allow', 'coverage_error', 'unavailable', 'cancelled', 'review_failure'].map(value => ({ value, label: value ? actionLabel(value) : t('console.guard.allActions') }))" :aria-label="t('console.guard.disposition')" />
+          <USelect v-model="mode" :options="['', 'enforce', 'observe'].map(value => ({ value, label: value ? t('console.guard.mode.' + value) : t('console.guard.allModes') }))" :aria-label="t('console.guard.fields.mode')" />
+        </template>
+        <USelect v-model="category" :options="[{ label: t('console.guard.allCategories'), value: '' }, ...(catalog?.categories ?? []).map(value => ({ value, label: guardCategoryLabel(value) }))]" :aria-label="t('console.guard.ruleFields.category')" />
+      </template>
+      <template v-if="filterTags.length" #actions><UTag v-for="tag in filterTags" :key="tag.param" :label="tag.label" :value="tag.value" @remove="clearFilter(tag.param)" /></template>
+    </ListToolbar></template>
     <UTable :columns="columns" :rows="rows" :loading="loading" @row-click="row => open(row.requestId)">
       <template #cell-startedAt="{ row }"><span class="mono muted">{{ formatDate(row.startedAt) }}</span></template>
       <template #cell-key="{ row }">{{ row.clientKeyName ?? row.clientKeyId }}</template>
-      <template #cell-model="{ row }"><div class="grs__model"><ProviderMark :provider="row.protocol ?? 'unknown'" :label="false" /><span class="mono">{{ row.model ?? '—' }}</span></div></template>
-      <template #cell-mode="{ row }"><span class="muted">{{ row.assessment ? t('console.guard.mode.' + row.assessment.mode) : '—' }}</span></template>
-      <template #cell-action="{ row }"><div class="grs__act"><StatusText :tone="actionTone[row.assessment?.action ?? 'missing']">{{ actionLabel(row.assessment?.action) }}</StatusText><span v-if="row.assessment?.mode === 'observe' && row.assessment.wouldAction !== 'allow'" class="faint grs__would">{{ t('console.guard.v0c544fef08') }}{{ actionLabel(row.assessment.wouldAction) }}</span></div></template>
+      <template #cell-model="{ row }"><span class="grs__model"><ProviderMark :provider="row.protocol ?? 'unknown'" :label="false" :size="14" bare /><span class="mono">{{ row.model ?? '—' }}</span></span></template>
+      <template #cell-reason="{ row }">
+        <div v-if="eventsOnly" class="grs__stack"><span>{{ queueReasonLabel(row) }}</span><span v-if="row.assessment && row.assessment.coverage !== 'complete'" class="grs__warn">{{ t('console.guard.coverage.' + row.assessment.coverage) }}</span></div>
+        <div v-else class="grs__stack"><UValue :value="guardReasonLabel(row.assessment?.reasonCode ?? null)" /><span v-if="row.assessment?.upstreamPolicy" class="faint">{{ upstreamPolicyLabel(row.assessment.upstreamPolicy.code) }}</span></div>
+      </template>
+      <template #cell-restriction="{ row }"><div class="grs__stack"><StatusText :tone="restrictionState(row.workflow.restriction, paused) === 'active' ? 'danger' : 'neutral'">{{ t('guardWorkflow.restrictions.' + restrictionState(row.workflow.restriction, paused)) }}</StatusText><span v-if="row.workflow.restriction && restrictionState(row.workflow.restriction, false) === 'active'" class="faint">{{ remainingLabel(row.workflow.restriction.expiresAt) }}</span></div></template>
+      <template #cell-followups="{ row }"><span class="mono">{{ formatNumber(row.workflow.followupCount) }}</span></template>
+      <template #cell-processing="{ row }"><StatusText :tone="row.workflow.status === 'pending' ? 'warn' : 'neutral'">{{ t('guardWorkflow.status.' + row.workflow.status) }}</StatusText></template>
+      <template #cell-actions="{ row }"><div class="row-actions" @click.stop>
+        <UIconButton :label="t('guardWorkflow.viewDetail')" size="sm" @click="open(row.requestId)"><Eye :size="15" /></UIconButton>
+        <UIconButton v-if="restrictionState(row.workflow.restriction, false) === 'active'" :label="t('guardWorkflow.actions.release')" size="sm" :tone="ACTION_TONE.toggle" @click="releasing = row"><LockOpen :size="15" /></UIconButton>
+      </div></template>
+      <template #cell-action="{ row }"><div class="grs__stack"><StatusText :tone="actionTone[row.assessment?.action ?? 'missing']">{{ actionLabel(row.assessment?.action) }}</StatusText><span v-if="row.assessment?.mode === 'observe'" class="faint grs__small">{{ t('console.guard.mode.observe') }}<template v-if="row.assessment.wouldAction !== 'allow'"> · {{ t('console.guard.v0c544fef08') }}{{ actionLabel(row.assessment.wouldAction) }}</template></span></div></template>
       <template #cell-score="{ row }"><span class="mono">{{ row.assessment ? formatNumber(row.assessment.decisionScore) : '—' }}</span></template>
-      <template #cell-category="{ row }"><UValue :value="row.assessment?.categoryNames.join(', ') || null" :unknown-hint="t('console.guard.v692bf9768a')" /></template>
+      <template #cell-category="{ row }"><UValue :value="row.assessment?.categoryNames.map(guardCategoryLabel).join(', ') || null" :unknown-hint="t('console.guard.v692bf9768a')" /></template>
       <template #cell-coverage="{ row }"><span :class="row.assessment?.coverage === 'complete' ? 'muted' : 'grs__warn'">{{ row.assessment ? t('console.guard.coverage.' + row.assessment.coverage) : '—' }}</span></template>
-      <template #cell-upstream="{ row }"><span v-if="row.assessment?.upstreamPolicy" class="mono">{{ row.assessment.upstreamPolicy.code }}</span><span v-else class="faint">—</span></template>
-      <template #empty><UEmpty :title="t('console.guard.noRecords')" :hint="t('console.guard.v6af921b1bd')" /></template>
+      <template #cell-event="{ row }"><div class="row-actions grs__center" @click.stop><UIconButton v-if="row.workflow.eventRequestId !== row.requestId || row.workflow.needsReview" :label="t('guardWorkflow.viewTrigger')" size="sm" :tone="ACTION_TONE.use" @click="openSingle(row.workflow.eventRequestId)"><Link2 :size="15" /></UIconButton><span v-else class="faint">—</span></div></template>
+      <template #empty><UEmpty :title="eventsOnly && processingStatus === 'pending' ? t('guardWorkflow.noPending') : t('console.guard.noRecords')" :hint="t(eventsOnly || filterTags.length ? 'guardWorkflow.filteredEmpty' : 'guardWorkflow.emptyHint')" /></template>
     </UTable>
-    <template #footer><UPagination v-model:page="page" v-model:page-size="pageSize" :total="data?.total ?? 0" :disabled="loading" /></template>
+    <template #footer><UPagination v-model:page="page" v-model:page-size="pageSize" :total="data?.total ?? 0" :disabled="pending" /></template>
   </ListPanel>
-  <GuardRecordDialog :request-id="selected" :index="(page - 1) * pageSize + position" :total="total" :navigation-loading="loading" :navigation-error="error" @retry-navigation="refresh" @close="selected = null; pendingPosition = null" @prev="navigate(-1)" @next="navigate(1)" />
+  <GuardRecordDialog :request-id="selected" :read-only="!eventsOnly" :index="deepLink ? 0 : (page - 1) * pageSize + position" :total="deepLink ? 1 : total" :navigation-loading="pending" :navigation-error="error" @retry-navigation="refresh" @close="close" @prev="navigate(-1)" @next="navigate(1)" @saved="recordSaved" />
+  <GuardDispositionDialog :targets="releaseTargets" action="release" :context="releasing ? [releasing.clientKeyName ?? releasing.clientKeyId, releasing.protocol, releasing.workflow.restriction ? t('guardWorkflow.scopes.' + releasing.workflow.restriction.scope) : ''].filter(Boolean).join(' · ') : undefined" @close="releasing = null" @saved="released" @check="releasing = null; refresh()" />
 </template>
 <style scoped>
-.grs__model { display: flex; align-items: center; gap: 8px; }
-.grs__act { display: flex; align-items: center; gap: 6px; }
-.grs__would { font-size: var(--text-xs); }
-.grs__warn { color: var(--warn); }
+.grs__stack { display: grid; gap: 2px; min-width: 0; }
+/* 平台图标与模型名是一个整体：去掉图标占位方块，间距收紧 */
+.grs__model { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.grs__small { font-size: var(--text-xs); }
+.grs__warn { color: var(--warn); font-size: var(--text-xs); }
+.grs__center { justify-content: center; }
 </style>

@@ -296,9 +296,17 @@ impl MetricState {
                 }
                 self.sample(name, value.map(|value| value as f64))?;
             }
+        }
+        // 首字和请求平均输出速率描述真实终态观测；取消或失败前已输出的正文也保留。
+        // 速率使用完整请求时长（包含等待与思考），不能用上游耗时或扣除首字时间。
+        if outcome != "running" && get::<Option<DateTime<Utc>>>(row, "completed_at")?.is_some() {
+            if let Some(value) = optional_unsigned(row, "first_text_ms")? {
+                self.increment("first_text_ms_sum", value)?;
+                self.sample("first_text_ms", Some(value as f64))?;
+            }
             if let (Some(tokens), Some(milliseconds)) = (
                 optional_unsigned(row, "output_tokens")?,
-                optional_unsigned(row, "upstream_response_ms")?,
+                optional_unsigned(row, "latency_ms")?,
             ) && tokens > 0
                 && milliseconds > 0
             {
@@ -309,7 +317,7 @@ impl MetricState {
             }
         }
         // 交付结果不决定是否消耗 Token 或产生费用；失败、取消和流中断保留已观测的账本值。
-        // 时延分布仍只描述完整交付；缺失缓存观测不作为未命中样本。
+        // 总时延和首 Token 分布仍只描述完整交付；缺失缓存观测不作为未命中样本。
         for name in TOKEN_METRICS {
             if let Some(value) = optional_unsigned(row, name)? {
                 self.increment(name, value)?;
@@ -325,11 +333,17 @@ impl MetricState {
                     .ok_or_else(|| invalid("analytics token overflow"))?,
             ),
         )?;
-        if get::<Option<i64>>(row, "input_tokens")?.is_some_and(|value| value > 0)
-            && get::<Option<i64>>(row, "cached_input_tokens")?.is_some()
+        // 同样本的 Token 总量用于加权缓存率，缺少任一观测的请求不进入分子或分母。
+        if let (Some(input), Some(cached)) = (
+            optional_unsigned(row, "input_tokens")?,
+            optional_unsigned(row, "cached_input_tokens")?,
+        ) && input > 0
         {
             self.increment("cache_eligible_request_count", 1)?;
-            if optional_unsigned(row, "cached_input_tokens")?.is_some_and(|value| value > 0) {
+            self.increment("cache_rate_input_tokens", input)?;
+            self.increment("cache_rate_cached_input_tokens", cached)?;
+            self.increment("cache_rate_sample_count", 1)?;
+            if cached > 0 {
                 self.increment("cache_hit_request_count", 1)?;
             }
         }
@@ -419,6 +433,7 @@ impl MetricState {
     pub fn request_metrics(&self) -> StoreResult<RequestMetrics> {
         let latency = self.histogram("latency_ms");
         let first = self.histogram("first_token_ms");
+        let first_text = self.histogram("first_text_ms");
         let capacity = self.histogram("capacity");
         Ok(RequestMetrics {
             feature_counts: [
@@ -459,6 +474,9 @@ impl MetricState {
             reasoning_output_tokens: self.count("reasoning_output_tokens"),
             total_tokens: self.count("total_tokens"),
             cache_eligible_request_count: self.count("cache_eligible_request_count"),
+            cache_rate_input_tokens: self.count("cache_rate_input_tokens"),
+            cache_rate_cached_input_tokens: self.count("cache_rate_cached_input_tokens"),
+            cache_rate_sample_count: self.count("cache_rate_sample_count"),
             token_observations: admin_observability::TokenObservationCounts {
                 input: self.count("input_tokens_known_count"),
                 output: self.count("output_tokens_known_count"),
@@ -471,12 +489,15 @@ impl MetricState {
             capacity_sample_count: self.count("capacity_sample_count"),
             first_token_latency_sum_ms: self.count("first_token_ms_sum"),
             first_token_latency_count: first.count,
+            first_text_latency_sum_ms: self.count("first_text_ms_sum"),
+            first_text_latency_count: first_text.count,
             latency_sum_ms: self.count("latency_ms_sum"),
             latency_count: latency.count,
             max_latency_ms: latency.maximum.map(|value| value as u64),
             min_latency_ms: latency.minimum.map(|value| value as u64),
             latency_percentiles: self.percentiles("latency_ms")?,
             first_token_latency_percentiles: self.percentiles("first_token_ms")?,
+            first_text_latency_percentiles: self.percentiles("first_text_ms")?,
             admission_decision_count: self.histogram("admission_decision_ms").count,
             admission_decision_percentiles: self.percentiles("admission_decision_ms")?,
             account_selection_wait_count: self.histogram("account_selection_wait_ms").count,

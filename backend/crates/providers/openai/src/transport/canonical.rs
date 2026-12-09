@@ -14,9 +14,11 @@ use gateway_core::event::{
 };
 use gateway_core::metering::Usage;
 use gateway_core::upstream::UpstreamSendState;
-use gateway_protocol::openai::events::{TokenUsage, billable_usage_is_complete, extract_usage};
+use gateway_protocol::openai::events::{
+    ObservedTokenUsage, billable_usage_is_complete, extract_observed_usage, extract_usage,
+};
 use gateway_protocol::openai::sse::{SseEvent, SseEventDecoder, SseFrame, sse_frame_is_done};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use thiserror::Error;
 
 use super::protocol::responses::{
@@ -51,7 +53,7 @@ pub struct CodexCanonicalDecoder {
     tool_arguments_seen: BTreeSet<u32>,
     text_output_seen: BTreeSet<u32>,
     reasoning_output_seen: BTreeSet<u32>,
-    usage_emitted: bool,
+    raw_usage: Map<String, Value>,
     semantic_output_seen: bool,
     requested_service_tier: Option<String>,
     response_service_tier: Option<String>,
@@ -168,7 +170,7 @@ impl CodexCanonicalDecoder {
             tool_arguments_seen: BTreeSet::new(),
             text_output_seen: BTreeSet::new(),
             reasoning_output_seen: BTreeSet::new(),
-            usage_emitted: false,
+            raw_usage: Map::new(),
             semantic_output_seen: false,
             requested_service_tier: None,
             response_service_tier: None,
@@ -184,6 +186,11 @@ impl CodexCanonicalDecoder {
     /// 普通拒绝在正常终态才消费，后续明确策略失败优先使用同一请求的反馈材料。
     pub fn take_completed_refusal(&mut self) -> bool {
         self.completed && std::mem::take(&mut self.refusal_seen)
+    }
+
+    /// 仅含数字白名单的累计 usage，供 Provider 持久化安全观测
+    pub fn raw_usage(&self) -> &Map<String, Value> {
+        &self.raw_usage
     }
 
     /// 只旁路保存已解析的终态用量，不改变 wire 或计费事件
@@ -403,6 +410,9 @@ impl CodexCanonicalDecoder {
             }
         }
         self.observe_response_service_tier(&value);
+        if !self.completed {
+            self.observe_raw_usage(&value);
+        }
         let signals = response_event_signals(event_type, &value);
         self.merge_timing_signals(signals);
         if matches!(event_type, Some("response.failed" | "error")) {
@@ -417,6 +427,9 @@ impl CodexCanonicalDecoder {
                 // 身份投影只做
                 // 最佳努力：缺少 response/id 时仍必须保留原 typed failure
                 let _ = self.start(&value, &mut canonical);
+            }
+            if self.started {
+                self.emit_observed_usage(&value, &mut canonical);
             }
             if let Some(wire) = Self::wire_for_event(event, value, raw_sse_frame) {
                 output.push(if canonical.is_empty() {
@@ -441,6 +454,10 @@ impl CodexCanonicalDecoder {
                 None,
                 Some(event_type),
             );
+        }
+        if self.started && !self.completed {
+            // usage 是累计快照；及时交给 Core 合并，断流时仍保留已经观察到的字段。
+            self.emit_observed_usage(&value, &mut canonical);
         }
         let Some(wire) = Self::wire_for_event(event, value, raw_sse_frame) else {
             return Ok(());
@@ -470,6 +487,76 @@ impl CodexCanonicalDecoder {
             return;
         };
         self.response_service_tier = Some(service_tier);
+    }
+
+    fn observe_raw_usage(&mut self, value: &Value) {
+        let Some(usage) = response_object(value)
+            .and_then(|response| response.get("usage"))
+            .or_else(|| value.get("usage"))
+        else {
+            return;
+        };
+        // 保留原始字段路径但只采集受控数字，未知扩展中的文本不得进入请求记录。
+        // TTL 桶属于已有 cache_write_tokens，不能再次计入输入或总 token。
+        for path in [
+            &["input_tokens"][..],
+            &["prompt_tokens"],
+            &["output_tokens"],
+            &["completion_tokens"],
+            &["total_tokens"],
+            &["cached_tokens"],
+            &["cache_write_tokens"],
+            &["reasoning_tokens"],
+            &["input_tokens_details", "cached_tokens"],
+            &["prompt_tokens_details", "cached_tokens"],
+            &["input_tokens_details", "cache_write_tokens"],
+            &["prompt_tokens_details", "cache_write_tokens"],
+            &["output_tokens_details", "reasoning_tokens"],
+            &["completion_tokens_details", "reasoning_tokens"],
+            &[
+                "input_tokens_details",
+                "cache_write_tokens_details",
+                "ttl_30m_tokens",
+            ],
+            &[
+                "input_tokens_details",
+                "cache_write_tokens_details",
+                "ttl_12h_tokens",
+            ],
+        ] {
+            let Some(number) = path
+                .iter()
+                .try_fold(usage, |value, name| value.get(*name))
+                .and_then(Value::as_u64)
+            else {
+                continue;
+            };
+            let (name, parents) = path.split_last().expect("usage field path");
+            let mut fields = &mut self.raw_usage;
+            for parent in parents {
+                fields = fields
+                    .entry((*parent).to_owned())
+                    .or_insert_with(|| Value::Object(Map::new()))
+                    .as_object_mut()
+                    .expect("captured usage object");
+            }
+            fields.insert((*name).to_owned(), Value::from(number));
+        }
+    }
+
+    fn emit_observed_usage(&self, value: &Value, output: &mut Vec<GatewayEvent>) {
+        let Some(current) = response_object(value)
+            .and_then(extract_observed_usage)
+            .or_else(|| extract_observed_usage(value))
+        else {
+            return;
+        };
+        // 跨帧组成完整后才可推导总量；显式 total_tokens 始终是独立的上游事实。
+        let snapshot = Value::Object(self.raw_usage.clone());
+        let mut usage = extract_observed_usage(&snapshot).unwrap_or(current);
+        usage.image_input_tokens = current.image_input_tokens;
+        usage.image_output_tokens = current.image_output_tokens;
+        output.push(GatewayEvent::Usage(core_usage(usage)));
     }
 
     /// 构造下发的 wire event
@@ -998,12 +1085,7 @@ impl CodexCanonicalDecoder {
             }
         }
         let usage = extract_usage(response);
-        if !self.usage_emitted
-            && let Some(usage) = usage
-        {
-            output.push(GatewayEvent::Usage(core_usage(usage)));
-            self.usage_emitted = true;
-        }
+        self.emit_observed_usage(value, output);
         let model = response
             .get("model")
             .and_then(Value::as_str)
@@ -1136,16 +1218,16 @@ fn content_index(output_index: u32, part_index: u32) -> Result<u32, ProviderErro
         .ok_or_else(protocol_error_marker)
 }
 
-fn core_usage(usage: TokenUsage) -> Usage {
+fn core_usage(usage: ObservedTokenUsage) -> Usage {
     let mut normalized = Usage::new();
-    normalized.input_tokens = Some(usage.input_tokens);
-    normalized.output_tokens = Some(usage.output_tokens);
-    normalized.cached_input_tokens = Some(usage.cached_input_tokens);
-    normalized.cache_write_input_tokens = Some(usage.cache_write_input_tokens);
-    normalized.reasoning_output_tokens = Some(usage.reasoning_output_tokens);
-    normalized.image_input_tokens = Some(usage.image_input_tokens);
-    normalized.image_output_tokens = Some(usage.image_output_tokens);
-    normalized.total_tokens = Some(usage.total_tokens);
+    normalized.input_tokens = usage.input_tokens;
+    normalized.output_tokens = usage.output_tokens;
+    normalized.cached_input_tokens = usage.cached_input_tokens;
+    normalized.cache_write_input_tokens = usage.cache_write_input_tokens;
+    normalized.reasoning_output_tokens = usage.reasoning_output_tokens;
+    normalized.image_input_tokens = usage.image_input_tokens;
+    normalized.image_output_tokens = usage.image_output_tokens;
+    normalized.total_tokens = usage.total_tokens;
     normalized
 }
 

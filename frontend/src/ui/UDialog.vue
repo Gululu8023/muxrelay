@@ -6,14 +6,14 @@ import { t } from '@/i18n'
 
 /**
  * 模态对话框。规格固定，页面不得自定宽度：
- *   sm 440 确认与简单提示 · md 560 常规表单 · lg 720 宽表单 · xl 880 详情与编辑器
+ *   sm 440 确认与简单提示 · md 560 常规表单 · lg 720 宽表单 · xl 880 详情与编辑器 · doc 1080 带目录的说明文档
  * 头部与底部固定，只有正文滚动；高度上限为视口的 85%。
  * top 用于叠在其他弹窗之上的确认层：层级更高，并在捕获阶段独占 Esc，避免下层弹窗同时收到关闭。
  */
-const props = withDefaults(defineProps<{ open: boolean, title: string, description?: string, size?: 'sm' | 'md' | 'lg' | 'xl', top?: boolean }>(), { size: 'md' })
+const props = withDefaults(defineProps<{ open: boolean, title: string, description?: string, size?: 'sm' | 'md' | 'lg' | 'xl' | 'doc', top?: boolean }>(), { size: 'md' })
 const emit = defineEmits<{ close: [] }>()
 const panel = ref<HTMLElement | null>(null)
-const WIDTHS = { sm: '440px', md: '560px', lg: '720px', xl: '880px' } as const
+const WIDTHS = { sm: '440px', md: '560px', lg: '720px', xl: '880px', doc: '1080px' } as const
 const width = computed(() => WIDTHS[props.size])
 
 function onKey(e: KeyboardEvent) {

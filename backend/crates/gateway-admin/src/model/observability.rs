@@ -338,6 +338,7 @@ pub enum DiagnosticSortField {
     RequestCount,
     ErrorCount,
     FirstToken,
+    FirstText,
     LatencyP95,
     RetryCount,
     Cost,
@@ -739,12 +740,16 @@ pub struct RequestMetrics {
     pub token_observations: TokenObservationCounts,
     pub first_token_latency_sum_ms: u64,
     pub first_token_latency_count: u64,
+    /// 只累计已终结请求实际观测到的首段非空正文，不从首 Token 推算。
+    pub first_text_latency_sum_ms: u64,
+    pub first_text_latency_count: u64,
     pub latency_sum_ms: u64,
     pub latency_count: u64,
     pub min_latency_ms: Option<u64>,
     pub max_latency_ms: Option<u64>,
     pub latency_percentiles: LatencyPercentiles,
     pub first_token_latency_percentiles: LatencyPercentiles,
+    pub first_text_latency_percentiles: LatencyPercentiles,
     pub admission_decision_count: u64,
     pub admission_decision_percentiles: LatencyPercentiles,
     pub account_selection_wait_count: u64,
@@ -757,6 +762,10 @@ pub struct RequestMetrics {
     pub capacity_utilization_p95_basis_points: Option<u64>,
     pub cache_eligible_request_count: u64,
     pub cache_hit_request_count: u64,
+    /// 缓存率分子与分母来自同一组 input > 0 且缓存读取量已知的请求。
+    pub cache_rate_input_tokens: u64,
+    pub cache_rate_cached_input_tokens: u64,
+    pub cache_rate_sample_count: u64,
 }
 
 /// 摘要实际消费的请求计数与延迟样本，不承诺分位数或分布
@@ -1035,6 +1044,9 @@ pub struct DashboardTotals {
     pub input_tokens: u64,
     pub cached_input_tokens: u64,
     pub total_tokens: u64,
+    pub cache_rate_input_tokens: u64,
+    pub cache_rate_cached_input_tokens: u64,
+    pub cache_rate_sample_count: u64,
     pub billing_usd: Option<DecimalAmount>,
 }
 
@@ -1113,6 +1125,13 @@ impl UsageErrorOrigin {
     }
 }
 
+/// Provider 实际观测的缓存写入 TTL 分项；未观测的 TTL 不生成条目。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CacheWriteDetail {
+    pub ttl_seconds: u32,
+    pub input_tokens: u64,
+}
+
 /// 使用记录表格的窄读模型
 #[derive(Debug, Clone, PartialEq)]
 pub struct UsageListRecord {
@@ -1151,9 +1170,11 @@ pub struct UsageListRecord {
     pub upstream_transport: Option<String>,
     pub service_tier: Option<String>,
     pub input_tokens: Option<u64>,
+    pub ordinary_input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
     pub cached_input_tokens: Option<u64>,
     pub cache_write_input_tokens: Option<u64>,
+    pub cache_write_details: Vec<CacheWriteDetail>,
     pub reasoning_output_tokens: Option<u64>,
     pub image_input_tokens: Option<u64>,
     pub image_output_tokens: Option<u64>,
@@ -1190,6 +1211,7 @@ pub struct UsageListRecord {
     pub subagent_kind: Option<String>,
     pub compact: bool,
     pub started_at: DateTime<Utc>,
+    pub completed_at: Option<DateTime<Utc>>,
 }
 
 /// 受控请求详情中的上游错误字段，不参与错误分类或普通日志输出
@@ -1254,9 +1276,11 @@ pub struct UsageRecord {
     pub recovered: bool,
     pub retry_after_ms: Option<u64>,
     pub input_tokens: Option<u64>,
+    pub ordinary_input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
     pub cached_input_tokens: Option<u64>,
     pub cache_write_input_tokens: Option<u64>,
+    pub cache_write_details: Vec<CacheWriteDetail>,
     pub reasoning_output_tokens: Option<u64>,
     pub image_input_tokens: Option<u64>,
     pub image_output_tokens: Option<u64>,
@@ -1449,9 +1473,12 @@ pub struct DiagnosticObservation {
     pub attempt_count: u64,
     pub total_tokens: u64,
     pub average_first_token_ms: Option<u64>,
+    pub average_first_text_ms: Option<u64>,
+    pub first_text_count: u64,
     pub average_latency_ms: Option<u64>,
     pub latency_p95_ms: Option<u64>,
     pub first_token_p95_ms: Option<u64>,
+    pub first_text_p95_ms: Option<u64>,
     pub cancelled_count: u64,
     pub incomplete_count: u64,
     pub caller_error_count: u64,
@@ -1548,7 +1575,8 @@ pub struct TrendPoint {
     pub error_count: u64,
     pub average_latency_ms: Option<u64>,
     pub average_first_token_latency_ms: Option<u64>,
-    pub cached_token_rate: f64,
+    pub average_first_text_latency_ms: Option<u64>,
+    pub cached_token_rate: Option<f64>,
     pub cache_hit_request_rate: Option<f64>,
     pub success_rate: Option<f64>,
     pub cost_coverage: CostCoverage,
@@ -1568,6 +1596,7 @@ pub struct TrendSummary {
     pub max_latency_ms: Option<u64>,
     pub min_latency_ms: Option<u64>,
     pub peak_first_token_p95_ms: Option<f64>,
+    pub peak_first_text_p95_ms: Option<f64>,
     pub peak_latency_p95_ms: Option<f64>,
     pub minimum_output_throughput_p50: Option<u64>,
     pub success_rate: Option<f64>,
@@ -1697,7 +1726,7 @@ pub struct DashboardPeriodMetrics {
     pub output_tokens: u64,
     pub cached_input_tokens: u64,
     pub total_tokens: u64,
-    pub cached_token_rate: f64,
+    pub cached_token_rate: Option<f64>,
     pub observed_cached_token_rate: Option<f64>,
 }
 
@@ -1710,8 +1739,9 @@ pub struct DashboardResult {
     pub today: DashboardPeriodMetrics,
     pub yesterday: DashboardPeriodMetrics,
     pub total_billing_usd: Option<DecimalAmount>,
-    pub total_cached_token_rate: f64,
+    pub total_cached_token_rate: Option<f64>,
     pub average_first_token_latency_ms: Option<u64>,
+    pub average_first_text_latency_ms: Option<u64>,
     pub trend: Trend,
     pub health_timeline: HealthTimeline,
     pub wire_profiles: Vec<DashboardWireProfile>,
@@ -1773,6 +1803,8 @@ pub struct UsageInsightsPerformancePoint {
     pub bucket_start: DateTime<Utc>,
     pub latency_percentiles: LatencyPercentiles,
     pub first_token_latency_percentiles: LatencyPercentiles,
+    pub first_text_latency_percentiles: LatencyPercentiles,
+    pub first_text_count: u64,
     pub output_throughput_p10: Option<u64>,
     pub output_throughput_p50: Option<u64>,
     pub output_throughput_p90: Option<u64>,
@@ -1784,6 +1816,8 @@ pub struct UsageInsightsPerformancePoint {
 pub struct UsageInsightsPerformance {
     pub latency_percentiles: LatencyPercentiles,
     pub first_token_latency_percentiles: LatencyPercentiles,
+    pub first_text_latency_percentiles: LatencyPercentiles,
+    pub first_text_count: u64,
     pub output_throughput_p10: Option<u64>,
     pub output_throughput_p50: Option<u64>,
     pub output_throughput_p90: Option<u64>,
@@ -1799,12 +1833,14 @@ pub struct UsageInsightsCostPoint {
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub cached_input_tokens: u64,
+    pub cache_write_input_tokens: u64,
+    pub reasoning_output_tokens: u64,
     pub total_tokens: u64,
     pub estimated_cost: Option<DecimalAmount>,
     pub standard_cost: Option<DecimalAmount>,
     pub no_cache_cost: Option<DecimalAmount>,
     pub cache_savings: Option<AmountDifference>,
-    pub cached_token_rate: f64,
+    pub cached_token_rate: Option<f64>,
     pub cache_hit_request_rate: Option<f64>,
 }
 
@@ -1821,11 +1857,13 @@ pub struct UsageInsightsCost {
     pub cost_per_request: Option<DecimalAmount>,
     pub cost_per_successful_request: Option<DecimalAmount>,
     pub tokens_per_request: f64,
-    pub cached_token_rate: f64,
+    pub cached_token_rate: Option<f64>,
     pub cache_hit_request_rate: Option<f64>,
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub cached_input_tokens: u64,
+    pub cache_write_input_tokens: u64,
+    pub reasoning_output_tokens: u64,
     pub total_tokens: u64,
     pub points: Vec<UsageInsightsCostPoint>,
     pub costs: Vec<CurrencyCost>,
@@ -1840,6 +1878,7 @@ pub struct UsagePeriodComparison {
     pub cost_percent: Option<f64>,
     pub success_points: Option<f64>,
     pub first_token_percent: Option<f64>,
+    pub first_text_percent: Option<f64>,
     pub cache_points: Option<f64>,
 }
 
@@ -1863,6 +1902,7 @@ pub enum UsageInsightMetric {
     Health,
     Latency,
     FirstToken,
+    FirstText,
     Throughput,
     Load,
     Cost,
@@ -1912,7 +1952,7 @@ pub struct UsageCostComparison {
 #[derive(Debug, Clone, PartialEq)]
 pub struct UsageCacheEfficiency {
     pub input_tokens: u64,
-    pub cached_token_rate: f64,
+    pub cached_token_rate: Option<f64>,
     pub cache_hit_request_rate: Option<f64>,
 }
 
@@ -1922,6 +1962,7 @@ pub enum UsageInsightData {
     Health(UsageInsightsHealth),
     Latency(UsageMetricSeries<LatencyPercentiles>),
     FirstToken(UsageMetricSeries<LatencyPercentiles>),
+    FirstText(UsageMetricSeries<LatencyPercentiles>),
     Throughput(UsageMetricSeries<UsageThroughputPercentiles>),
     Load(UsageMetricSeries<UsageInsightsLoad>),
     Cost(UsageMetricSeries<UsageCostSummary, UsageCostComparison>),
@@ -1952,9 +1993,12 @@ pub struct DiagnosticsItem {
     pub request_share: f64,
     pub cost_share: Option<f64>,
     pub average_first_token_ms: Option<u64>,
+    pub average_first_text_ms: Option<u64>,
+    pub first_text_count: u64,
     pub average_latency_ms: Option<u64>,
     pub latency_p95_ms: Option<u64>,
     pub first_token_p95_ms: Option<u64>,
+    pub first_text_p95_ms: Option<u64>,
     pub non_completion_count: u64,
     pub non_completion_rate: f64,
     pub retry_count: u64,

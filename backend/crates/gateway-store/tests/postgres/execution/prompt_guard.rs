@@ -118,11 +118,12 @@ async fn prompt_guard_filters_summaries_profiles_and_key_names_share_root_facts(
         .prompt_guard_records(base.clone())
         .await
         .unwrap();
-    assert_eq!(all.summary.total, 8);
-    assert_eq!(all.summary.upstream_rejected, 5);
-    assert_eq!(all.summary.cyber_policy, 3);
-    assert_eq!(all.summary.missing, 1);
-    assert_eq!(all.items.len(), 8);
+    // 缺少摘要与停用记录不属于审查事实，也不计入上游反馈汇总。
+    assert_eq!(all.summary.total, 6);
+    assert_eq!(all.summary.upstream_rejected, 4);
+    assert_eq!(all.summary.cyber_policy, 2);
+    assert_eq!(all.summary.missing, 0);
+    assert_eq!(all.items.len(), 6);
     for record in &all.items {
         assert_eq!(
             record.client_key_name.as_deref(),
@@ -134,8 +135,8 @@ async fn prompt_guard_filters_summaries_profiles_and_key_names_share_root_facts(
         );
     }
     for (code, expected, cyber) in [
-        ("any", 5, 3),
-        ("cyber_policy", 3, 3),
+        ("any", 4, 2),
+        ("cyber_policy", 2, 2),
         ("content_policy_violation", 1, 0),
         ("refusal", 1, 0),
     ] {
@@ -206,14 +207,16 @@ async fn prompt_guard_filters_summaries_profiles_and_key_names_share_root_facts(
     assert_eq!(profile["key"], "key_zero_attempt");
     assert_eq!(profile["client_key_name"], "Current name");
     assert_eq!(profile["requests"], 5);
-    assert_eq!(profile["upstream_rejections"], 3);
-    assert_eq!(profile["cyber_policy_rejections"], 1);
+    // 策略拒绝只含 cyber/content，原生 refusal 单独计数。
+    assert_eq!(profile["policy_rejections"], 2);
+    assert_eq!(profile["refusals"], 1);
     let mut second = list.clone();
     second.page = 2;
     let profiles = guard.profiles(second).await.unwrap();
     assert_eq!(profiles["total"], 2);
     assert!(profiles["items"][0]["client_key_name"].is_null());
-    assert_eq!(profiles["items"][0]["cyber_policy_rejections"], 1);
+    assert_eq!(profiles["items"][0]["policy_rejections"], 1);
+    assert_eq!(profiles["items"][0]["refusals"], 0);
     for (request_id, key) in [
         ("req_cyber", "key_zero_attempt"),
         ("req_deleted", "key_deleted"),
@@ -374,7 +377,7 @@ async fn prompt_guard_summary_survives_finalization_and_duplicate_delivery() {
 }
 
 #[tokio::test]
-async fn prompt_guard_records_preserve_unknown_model_with_and_without_summary() {
+async fn prompt_guard_records_preserve_unknown_model_and_exclude_missing_summary() {
     let Some(db) = TestDatabase::create("guard_records_unknown_model").await else {
         return;
     };
@@ -403,10 +406,12 @@ async fn prompt_guard_records_preserve_unknown_model_with_and_without_summary() 
         .prompt_guard_records(query)
         .await
         .unwrap();
-    assert_eq!(page.summary.total, 2);
+    // 缺摘要请求不进入审查列表；已审查请求未确定的模型仍保持未知。
+    assert_eq!(page.summary.total, 1);
     assert_eq!(page.summary.recorded, 1);
-    assert_eq!(page.summary.missing, 1);
-    assert_eq!(page.items.len(), 2);
+    assert_eq!(page.summary.missing, 0);
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].request_id, "req_unknown_model_summary");
     assert!(page.items.iter().all(|record| record.model.is_none()));
     db.close().await;
 }

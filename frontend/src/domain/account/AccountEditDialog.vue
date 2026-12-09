@@ -138,6 +138,7 @@ const apiKey = computed({ get: () => secret.value, set: value => { secret.value 
 <style scoped>
 /* 正文固定最大高度、内部滚动；抵消弹窗正文内边距后自己留边 */
 .ae { display: grid; gap: var(--space-5); max-height: min(560px, 68vh); overflow: auto; margin: calc(var(--space-4) * -1); padding: var(--space-4); align-content: start; }
+.ae > :deep(.u-fs + .u-fs) { margin-top: 0; }
 .ae__groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
 .ae__group { display: flex; align-items: center; gap: 8px; height: var(--control-h); padding: 0 var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); font-size: var(--text-sm); cursor: pointer; }
 .ae__group.is-on { border-color: var(--accent); background: var(--accent-soft); }

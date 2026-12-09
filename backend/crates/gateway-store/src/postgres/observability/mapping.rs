@@ -297,9 +297,12 @@ fn admin_diagnostic_observation(
         attempt_count: observation.attempt_count,
         total_tokens: observation.total_tokens,
         average_first_token_ms: observation.average_first_token_ms,
+        average_first_text_ms: observation.average_first_text_ms,
+        first_text_count: observation.first_text_count,
         average_latency_ms: observation.average_latency_ms,
         latency_p95_ms: observation.latency_p95_ms,
         first_token_p95_ms: observation.first_token_p95_ms,
+        first_text_p95_ms: observation.first_text_p95_ms,
         cancelled_count: observation.cancelled_count,
         incomplete_count: observation.incomplete_count,
         caller_error_count: observation.caller_error_count,
@@ -362,6 +365,44 @@ fn usage_upstream_error(
     .then_some(details)
 }
 
+/// 列表与详情复用同一普通输入及 TTL 规则；白名单投影不泄露完整 Provider 观测。
+fn recorded_token_details(
+    provider_kind: Option<&str>,
+    input_tokens: Option<u64>,
+    cached_input_tokens: Option<u64>,
+    cache_write_input_tokens: Option<u64>,
+    details: &serde_json::Value,
+) -> (Option<u64>, Vec<admin_observability::CacheWriteDetail>) {
+    let ordinary_input_tokens = match provider_kind {
+        Some("anthropic") => details
+            .get("ordinaryInput")
+            .and_then(serde_json::Value::as_u64),
+        Some("openai") => input_tokens
+            .zip(cached_input_tokens)
+            .zip(cache_write_input_tokens)
+            .and_then(|((input, read), write)| input.checked_sub(read)?.checked_sub(write)),
+        _ => None,
+    };
+    let ttl_fields: &[(u32, &str)] = match provider_kind {
+        Some("openai") => &[(1800, "openai30m"), (43200, "openai12h")],
+        Some("anthropic") => &[(300, "anthropic5m"), (3600, "anthropic1h")],
+        _ => &[],
+    };
+    let cache_write_details = ttl_fields
+        .iter()
+        .filter_map(|&(ttl_seconds, field)| {
+            details
+                .get(field)?
+                .as_u64()
+                .map(|input_tokens| admin_observability::CacheWriteDetail {
+                    ttl_seconds,
+                    input_tokens,
+                })
+        })
+        .collect();
+    (ordinary_input_tokens, cache_write_details)
+}
+
 pub(crate) fn usage_list_record_from_row(
     row: &sqlx::postgres::PgRow,
 ) -> StoreResult<UsageListRecord> {
@@ -374,6 +415,17 @@ pub(crate) fn usage_list_record_from_row(
         cost_amount.as_ref(),
         cost_currency.as_deref(),
     )?;
+    let provider_kind: Option<String> = get(row, "provider_kind")?;
+    let input_tokens = optional_unsigned(row, "input_tokens")?;
+    let cached_input_tokens = optional_unsigned(row, "cached_input_tokens")?;
+    let cache_write_input_tokens = optional_unsigned(row, "cache_write_input_tokens")?;
+    let (ordinary_input_tokens, cache_write_details) = recorded_token_details(
+        provider_kind.as_deref(),
+        input_tokens,
+        cached_input_tokens,
+        cache_write_input_tokens,
+        &get::<serde_json::Value>(row, "token_details_json")?,
+    );
     Ok(UsageListRecord {
         above_cost_p95: get(row, "above_cost_p95")?,
         // PostgreSQL int4 must be decoded as i32 before widening to the API counter.
@@ -398,7 +450,7 @@ pub(crate) fn usage_list_record_from_row(
         endpoint: get(row, "endpoint")?,
         client_transport: get(row, "client_transport")?,
         requested_model_id: get(row, "requested_model_id")?,
-        provider_kind: get(row, "provider_kind")?,
+        provider_kind,
         provider_account_ref: get(row, "provider_account_ref")?,
         provider_account_name: get(row, "provider_account_name")?,
         provider_account_email: get(row, "provider_account_email")?,
@@ -409,10 +461,12 @@ pub(crate) fn usage_list_record_from_row(
         upstream_model_id: get(row, "upstream_model_id")?,
         upstream_transport: get(row, "upstream_transport")?,
         service_tier: get(row, "service_tier")?,
-        input_tokens: optional_unsigned(row, "input_tokens")?,
+        input_tokens,
+        ordinary_input_tokens,
         output_tokens: optional_unsigned(row, "output_tokens")?,
-        cached_input_tokens: optional_unsigned(row, "cached_input_tokens")?,
-        cache_write_input_tokens: optional_unsigned(row, "cache_write_input_tokens")?,
+        cached_input_tokens,
+        cache_write_input_tokens,
+        cache_write_details,
         reasoning_output_tokens: optional_unsigned(row, "reasoning_output_tokens")?,
         image_input_tokens: optional_unsigned(row, "image_input_tokens")?,
         image_output_tokens: optional_unsigned(row, "image_output_tokens")?,
@@ -447,6 +501,7 @@ pub(crate) fn usage_list_record_from_row(
         subagent_kind: get(row, "subagent_kind")?,
         compact: get(row, "compact")?,
         started_at: get(row, "started_at")?,
+        completed_at: get(row, "completed_at")?,
     })
 }
 
@@ -462,6 +517,17 @@ pub(crate) fn usage_record_from_row(row: &sqlx::postgres::PgRow) -> StoreResult<
     )?;
     let upstream_error =
         saved_upstream_error(get::<Option<String>>(row, "error_details")?.as_deref());
+    let provider_kind: Option<String> = get(row, "provider_kind")?;
+    let input_tokens = optional_unsigned(row, "input_tokens")?;
+    let cached_input_tokens = optional_unsigned(row, "cached_input_tokens")?;
+    let cache_write_input_tokens = optional_unsigned(row, "cache_write_input_tokens")?;
+    let (ordinary_input_tokens, cache_write_details) = recorded_token_details(
+        provider_kind.as_deref(),
+        input_tokens,
+        cached_input_tokens,
+        cache_write_input_tokens,
+        &get::<serde_json::Value>(row, "token_details_json")?,
+    );
     Ok(UsageRecord {
         billing,
         id: get(row, "id")?,
@@ -479,7 +545,7 @@ pub(crate) fn usage_record_from_row(row: &sqlx::postgres::PgRow) -> StoreResult<
         endpoint: get(row, "endpoint")?,
         client_transport: get(row, "client_transport")?,
         requested_model_id: get(row, "requested_model_id")?,
-        provider_kind: get(row, "provider_kind")?,
+        provider_kind,
         provider_account_ref: get(row, "provider_account_ref")?,
         provider_account_name: get(row, "provider_account_name")?,
         provider_account_email: get(row, "provider_account_email")?,
@@ -511,10 +577,12 @@ pub(crate) fn usage_record_from_row(row: &sqlx::postgres::PgRow) -> StoreResult<
         upstream_connection_exit_reason: get(row, "upstream_connection_exit_reason")?,
         recovered: get(row, "recovered")?,
         retry_after_ms: optional_unsigned(row, "retry_after_ms")?,
-        input_tokens: optional_unsigned(row, "input_tokens")?,
+        input_tokens,
+        ordinary_input_tokens,
         output_tokens: optional_unsigned(row, "output_tokens")?,
-        cached_input_tokens: optional_unsigned(row, "cached_input_tokens")?,
-        cache_write_input_tokens: optional_unsigned(row, "cache_write_input_tokens")?,
+        cached_input_tokens,
+        cache_write_input_tokens,
+        cache_write_details,
         reasoning_output_tokens: optional_unsigned(row, "reasoning_output_tokens")?,
         image_input_tokens: optional_unsigned(row, "image_input_tokens")?,
         image_output_tokens: optional_unsigned(row, "image_output_tokens")?,

@@ -17,7 +17,7 @@ defineProps<{ account: Pick<Account, 'authenticationKind' | 'quota'>, compact?: 
       <span class="qw__label" :title="quotaWindowLabel(w)">{{ quotaWindowCode(w) === '—' ? quotaWindowLabel(w) : w.limitName ?? '' }}</span>
       <UProgress :value="w.usedPercent" auto />
       <span class="qw__pct mono"><UValue :value="w.usedPercent" :format="v => fmtPercent(v, 0)" :unknown-hint="t('console.account.v4831e8f6c6')" /></span>
-      <span v-if="!compact" class="qw__reset faint">{{ w.resetAt ? formatDate(w.resetAt) : t('console.unknown') }}</span>
+      <span v-if="!compact" class="qw__reset faint mono">{{ w.resetAt ? formatDate(w.resetAt) : t('console.unknown') }}</span>
     </div>
   </div>
 </template>

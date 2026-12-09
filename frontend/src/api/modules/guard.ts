@@ -78,19 +78,40 @@ export interface GuardRecord {
   model: string | null
   outcome: string
   assessment: GuardAssessment | null
+  workflow: GuardWorkflow
 }
-export type GuardListRecord = Omit<GuardRecord, 'assessment'> & { assessment: Pick<GuardAssessment, 'action' | 'wouldAction' | 'mode' | 'decisionScore' | 'coverage' | 'totalMs' | 'upstreamPolicy'> & { categoryNames: string[] } | null }
+export type GuardDispositionAction = 'keep' | 'release' | 'resolve' | 'reopen'
+export interface GuardWorkflow {
+  eventRequestId: string
+  followupCount: number
+  needsReview: boolean
+  status: 'not_required' | 'pending' | 'processed'
+  revision: number
+  conclusion: GuardDispositionAction | null
+  reason: string | null
+  actor: string | null
+  handledAt: string | null
+  restriction: null | { status: 'active' | 'released' | 'expired' | 'superseded', scope: 'session' | 'prompt' | 'session_and_prompt', reasonCode: string, lockedAt: string, expiresAt: string, lockId: number | null, revision: number | null }
+}
+export interface GuardDispositionTarget { requestId: string, revision: number, lockId?: number | null, lockRevision?: number | null }
+export interface GuardDispositionHistory { revision: number, conclusion: GuardDispositionAction, reason: string, actor: string, handledAt: string }
+export const disposeGuardRecords = (data: { targets: GuardDispositionTarget[], action: GuardDispositionAction, reason: string }, options: RequestOptions = {}) => request<{ processed: boolean }>({ url: '/api/admin/prompt-guard/records/disposition', method: 'POST', data, ...options })
+export const getGuardDispositionHistory = (id: string, options: RequestOptions = {}) => request<GuardDispositionHistory[]>({ url: '/api/admin/prompt-guard/records/' + encodeURIComponent(id) + '/history', ...options })
+export type GuardListRecord = Omit<GuardRecord, 'assessment' | 'workflow'> & { workflow: Pick<GuardWorkflow, 'eventRequestId' | 'followupCount' | 'needsReview' | 'status' | 'revision' | 'restriction'>, assessment: Pick<GuardAssessment, 'action' | 'wouldAction' | 'mode' | 'decisionScore' | 'coverage' | 'totalMs' | 'upstreamPolicy' | 'reasonCode'> & { categoryNames: string[] } | null }
 export interface GuardPage {
   hourly: { start: string, allowed: number, warned: number, blocked: number, other: number }[]
   categories: { category: string, count: number }[]
   recordingHealth: { queuedItems: number, queuedBytes: number, droppedTotal: number, writeFailureTotal: number, persistedTotal: number } | null
   items: GuardListRecord[]
-  summary: { total: number, recorded: number, missing: number, allowed: number, blocked: number, warned: number, contentRejected: number, refusals: number, averageLocalMs: number | null, unavailable: number, coverageError: number, observed: number, observedHits: number, averageReviewMs: number | null, cancelled: number, disabled: number, upstreamRejected: number, cyberPolicy: number }
+  summary: { total: number, recorded: number, missing: number, pending: number, activeRestrictions: number, allowed: number, blocked: number, warned: number, contentRejected: number, refusals: number, averageLocalMs: number | null, unavailable: number, coverageError: number, observed: number, observedHits: number, averageReviewMs: number | null, reviewFailures: number, cancelled: number, disabled: number, upstreamRejected: number, cyberPolicy: number }
   page: number
   pageSize: number
 }
 export interface GuardQuery {
   includeCharts?: boolean
+  /** 只列原始处置事件，涵盖整个保留期 */
+  eventsOnly?: boolean
+  ruleId?: string
   start: string
   end: string
   page: number
@@ -98,6 +119,7 @@ export interface GuardQuery {
   requestId?: string
   protocol?: string
   action?: string
+  processingStatus?: 'pending' | 'processed'
   /** `any` 或具体上游拒绝码；省略时不筛选 */
   upstreamPolicy?: string
   clientKeyId?: string
@@ -109,6 +131,10 @@ export interface GuardQuery {
   minScore?: number
   maxScore?: number
   origin?: string
+  /** 处置队列让仍生效的限制排在最前 */
+  sort?: 'restricted_first'
+  /** 只返回限制仍生效的原始事件 */
+  restriction?: 'active'
 }
 export interface GuardPolicy {
   rulesRevision: number
@@ -152,7 +178,8 @@ export interface GuardListQuery { page: number, pageSize: number, protocol?: str
 export type GuardCandidateSummary = Omit<GuardCandidate, 'evidence' | 'rationale' | 'rule'> & { rationalePreview: string, rule: Pick<GuardRule, 'id' | 'name' | 'category' | 'weight'> | null }
 export interface GuardCandidatePage { items: GuardCandidateSummary[], total: number, page: number, pageSize: number }
 export interface GuardProfiles {
-  items: { key: string, client_key_name: string | null, protocol: string, requests: number, blocked: number, warned: number, upstream_rejections: number, cyber_policy_rejections: number, maximum_score: number | null, last_seen_at: string, last_seen_at_display: string | null }[]
+  /** 规则拦截不含被既有限制拦下的后续请求；策略拒绝只含 cyber_policy 与 content_policy_violation，模型拒答单列 */
+  items: { key: string, client_key_name: string | null, protocol: string, requests: number, rule_blocked: number, restriction_blocked: number, warned: number, policy_rejections: number, refusals: number, maximum_score: number | null, last_triggered_at: string | null, last_triggered_at_display: string | null }[]
   total: number
   page: number
   pageSize: number
@@ -160,7 +187,7 @@ export interface GuardProfiles {
   observedAt: string
 }
 export interface GuardLocks {
-  items: { id: number, revision: number, client_key_id: string, client_key_name: string | null, protocol: string, request_id: string, expires_at: string, expires_at_display: string | null }[]
+  items: { id: number, revision: number, review_revision: number, client_key_id: string, client_key_name: string | null, protocol: string, request_id: string, scope: 'session' | 'prompt' | 'session_and_prompt', code: string, record_available: boolean, locked_at: string | null, expires_at: string, expires_at_display: string | null }[]
   total: number
   page: number
   pageSize: number
@@ -178,9 +205,11 @@ export const saveGuardCandidate = (data: { id: number, revision: number, rule: G
 /** 已发布规则只改名称和说明；后端在同一事务内完成停用、更新与重新发布 */
 export const updateGuardRuleMetadata = (data: { id: number, revision: number, name: string, summary: string }, options: RequestOptions = {}) => request<GuardCandidate>({ url: '/api/admin/prompt-guard/candidates/metadata', method: 'POST', data, ...options })
 export const actOnGuardCandidate = (data: { id: number, revision: number, action: string }, options: RequestOptions = {}) => request<GuardCandidate>({ url: '/api/admin/prompt-guard/candidates/action', method: 'POST', data, ...options })
+export interface GuardRuleStats { items: { ruleId: string, hits: number, blocked: number, observed: number }[], windowHours: number, observedAt: string }
+export const getGuardRuleStats = (params: { protocol?: string }, options: RequestOptions = {}) => request<GuardRuleStats>({ url: '/api/admin/prompt-guard/rules/stats', params, ...options })
 export const getGuardProfiles = (params: GuardListQuery, options: RequestOptions = {}) => request<GuardProfiles>({ url: '/api/admin/prompt-guard/profiles', params, ...options })
 export const getGuardLocks = (params: GuardListQuery, options: RequestOptions = {}) => request<GuardLocks>({ url: '/api/admin/prompt-guard/locks', params, ...options })
-export const releaseGuardLock = (data: { id: number, revision: number }, options: RequestOptions = {}) => request<{ released: boolean }>({ url: '/api/admin/prompt-guard/locks/release', method: 'POST', data, ...options })
+export const releaseGuardLock = (data: { id: number, revision: number, request_id: string, review_revision: number, reason: string }, options: RequestOptions = {}) => request<{ released: boolean }>({ url: '/api/admin/prompt-guard/locks/release', method: 'POST', data, ...options })
 export const getGuardSettings = (options: RequestOptions = {}) => request<GuardSettings>({ url: '/api/admin/prompt-guard/settings', ...options })
 export const saveGuardSettings = (data: Pick<GuardSettings, 'configRevision' | 'config'>, options: RequestOptions = {}) => request<GuardSettings>({ url: '/api/admin/prompt-guard/settings/update', method: 'POST', data, ...options })
 export type GuardRecordPage = Pick<GuardPage, 'items' | 'page' | 'pageSize' | 'recordingHealth'> & { total: number }

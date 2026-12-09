@@ -6,7 +6,7 @@ import { operationError } from '@/utils/errors'
 import { t } from '@/i18n'
 
 const props = defineProps<{ revision?: number }>()
-const pending = ref(false), error = ref('')
+const status = ref<'checking' | 'applied' | 'pending' | 'unknown' | 'failed'>('checking'), error = ref('')
 let controller = new AbortController(), timer: ReturnType<typeof setTimeout> | undefined, deadline = 0
 async function check() {
   if (!props.revision || document.hidden) return
@@ -14,16 +14,17 @@ async function check() {
   try {
     const value = await getConfigPublication({ signal, silent: true, retry: false })
     if (signal.aborted) return
-    pending.value = value.appliedRevision === null || value.appliedRevision < props.revision
+    status.value = value.appliedRevision === null ? 'unknown' : value.appliedRevision < props.revision ? 'pending' : 'applied'
     error.value = ''
     // 只在保存版本尚未应用时短期查询，不启动常驻健康探针。
-    if (pending.value && !document.hidden && Date.now() < deadline) timer = setTimeout(check, 2000)
-  } catch (cause) { if (!signal.aborted) { pending.value = true; error.value = operationError(cause) } }
+    if (['pending', 'unknown'].includes(status.value) && !document.hidden && Date.now() < deadline) timer = setTimeout(check, 2000)
+  } catch (cause) { if (!signal.aborted) { status.value = 'failed'; error.value = operationError(cause) } }
 }
 function refresh() { clearTimeout(timer); controller.abort(); controller = new AbortController(); deadline = Date.now() + 60_000; void check() }
-watch(() => props.revision, () => { pending.value = !!props.revision; error.value = ''; refresh() }, { immediate: true })
-function visible() { clearTimeout(timer); if (!document.hidden && pending.value) refresh() }
+// 尚未查询不代表配置落后；切页时先核对，只有服务端确认后才展示应用状态。
+watch(() => props.revision, () => { status.value = 'checking'; error.value = ''; refresh() }, { immediate: true })
+function visible() { clearTimeout(timer); if (!document.hidden && status.value !== 'applied') refresh() }
 document.addEventListener('visibilitychange', visible)
 onScopeDispose(() => { controller.abort(); clearTimeout(timer); document.removeEventListener('visibilitychange', visible) })
 </script>
-<template><UNotice v-if="pending" tone="warn">{{ t('console.settings.pendingApplication') }} <span v-if="error">{{ error }}</span> <UButton size="sm" @click="refresh">{{ t('console.refresh') }}</UButton></UNotice></template>
+<template><UNotice v-if="revision && ['pending', 'unknown', 'failed'].includes(status)" :tone="status === 'pending' ? 'warn' : 'info'">{{ t('configPublication.' + status) }} <span v-if="error">{{ error }}</span> <UButton size="sm" @click="refresh">{{ t('configPublication.check') }}</UButton></UNotice></template>

@@ -12,7 +12,7 @@ import { ApiError } from '@/api/request'
 import { operationError } from '@/utils/errors'
 import { useToast } from '@/composables/useToast'
 import { t } from '@/i18n'
-// 会话锁与学习证据都由上游策略拒绝触发、各自只有一两项配置，合并为「拒绝反馈」一页；
+// 重复请求限制与学习证据都围绕拒绝事件、各自只有一两项配置，合并为「拒绝反馈」一页；
 // 外部（概览卡片）仍按原分组打开，在此映射到合并后的页。
 type Group = 'local' | 'review' | 'feedback'
 const props = defineProps<{ open: boolean, group?: 'local' | 'review' | 'lock' | 'learning' }>()

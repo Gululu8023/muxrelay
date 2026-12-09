@@ -99,6 +99,15 @@ async fn shutdown_with_pending_request(trigger: ShutdownTrigger) {
     config.system_update.deployment_mode = "docker".to_owned();
     config.system_update.build_type = "source".to_owned();
     config.system_update.self_restart_enabled = true;
+    // Docker 重启不派生替换程序；小型发行文件避免反复哈希测试二进制占用生命周期预算。
+    let executable = directory.path().join("muxrelay");
+    std::fs::write(&executable, "test-binary").unwrap();
+    config.system_update.executable_path = Some(executable);
+    let web_directory = directory.path().join("web/dist");
+    std::fs::create_dir_all(&web_directory).unwrap();
+    std::fs::write(web_directory.join("index.html"), "test-web").unwrap();
+    config.system_update.web_dist_dir = Some(web_directory);
+    config.system_update.update_state_file = directory.path().join("update-state.json");
     config.system_update.update_lock_file = directory.path().join("update.lock");
     let host = gateway_host::initialize(config).await.unwrap();
     drop(reservation);

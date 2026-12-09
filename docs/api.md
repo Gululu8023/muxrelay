@@ -973,12 +973,16 @@ overview 返回 `analytics`、`asOf`、`asOfDisplay`、`startTime`、`endTime`�
 `costUsd` 为十进制字符串或 null；`costIncomplete` 表示部分请求计费不完整，不能把已知费用当作完整总费用。
 空请求范围的成本为 `"0"`，缺失定价保持 null。Token 指标按各项已知观测输出：无请求为零，有请求却无该项观测为 null；
 `tokensIncomplete` 提示总 Token 观测不覆盖所有请求。外部汇总只贡献其真实指标，不虚构逐请求样本。
+汇总和趋势的 `tokenObservations` 返回输入、输出、缓存读写、推理和总量各自的观测数；
+`cachedTokenRate` 只用同一批输入和缓存读均已知、输入大于零的样本累计后相除，无样本为 null。
+`firstTextP50Ms/firstTextP95Ms/firstTextP99Ms` 与 `firstTextCount` 保留已终结请求的真实首正文观测，未知不记为零。
 
-列表只返回 `id`、`createdAt`、`provider`、`model`、`status`、`statusCode`、`totalTokens`、`costAmount`、`costCurrency`、`costSource`、`firstTokenLatencyMs`、`latencyMs` 和安全的 `failureReason`。
+列表只返回 `id`、`createdAt`、`completedAt`、`provider`、`model`、`status`、`statusCode`、`totalTokens`、`costAmount`、`costCurrency`、`costSource`、`firstTokenLatencyMs`、`firstTextLatencyMs`、`latencyMs` 和安全的 `failureReason`。
 `failureReason` 在列表与详情一致，为 `interrupted/budget/policy/rate_limit/invalid_request/timeout/unavailable` 或 null，只表达持有者可知的原因，不包含上游原始报文。
 详情按需读取，后端在查询内同时绑定会话所属 Key 和请求 ID，不能读取其他 Key 的记录。
 详情只返回时间、公开请求模型、推理强度、接口、上下游传输方式、当前请求的 IP / User-Agent、
 Token 明细、费用明细、用时/首字与状态。`costAmount` 为可空十进制金额，`costCurrency` 和 `costSource` 保留记录的币种与来源；
+`ordinaryInputTokens` 与 `cacheWriteDetails` 仅包含请求时已记录的普通输入和 TTL 写入计数，结构与管理端相同。
 失败、取消或流中断不改变这些事实，前端不从格式化字符串解析金额。延迟仅包含当前请求的首事件、
 首推理、首文本、总耗时与上游性能指标，口径见[记录范围与统计口径](#记录范围与统计口径)，不含账号容量或调度诊断。
 `status` 为 `success`、`error`、`incomplete`、`cancelled`、`running` 或 `unknown`，`statusCode` 只返回已记录的客户端状态码。
@@ -2081,32 +2085,44 @@ Claude 与审查配置不属于通用设置更新，使用以下管理员接口�
 | `POST /api/admin/prompt-guard/settings/update` | `{configRevision, config}`，revision 冲突 409；密钥省略保留、空字符串清除 |
 | `GET /api/admin/prompt-guard/policy` | 当前配置 `configRevision`、规则版本与 `rulesRevision`、类别用途、阈值、表达式和启停状态；仅 `source=custom` 的规则包含字符串 `name`、`summary` |
 | `GET /api/admin/prompt-guard/rules` | 必填 `page/pageSize`，可按 `search/category/source/enabled` 筛选；完整目录先筛选再分页，返回 `items/total/categories/configRevision` 和策略元信息 |
+| `GET /api/admin/prompt-guard/rules/stats` | 可选 `protocol`；按规则 ID 汇总最近 24 小时的 `{ruleId, hits, blocked, observed}`，返回 `items/windowHours/observedAt`。同一请求对同一规则只计一次，`blocked` 为最终处置 block，`observed` 为观察模式下拟告警或拟拦截；同协议结果最多复用 60 秒 |
 | `GET /api/admin/prompt-guard/records` | 根请求精简分页记录、同一查询快照的汇总与可选图表及共享记录队列健康 |
 | `GET /api/admin/prompt-guard/records/list` | 相同筛选条件下的 `{items,total,page,pageSize,recordingHealth}`；只计算分页与计数，不重复计算汇总和图表 |
 | `GET /api/admin/prompt-guard/records/{requestId}` | 完整单条评估及命中详情，不受列表默认时间窗限制；不存在返回 404 |
+| `GET /api/admin/prompt-guard/records/{requestId}/history` | 原始触发事件的人工处置历史，包含 revision、结论、备注、操作者与时间 |
+| `POST /api/admin/prompt-guard/records/disposition` | `{targets, action, reason}`；action 为 `keep/release/resolve/reopen`，处置、解除与审计同事务提交 |
 | `POST /api/admin/prompt-guard/evaluate` | `{text, origin}`；本地评估已保存配置，来源为 `current_user/history/system/tool_output`，不保存文本或调用上游 |
 | `GET /api/admin/prompt-guard/candidates` | `page/pageSize` 必填，可按 `protocol/status/ruleId` 筛选；仅返回状态、revision、证据数量／质量、规则 ID／名称／类别与最近时间 |
 | `GET /api/admin/prompt-guard/candidates/{id}` | 返回完整候选、规则、脱敏证据与理由；不存在返回 404 |
 | `POST /api/admin/prompt-guard/candidates/save` | `{id, revision, rule, rationale}`；id=0 创建人工草稿，仅 pending/disabled 可编辑 |
 | `POST /api/admin/prompt-guard/candidates/action` | `{id, revision, action}`；支持 `generate/publish/dismiss/disable/reopen`，冲突返回 409 |
 | `POST /api/admin/prompt-guard/candidates/metadata` | 必填 `{id, revision, name, summary}`；仅修改已发布规则的名称和说明，同事务停用、保存并重新发布，返回更新后的候选，冲突返回 409 |
-| `GET /api/admin/prompt-guard/profiles` | `page/pageSize` 必填，可按协议筛选；返回最近 30 天根请求画像及 `observedAt`，受请求保留期约束；同协议完整聚合最多复用 60 秒，再分页并关联当前密钥名称。活动锁独立实时读取 |
+| `GET /api/admin/prompt-guard/profiles` | `page/pageSize` 必填，可按协议筛选；返回最近 30 天根请求画像及 `observedAt`，受请求保留期约束；每项含 `requests/rule_blocked/restriction_blocked/warned/policy_rejections/refusals/maximum_score/last_triggered_at`：规则拦截不含被既有限制拦下的后续请求，后者单独计入 `restriction_blocked`；`policy_rejections` 只统计 `cyber_policy/content_policy_violation`，原生 refusal 计入 `refusals`；`last_triggered_at` 为最近一次拦截、告警或上游反馈时间，可能为 null。按策略拒绝、规则拦截和最近触发时间排序；同协议完整聚合最多复用 60 秒，再分页并关联当前密钥名称。活动锁独立实时读取 |
 | `GET /api/admin/prompt-guard/locks` | `page/pageSize` 必填，可按协议筛选；活动锁按 Key、协议和请求事件合并分页，每页最多 100 项 |
-| `POST /api/admin/prompt-guard/locks/release` | `{id, revision}`；同一次拒绝的会话锁和指纹锁一起解除，操作同事务记审计 |
+| `POST /api/admin/prompt-guard/locks/release` | `{id, revision, request_id, review_revision, reason}`；解除该事件的有效锁并保存人工处置结论，必须提供原因 |
 
-记录查询必填 `start`、`end`、`page`、`pageSize`（1–100），可选 `includeCharts`（默认 false）、`requestId`、`clientKeyId`、`protocol`、`model`、`mode`、`action`、`category`、`origin`、`policyVersion`、`reviewResult`、`upstreamPolicy`、`minScore`、`maxScore`。
-精确 `requestId` 查询不受页面时间窗限制，但已清理记录不会恢复；`action=missing` 查询缺失摘要，`action=triggered` 匹配实际非 allow/disabled 动作、拟 warn/block 动作或上游策略反馈。
-列表 assessment 仅保留 `action/wouldAction/mode/decisionScore/coverage/totalMs/upstreamPolicy/categoryNames`，完整命中和复审数据按详情读取。
+记录查询必填 `start`、`end`、`page`、`pageSize`（1–100），可选 `includeCharts`、`eventsOnly`（均默认 false）、`processingStatus`、`requestId`、`clientKeyId`、`protocol`、`model`、`mode`、`action`、`category`、`origin`、`ruleId`、`policyVersion`、`reviewResult`、`upstreamPolicy`、`minScore`、`maxScore`。`ruleId` 精确匹配已保存的 `hits[].ruleId`；`clientKeyId` 仍按请求所属 Key 精确筛选。
+只返回实际具有审查摘要且未停用的记录；停用期间、调度提前拒绝和其他审查前结束的请求仅在普通请求记录中保留。历史缺少摘要不能证明执行过审查，不计入审查总数或待办。精确 `requestId` 查询不受页面时间窗限制，但已清理记录不会恢复；旧 `action=missing` 筛选返回空集，`action=triggered` 匹配实际非 allow/disabled 动作、拟 warn/block 动作或上游策略反馈。
+
+`eventsOnly=true` 仅返回原始处置事件，覆盖保留期，不受 `start/end` 时间窗限制；可组合 `processingStatus=pending|processed` 和其他筛选，分别读取全部、待处理或已处理事件。单独提供 `processingStatus` 也沿用同一事件范围。自动待办仅来自当前有效锁或明确的 `cyber_policy/content_policy_violation`；已有人工处置的事件保留处理或重开状态。普通告警、本地观察、复审故障、取消和原生 refusal 不自动进入待办；未人工处理且仅因锁进入的事件在锁到期后自然离开。被已有锁拦下的后续请求继承原事件状态，不重复形成事件。每条记录的 `workflow` 包含 `eventRequestId`、`needsReview`、`status`（`not_required/pending/processed`）、`revision`、`followupCount`、处理结论及 `restriction` 当前事实；`followupCount` 为当前仍保留的关联后续被锁请求数。`summary.pending` 与 `summary.activeRestrictions` 是当前查询集合内的待办和有效限制事件数，完整事件和限制数量分别通过事件列表及 `/locks` 获取。普通审查日志省略人工状态筛选，沿用请求时间窗。可选 `restriction=active` 仅返回限制仍在生效的原始事件，同样覆盖保留期；可选 `sort=restricted_first` 让限制生效的记录排在最前，其余仍按时间倒序，省略时按时间倒序。
+
+处置 `targets` 为 1–100 项 `{requestId, revision, lockId?, lockRevision?}`，revision 使用 `workflow.revision`，初次为 0。`keep/release` 必须提供非空原因及当前锁版本；`release` 仅接受单事件，`resolve` 不接受仍有有效限制的事件。批量操作原子提交，过期版本返回 409，不能覆盖其他管理员的结论；理由最多 1000 个 Unicode 字符。`reopen` 必须提供去除首尾空白后非空的原因，可将已终结（`outcome != running`）、具有真实非 disabled 摘要的原始请求首次加入待处理，也可重开已处理事件；后续被锁请求、缺摘要或未执行审查的请求不能另造事件。人工入队不改变请求结论、规则或锁，操作、审计与处置历史同事务保存；重新打开和再次处理均保留历史。
+
+限制状态为 `active/released/expired/superseded`，最后一项表示已被后续事件替代；范围为 `session/prompt/session_and_prompt`。接口保留未到期锁的事实，界面结合当前审查模式说明限制是否暂停；停用或观察模式不执行限制，恢复强制模式及锁定功能后未到期锁继续生效。触发请求先于锁过期被清理时，仍可通过 `/locks` 的事件、版本和范围解除，不能伪造缺失的审查详情。处置历史保留至请求及有效限制都不存在后按保留期清理。
+列表 assessment 仅保留 `action/wouldAction/mode/decisionScore/coverage/totalMs/upstreamPolicy/reasonCode/categoryNames`，完整命中和复审数据按详情读取。
+列表 `workflow` 仅保留 `eventRequestId/needsReview/status/revision/restriction/followupCount`，人工备注、操作者和处理时间按详情读取。
 `includeCharts=true` 返回自 start 起按小时分桶的 `hourly` 和按根请求去重的 `categories`；图表、汇总和分页来自同一 SQL 快照。未开启时图表数组为空。`summary.warned` 为真实 warn 数，`observedHits` 包括观察模式下拟 warn 和 block；`averageLocalMs` 为真实本地耗时均值，无记录时为 null。
 `upstreamPolicy` 省略表示不筛选；`any` 匹配 `upstreamPolicy` 既非 SQL NULL 也非 JSON null 的记录；具体码仅支持 `cyber_policy`、`content_policy_violation`、`refusal`，其余值返回 400。所有筛选与 `action` 等条件按 AND 组合。
-`summary.upstreamRejected` 按 `any` 条件计数，`summary.cyberPolicy` 按 `code=cyber_policy` 计数，均为非空数字；与其他汇总及列表在单条 SQL 的同一筛选集合上计算，覆盖全部匹配记录，不只计算当前页。
+`summary.upstreamRejected` 按 `any` 条件计数，`summary.cyberPolicy` 按 `code=cyber_policy` 计数，均为非空数字；与其他汇总及列表在单条 SQL 的同一筛选集合上计算，覆盖全部匹配记录，不只计算当前页。`summary.unavailable/coverageError` 保持实际动作计数；`summary.reviewFailures` 独立统计已记录的复审失败（`review.result` 非 `judged/pending`，或明确的未配置、复审输入过大、veil 不可用准备失败），包含故障放行和超时。`action=review_failure` 使用同一谓词定位这些日志，不把健康故障自动变为人工待办。
 来源过滤作用于最多 1024 条已保存命中，其余数量见 `omittedHits`；摘要不含原文与自由文本理由。
 记录中的 `model` 可为 `null`，表示请求未确定模型；界面显示未知，不以当前配置补造历史。
 记录项 `clientKeyName`、画像和活动锁项 `client_key_name` 均为当前 Key 名称或 `null`；分页后 LEFT JOIN，Key 硬删除后保留历史 ID，名称为 `null`，不使用历史名称快照补齐。
-画像项沿用 snake_case，`cyber_policy_rejections` 为最近 30 天 `code=cyber_policy` 的根请求数，非空数字；与 `upstream_rejections` 使用同一窗口，排除 running、disabled 和缺少 action 的记录。`requests` 只统计该窗口内有审查动作的根请求，排序保持上游拒绝数、阻断数、最近出现时间。画像响应不包含活动锁，锁状态通过独立 `/locks` 查询。画像项的 `last_seen_at_display` 与锁项的 `expires_at_display` 按部署时区格式化，与审查记录的 `startedAtDisplay` 相同。
+画像项沿用 snake_case，`requests` 只统计最近 30 天有审查动作的根请求，排除 running、disabled 和缺少 action 的记录；`rule_blocked/restriction_blocked/warned` 按实际动作计数，观察模式的拟拦截不增加拦截数。排序依次为 `policy_rejections`、`rule_blocked`、`last_triggered_at` 降序（时间为 null 的最后），再按 `key`、`protocol` 升序。画像响应不包含活动锁，锁状态通过独立 `/locks` 查询；`last_triggered_at` 为时间戳或 null。锁项的 `expires_at_display` 按部署时区格式化，与审查记录的 `startedAtDisplay` 相同。
 队列指标是整个网关进程启动以来的统计，不是 Prompt 专属计数；摘要写入可能失败，不保证与请求终态原子落盘。
 
 明确的 `cyber_policy` 或 `content_policy_violation`（包括 OpenAI 的结构化 `codex_error_info`）不自动换号，也不归因为账号故障。原生 Responses refusal 正常交付，在正常终态记录 `upstreamPolicy.code=refusal`，候选来源为 `upstream_refusal`，不建立会话锁。上游拒绝汇总包含上述三者，普通 refusal 不证明违反内容或网络安全策略。反馈按根请求去重，候选按协议和当前文本块指纹去重；仅完整脱敏证据可调用学习模型，产物始终是草稿。发布／停用规则更新全局规则代次，下一次评估读取新代次。`upstreamPolicy.recorded=false` 表示持久化未确认，锁状态以 `/locks` 为准。已发布规则不会随证据过期被撤销。
+
+本地规则有阻断证据且最终实际动作仍为 block 时，强制模式下按配置限制可识别的会话；外部模型单独判为风险、复审故障或仅观察到拟拦截不会单独建立会话锁。本地事件不伪装成上游拒绝，也不进入上游学习队列；已有锁触发的后续请求不延长有效期。
 
 候选状态为 `pending → published → disabled`，待审核项可 `dismiss`，已忽略项可 `reopen`。普通保存仅允许 pending/disabled，已发布规则的匹配内容须先停用再修改；人工新建规则同样须发布后才生效。
 候选的 `rule` 可为 `null`；非空规则包含字符串 `name`、`summary`，旧 JSON 缺字段时读出空字符串，显式 `null` 不接受。保存时先拒绝控制字符和换行（含 U+2028、U+2029），再去首尾空白；空字符串表示未填写。名称最多 40 个、说明最多 200 个 Unicode 标量值字符。模型生成不要求这两个字段，重新生成保留管理员已有名称和说明，不采用模型返回的展示信息。策略目录的内置规则不返回这两个字段，由界面语言包提供名称和说明。
@@ -2617,7 +2633,7 @@ Dashboard 的 `planType` / `planTypeDisplay` 保留原生订阅含义。历史�
 | `POST` | `/api/admin/usage/records/clear` | `{ before }`（RFC 3339）：删除 `completed_at` 早于该时间且已结束的请求记录，进行中的请求不受影响；返回 `{ deleted }` 并写入审计 |
 | `GET` | `/api/admin/usage/insights/overview` | 用量洞察；`includeConcurrency` 默认 true，概览页传 false 跳过历史并发序列 |
 | `GET` | `/api/admin/usage/insights/health` | 请求健康 |
-| `GET` | `/api/admin/usage/insights/performance` | 响应性能；`metric=latency\|firstToken\|throughput\|load` |
+| `GET` | `/api/admin/usage/insights/performance` | 响应性能；`metric=latency\|firstToken\|firstText\|throughput\|load` |
 | `GET` | `/api/admin/usage/insights/cost` | 成本效率；`metric=cost\|savings\|cache` |
 | `GET` | `/api/admin/usage/insights/diagnostics` | 按维度全范围聚合、排序后分页；返回当前页 `items` 及 `totalGroups/currentPage/pageSize`，占比分母保持完整范围 |
 | `GET` | `/api/admin/operations/errors` | 运维错误分页列表 |
@@ -2637,13 +2653,15 @@ Dashboard summary / trend 的 `provider` 可取 `openai` 或 `anthropic`，省�
 | kind | metric |
 | --- | --- |
 | `usage` | `inputTokens`、`outputTokens`、`cachedInputTokens` |
-| `latency` | `firstTokenP95Ms`、`latencyP95Ms`、`outputThroughputP50` |
+| `latency` | `firstTextP95Ms`、`latencyP95Ms`、`outputThroughputP50` |
 | `errors` | `errors`、`successRate`、`requests` |
 
 图表颜色、系列身份和选中状态使用 `metric`，不根据译文或数组位置推断指标
 
 `points[]` 提供趋势图与首页卡片使用的请求数、Tokens、缓存比例、错误数、成功率、
-`latencyValue`、首 Token P95、总延迟 P95 和输出吞吐 P50，以及时间标签与展示值
+`latencyValue`、首正文 P50/P95/P99 与 `firstTextCount`、总延迟 P95 和请求平均输出速率 P50，以及时间标签与展示值。
+旧的 `firstTokenP95Ms` 保留原协议事件边界；缓存 `cacheHitRateValue` 为同样本输入/缓存读累计比率，无样本为 null。
+缓存卡片的 `averageFirstTextLatencyMs` 展示真实首正文均值，`averageFirstTokenLatencyMs` 保留旧事件口径。
 请求并发与内部调度等待通过 `/api/admin/usage/insights/performance?metric=load` 查询
 
 ### Dashboard 客户端身份
@@ -2723,10 +2741,12 @@ Dashboard 返回原始 `asOf` 及 `asOfDisplay`，作为当前数据的查询锚
 | --- | --- |
 | `currentPage` | 从 1 开始，默认 1 |
 | `pageSize` | 1–100，默认 20 |
-| `sort` | `name`、`requestCount`（默认）、`errorCount`、`firstToken`、`latencyP95`、`retryCount`、`cost` |
+| `sort` | `name`、`requestCount`（默认）、`errorCount`、`firstToken`、`firstText`、`latencyP95`、`retryCount`、`cost` |
 | `direction` | `asc` 或 `desc`（默认） |
 
 诊断先对完整分组排序，再返回当前页；默认按请求量降序，同值按维度标识稳定排列，未知指标值始终排在末尾。
+`averageFirstTextMs`、`firstTextP95Ms` 与 `firstTextCount` 分别为真实首正文观测的均值、P95 和样本数；
+`sort=firstText` 按 P95 排序，旧 `firstToken` 字段及排序保留原义。
 成功信封的 `data` 包含 `analytics`、`dimension`、`items`、`totalRequestCount`、`totalEstimatedCost`、
 `totalGroups`、`currentPage` 和 `pageSize`；`items` 为当前页分组，`totalGroups` 为完整分组数。
 `requestShare` 是 0–1 比例，分母为该维度筛选后、分页前的全部请求数；`failureClass` 只在带错误类型的请求内计算占比
@@ -2812,7 +2832,10 @@ Key 自助页的 Key 范围由服务端固定，不开放账号文本搜索。`m
 健康的 `metric` 固定为 `health`，`data` 含健康摘要和趋势；性能与成本的 `data` 含 `summary` 和 `points`，
 每个点包含 `bucket`、`label`、`requestCount` 和所选指标的 `value`。缺失样本保留 `null`，不填充未查询指标
 
-性能摘要与趋势分别返回总耗时分位数、首 Token 分位数、吞吐分位数或负载指标；只有 `metric=load` 读取请求并发。
+性能摘要与趋势分别返回总耗时分位数、首 Token 分位数、首正文分位数、请求平均输出速率分位数或负载指标；只有 `metric=load` 读取请求并发。
+完整 `overview.performance` 及各趋势点提供 `firstTextP50Ms/firstTextP95Ms/firstTextP99Ms` 和 `firstTextCount`；
+`comparison.firstTextPercent` 比较两个周期的首正文 P50 百分比变化，无任一观测或前期 P50 为零时为 null。
+完整 `overview.cost` 及各趋势点的 `cacheWriteInputTokens`、`reasoningOutputTokens` 返回真实合计，是否获得观测由相邻 `tokenObservations` 表明。
 成本的三个选项共用费用、节省、溢价、每次成功请求费用和覆盖率摘要，趋势分别返回实际与无缓存估算费用、缓存节省或缓存比例。
 `cacheSavings` 与 `tierPremium` 是有符号十进制字符串，分别比较同一批可核验请求的无缓存／标准费用与实际费用；零值有效，没有可比样本时为 `null`。缓存写入费用超过读取节省时，净节省为负。摘要的 `cacheSavingsRequestCount` 表示缓存差额覆盖的请求数，与费用 `coverage` 的总请求数相比即为可比覆盖率；部分历史基线不能减去全量实际费用。
 Claude 场景使用请求当时保存且与账本核对的费用、单价和倍率，保留 5m／1h 缓存写入分项；这些金额是 API 等价估算，不代表订阅现金支出。未保存或无法核验的记录保持未知；本工程不做旧库计费回填。
@@ -2861,17 +2884,21 @@ OpenAI 推理强度优先取 `input` 中最后一条 `type: "configuration_updat
 区间从 `started_at` 到 `completed_at`，执行中请求按查询范围末端仍在处理计算；与时间桶重叠的请求参与该桶，
 平均值按重叠时长加权，峰值取桶内最大重叠请求数，无请求的时间桶为零。全范围平均按有效查询时长加权，峰值取各桶最大值
 
-汇总与洞察的请求数与 outcome 分布覆盖范围内全部推理请求。Token、缓存和费用按实际已观测账本值累计，失败、取消或流中断不使消耗归零；完整交付数、最后成功时间及延迟/吞吐分布保持成功交付口径。缓存请求命中率只纳入 inputTokens > 0 且缓存观测存在的请求。`tokenObservations` 给出各 Token 字段的观测覆盖，未观测与零值分开。OpenAI 的 `generate: false` 连接与上下文准备记录归类为
+汇总与洞察的请求数与 outcome 分布覆盖范围内全部推理请求。Token、缓存和费用按实际已观测账本值累计，失败、取消或流中断不使消耗归零；完整交付数、最后成功时间及总延迟/旧首 Token 分布保持成功交付口径。
+首正文与请求平均输出速率只纳入有完成时间的终态请求及各自真实观测，失败或取消前已产生的正文和输出保留为样本，运行中不纳入分布。
+缓存 Token 比率在每条 inputTokens 与 cachedInputTokens 均已知且 inputTokens > 0 的样本上分别累加分子、分母后相除；外部汇总只有两项都已知时才贡献配对累计，无配对样本返回 null。
+Dashboard、洞察、周期比较和 Key 用量使用同一比率；`cacheHitRequestRate` 仍单独表示缓存读大于零的请求占符合条件请求的比例，不能代替 Token 比率。
+`tokenObservations` 给出各 Token 字段的观测覆盖，未观测与零值分开。OpenAI 的 `generate: false` 连接与上下文准备记录归类为
 `requestKind: "prewarm"`，不进入用量列表、账号用量或额度预测的 Token / 费用覆盖统计，但仍可按
 请求 ID 读取审计详情，响应中的额度观测仍可用于预测配对。此分类以实际 `generate` 字段为准，
 不能仅凭客户端的同名 metadata 或输出 Token 为零排除普通推理；其他 Provider 不套用该规则
 
 `latencyMs` 从模型执行会话开始计到终结，包含账号选择、重试及流交付等待，不包含此前的入口解析、路由和准入。
-`firstTokenLatencyMs` 与它使用同一计时起点，首字边界由 Provider 协议定义。
+`firstTokenLatencyMs` 与它使用同一计时起点，其协议事件边界由 Provider 定义。
 OpenAI Responses 在 HTTP SSE 收到首个非空且非 `[DONE]` 的 `data` 载荷、
-或 WebSocket 收到首个非空响应消息时记录首字，不要求实际输出内容；
+或 WebSocket 收到首个非空响应消息时记录旧首 Token，不要求实际输出内容；
 Anthropic 采用首个非空文本、思考或工具参数增量。对应事件缺失时保留未知，不用其他事件补齐首字。
-请求级首字统一通过 `firstTokenLatencyMs` 返回，由前端格式化。
+`firstTokenLatencyMs` 保留上述原义；请求级首正文通过 `latencyDetails.firstTextMs` 返回，只在 Provider 观测到真实非空文本时记录，首事件、推理和工具参数不能补齐。
 `latencyDetails` 的首事件、首推理和首正文时间也使用请求级起点，首推理与首正文仍要求实际内容，
 连接、响应头等传输阶段耗时独立计量，不能直接相加作为总耗时
 
@@ -2899,10 +2926,10 @@ WebSocket 握手不主动添加专项计时请求头，客户端显式提供的�
 以上指标按上游内部口径展示，不相加重建总耗时，不替换请求级 `firstTokenLatencyMs`。
 它们仅补充性能诊断，不改变列表与聚合统计的速率分母
 
-列表与性能统计的速率为 `outputTokens × 1000 / upstreamResponseMs`，只在两者为正时计算。
+列表与性能统计的请求平均输出速率为 `outputTokens × 1000 / latencyMs`，只在请求已终结且两者为正时计算。
 输出 Token 保留上游用量口径，OpenAI 的输出已包含推理 Token，不重复相加或扣除。
-该值表示上游响应创建到完成期间的平均输出速率，按官方时间戳精度计算，
-不表示模型内部的纯解码速度，也不用于替代网关观测的首个输出等待与请求总耗时
+分母包含整个请求的等待、账号选择、重试、思考和交付耗时，不减去首正文时间；
+该值不表示模型内部的纯解码速度。`upstreamResponseMs` 仅保留上游计时报告，不作为速率分母
 
 ### 诊断与恢复关联
 
@@ -2990,6 +3017,11 @@ Anthropic 请求的 `metadata.billingKind` 为 `api_equivalent_estimate`，`rawU
 5 分钟／1 小时混合写入不投影为单一官方单价，附加工具费或未知速度价目无法确认时不生成完整总费用；订阅剩余额度另从真实窗口观测
 请求列表与详情的 `billing` 展示字段由这份记录还原：金额取 `costBreakdown`，单价取 `pricing` 中的当次费率，倍率单列；混合 TTL 写入时 `cacheWritePriceDisplay` 分别列出 5m／1h 单价。记录与账本总额不符或字段不全时各项为 `—`，只展示总额，不按当前价目重算。
 
+管理端列表、详情及 Key 自助详情使用结构化 `cacheWriteDetails: [{ ttlSeconds, inputTokens }]` 展示已记录的 TTL 计数：
+Anthropic 为 300／3600 秒，OpenAI 为 1800／43200 秒。缺失桶不补零，也不从当前配置推断；这些计数是缓存写入合计的明细，不再次计入总量。
+`ordinaryInputTokens` 对 Anthropic 直接使用原始普通输入计数；OpenAI 仅在总输入、缓存读、缓存写均已知且可合法相减时计算。
+统一输入总量未知时，已知普通输入和缓存分项仍可独立展示，不能把独立缺项当作零重建总量。前端直接消费结构化字段，无需解析 `rawUsage` 或逐行追加详情查询。
+
 ## 11. 版本、更新与重启
 
 | 方法 | 路由 | 主要 query/body | 说明 |
@@ -3018,6 +3050,7 @@ Anthropic 请求的 `metadata.billingKind` 为 `api_equivalent_estimate`，`rawU
 当前构建不支持在线更新时不查询 Release，`hasUpdate=false`、`latestVersion` 为当前版本，
 `releaseUrl` 和 `notes` 为空，不支持原因通过 `updateSupported=false`、`unsupportedReason` 返回。
 `summaryOnly=true` 优先于 `refresh`，按发布索引检查版本，仅对更高候选核对公开 Release 和当前平台附件；`notes`、`releaseUrl` 为空。详情或摘要检查失败时返回 `warning` 和 `hasUpdate=false`，此时 `latestVersion` 不代表已确认的通道版本。GitHub 限流时，`retryAt` 为最早可重试的 RFC 3339 时间，`retryAtDisplay` 按部署时区展示；其他情况两者均为 `null`。
+详情的 `unsupportedReasonCode/warningCode` 与状态 `operation.messageCode/errorCode` 是可空稳定解释码，供界面本地化；原文保留兼容，未识别的动态消息继续展示原文。
 普通查询缓存 20 分钟，手动刷新最短间隔为 60 秒；临时错误缓存 60 秒，限流按来源退避。
 后台安装重新核对通道和目标版本，目标变化须再次检查并确认；下载与校验流程见[在线更新](../deploy/README.md#管理端在线更新)
 

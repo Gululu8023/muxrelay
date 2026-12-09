@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { ChartSeries } from './types'
-import { t } from '@/i18n'
+import { formatNumber, t } from '@/i18n'
+import { fmtCompact } from '@/utils/format'
 
 /**
  * 趋势图（纯 SVG）：面积线与柱状（可堆叠）混合，支持多系列、悬停十字线与提示。
@@ -18,12 +19,20 @@ const props = withDefaults(defineProps<{
   labels: string[]
   height?: number
   formatValue?: (v: number) => string
+  /** 刻度默认缩写数量；百分比、耗时等由调用方保留单位，不影响悬停明细。 */
+  formatAxis?: (v: number) => string
   /** 轴仅用于绘图；提示可从原始十进制文本取值，避免金额被浮点取整。 */
   formatPoint?: (seriesIndex: number, pointIndex: number) => string
   fill?: boolean
   partialLast?: boolean
   ariaLabel?: string
 }>(), { height: 220, formatValue: (v: number) => String(Math.round(v)) })
+
+function axisLabel(value: number) {
+  if (props.formatAxis) return props.formatAxis(value)
+  const magnitude = Math.abs(value)
+  return magnitude >= 1000 ? (value < 0 ? '-' : '') + fmtCompact(magnitude) : formatNumber(value)
+}
 
 const W = 1000
 const measured = ref(0)
@@ -129,10 +138,10 @@ const hoverPct = computed(() => (hover.value == null ? 0 : (x(hover.value) / W) 
 <template>
   <div class="u-area" :class="{ 'is-fill': fill, 'has-right': rightSeries.length }">
     <div class="u-area__axis" aria-hidden="true">
-      <span v-for="t in ticks" :key="t.v" class="num" :style="{ top: `${(t.top / H) * 100}%` }">{{ formatValue(t.v) }}</span>
+      <span v-for="t in ticks" :key="t.v" class="num" :style="{ top: `${(t.top / H) * 100}%` }">{{ axisLabel(t.v) }}</span>
     </div>
     <div v-if="rightSeries.length" class="u-area__axis is-right" aria-hidden="true" :style="{ color: rightSeries[0]!.color }">
-      <span v-for="t in ticks" :key="`r${t.r}`" class="num" :style="{ top: `${(t.top / H) * 100}%` }">{{ formatValue(t.r) }}</span>
+      <span v-for="t in ticks" :key="`r${t.r}`" class="num" :style="{ top: `${(t.top / H) * 100}%` }">{{ axisLabel(t.r) }}</span>
     </div>
     <div ref="box" class="u-area__plot" :style="fill ? { minHeight: `${height}px` } : { height: `${H}px` }" @mousemove="onMove" @mouseleave="hover = null">
       <svg :viewBox="`0 0 ${W} ${H}`" preserveAspectRatio="none" role="img" :aria-label="ariaLabel ?? t('console.portal.trend')">

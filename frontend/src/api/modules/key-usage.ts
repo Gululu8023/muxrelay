@@ -1,5 +1,6 @@
 import type { RequestOptions } from '../request'
 import type { ApiKey } from './keys'
+import type { TokenObservations, UsageCacheWriteDetail } from './usage'
 import request from '../request'
 
 export interface AnalyticsMetadata {
@@ -27,6 +28,12 @@ export interface KeyUsageMetrics {
   cacheWriteInputTokens: number | null
   reasoningOutputTokens: number | null
   totalTokens: number | null
+  tokenObservations: TokenObservations
+  cachedTokenRate: number | null
+  firstTextP50Ms: number | null
+  firstTextP95Ms: number | null
+  firstTextP99Ms: number | null
+  firstTextCount: number
   tokensIncomplete: boolean
   costUsd: string | null
   costIncomplete: boolean
@@ -60,6 +67,7 @@ export interface KeyUsageRecord {
   provider: string | null
   id: string
   createdAt: string
+  completedAt: string | null
   model: string | null
   route: string | null
   reasoningEffort: string | null
@@ -69,6 +77,8 @@ export interface KeyUsageRecord {
   clientTransport: string | null
   upstreamTransport: string | null
   tokenDetails: Record<KeyTokenField, number | null> | null
+  ordinaryInputTokens?: number | null
+  cacheWriteDetails: UsageCacheWriteDetail[]
   costAmount: string | null
   costCurrency: string | null
   costSource: string
@@ -80,7 +90,7 @@ export interface KeyUsageRecord {
   status: 'success' | 'error' | 'incomplete' | 'cancelled' | 'running' | 'unknown'
   statusCode: number | null
 }
-export type KeyUsageRecordSummary = Pick<KeyUsageRecord, 'failureReason' | 'provider' | 'id' | 'createdAt' | 'model' | 'status' | 'statusCode' | 'costAmount' | 'costCurrency' | 'costSource' | 'firstTokenLatencyMs' | 'latencyMs'> & { totalTokens: number | null }
+export type KeyUsageRecordSummary = Pick<KeyUsageRecord, 'failureReason' | 'provider' | 'id' | 'createdAt' | 'completedAt' | 'model' | 'status' | 'statusCode' | 'costAmount' | 'costCurrency' | 'costSource' | 'firstTokenLatencyMs' | 'latencyMs'> & { totalTokens: number | null, firstTextLatencyMs: number | null }
 export interface KeyUsagePage {
   items: KeyUsageRecordSummary[]
   currentPage: number

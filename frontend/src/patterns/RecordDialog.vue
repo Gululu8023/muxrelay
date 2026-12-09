@@ -10,14 +10,16 @@ import { t } from '@/i18n'
  *    内容区设最小高度，切换标签时弹窗高度不跳。翻上一条/下一条时由调用方保留当前标签。
  *  - 头部有「上一条 / 下一条」，在当前列表的筛选结果内连续查看，不用关了再开
  *  - 详情里不做跳转：排查需要的事实直接内联显示，标识点击即可复制
+ *  - top：从另一个详情就地打开时叠在上层，Esc 只关闭上层
  *  - 内容少、无需分页的详情（如审计日志）可传 size="lg" 且不提供 summary / tabs，只用翻条头部与 main
+ *  - 需要人工处置的详情（如审查记录核查）可不用 tabs，main 按固定顺序单栏展示依据，处置动作统一放在 footer，翻条时位置不变
  */
-withDefaults(defineProps<{ open: boolean, title: string, subtitle?: string, index: number, total: number, busy?: boolean, size?: 'lg' | 'xl' }>(), { size: 'xl' })
+withDefaults(defineProps<{ open: boolean, title: string, subtitle?: string, index: number, total: number, busy?: boolean, size?: 'lg' | 'xl', top?: boolean }>(), { size: 'xl' })
 const emit = defineEmits<{ close: [], prev: [], next: [] }>()
 </script>
 
 <template>
-  <UDialog :open="open" :title="title" :description="subtitle" :size="size" @close="emit('close')">
+  <UDialog :open="open" :title="title" :description="subtitle" :size="size" :top="top" @close="emit('close')">
     <template #title-extra><slot name="status" /></template>
     <template #head-actions>
       <div class="rd__nav">

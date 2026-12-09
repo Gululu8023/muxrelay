@@ -86,9 +86,9 @@ const subtitle = computed(() => props.account ? [props.account.name, props.accou
           <h4>{{ t('console.account.probe.trail') }}</h4>
           <ul class="mono">
             <template v-for="(event, index) in events" :key="index">
-              <li v-if="event.type === 'test_start'"><span class="faint">{{ formatDate(event.occurredAt) }}</span>{{ event.model }}</li>
-              <template v-else-if="event.type === 'stages'"><li v-for="(stage, i) in event.stages" :key="i" :class="stage.succeeded ? 'is-ok' : 'is-bad'"><span class="faint">{{ formatDate(event.occurredAt) }}</span>{{ stage.succeeded ? '✓' : '✗' }} {{ stage.stage }} · {{ formatNumber(stage.durationMs) }}ms</li></template>
-              <li v-else-if="event.type === 'error'" class="is-bad"><span class="faint">{{ formatDate(event.occurredAt) }}</span>{{ [event.source, event.gatewayErrorCode, event.proxyHint, event.sendState, event.upstreamStatus].filter(v => v != null && v !== '').join(' · ') }}</li>
+              <li v-if="event.type === 'test_start'"><span class="faint mono">{{ formatDate(event.occurredAt) }}</span>{{ event.model }}</li>
+              <template v-else-if="event.type === 'stages'"><li v-for="(stage, i) in event.stages" :key="i" :class="stage.succeeded ? 'is-ok' : 'is-bad'"><span class="faint mono">{{ formatDate(event.occurredAt) }}</span>{{ stage.succeeded ? '✓' : '✗' }} {{ stage.stage }} · {{ formatNumber(stage.durationMs) }}ms</li></template>
+              <li v-else-if="event.type === 'error'" class="is-bad"><span class="faint mono">{{ formatDate(event.occurredAt) }}</span>{{ [event.source, event.gatewayErrorCode, event.proxyHint, event.sendState, event.upstreamStatus].filter(v => v != null && v !== '').join(' · ') }}</li>
             </template>
           </ul>
         </div>

@@ -1,10 +1,12 @@
 import { createI18n } from 'vue-i18n'
 import { watch } from 'vue'
-import { deploymentTimeZone } from '@/utils/time'
+import { deploymentDateTime } from '@/utils/time'
 import zhCommon from './zh-CN/common.json'
 import enCommon from './en/common.json'
 import zhConsole from './zh-CN/console.json'
 import enConsole from './en/console.json'
+import zhMaintenance from './zh-CN/maintenance.json'
+import enMaintenance from './en/maintenance.json'
 
 export type Locale = 'zh-CN' | 'en'
 const saved = localStorage.getItem('muxrelay-console-locale')
@@ -12,7 +14,7 @@ export const i18n = createI18n({
   legacy: false,
   locale: saved === 'en' ? 'en' : 'zh-CN',
   fallbackLocale: 'zh-CN',
-  messages: { 'zh-CN': { ...zhCommon, ...zhConsole }, en: { ...enCommon, ...enConsole } },
+  messages: { 'zh-CN': { ...zhCommon, ...zhConsole, ...zhMaintenance }, en: { ...enCommon, ...enConsole, ...enMaintenance } },
 })
 export const t = (key: string, values: Record<string, string | number> = {}) => i18n.global.t(key, values)
 export function setLocale(value: Locale) { i18n.global.locale.value = value }
@@ -20,10 +22,9 @@ watch(i18n.global.locale, (locale) => {
   localStorage.setItem('muxrelay-console-locale', locale)
   document.documentElement.lang = locale
 }, { immediate: true })
+/** 全站统一的部署时区时间：YYYY-MM-DD HH:mm:ss，两位补零、与语言无关，配合等宽字体（.mono）对齐；与 fmtDateTime 同一格式。 */
 export function formatDate(value: string | number | null) {
-  return value === null || !deploymentTimeZone.value ? t('common.values.unknown') : new Intl.DateTimeFormat(i18n.global.locale.value, {
-    dateStyle: 'short', timeStyle: 'medium', timeZone: deploymentTimeZone.value,
-  }).format(new Date(value))
+  return (value === null ? null : deploymentDateTime(value)) ?? t('common.values.unknown')
 }
 export function formatNumber(value: number) {
   return new Intl.NumberFormat(i18n.global.locale.value).format(value)

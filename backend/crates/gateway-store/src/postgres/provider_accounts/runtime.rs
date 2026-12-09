@@ -61,7 +61,7 @@ pub(crate) async fn load_cooldown(
     result
 }
 
-/// Dashboard 仅需状态事实、账号标识和并发覆盖，不读取身份资料与代理位置
+/// Dashboard 只返回展示名称；邮箱仅用于空名称回退，不额外下发完整邮箱。
 pub(crate) struct ProviderAccountStatus {
     pub name: String,
     pub provider_kind: String,
@@ -75,7 +75,7 @@ pub(crate) async fn load_account_statuses<'e, E: sqlx::Executor<'e, Database = s
 ) -> crate::StoreResult<Vec<ProviderAccountStatus>> {
     use super::rows::{account_status_facts_from_row, get};
     let rows = sqlx::query(
-        "select id, name, provider_kind, enabled, quota_paused, concurrency_limit, credential_state, access_token_expires_at,
+        "select id, name, email, provider_kind, enabled, quota_paused, concurrency_limit, credential_state, access_token_expires_at,
                 quota_access_state, quota_evidence, quota_access_observed_at, quota_reset_at, quota_limit_window_minutes,
                 last_error_reason, last_error_message
          from provider_accounts",
@@ -93,8 +93,19 @@ pub(crate) async fn load_account_statuses<'e, E: sqlx::Executor<'e, Database = s
                         .ok_or_else(|| super::invalid("invalid concurrency_limit"))
                 })
                 .transpose()?;
+            let name: String = get(row, "name")?;
+            let email: Option<String> = get(row, "email")?;
+            let display_name = if name.trim().is_empty() {
+                email
+                    .as_deref()
+                    .and_then(|value| value.split('@').next())
+                    .unwrap_or("")
+                    .to_owned()
+            } else {
+                name.trim().to_owned()
+            };
             Ok(ProviderAccountStatus {
-                name: get(row, "name")?,
+                name: display_name,
                 provider_kind: get(row, "provider_kind")?,
                 id: get(row, "id")?,
                 concurrency_limit,

@@ -15,6 +15,7 @@ pub enum MutationAuditOperation {
     PromptGuardRuleSave,
     PromptGuardRuleTransition,
     PromptGuardLockRelease,
+    PromptGuardDisposition,
     AdminApiKeyChanged { exists: bool },
     AccountGroupCreate,
     AccountGroupUpdate,
@@ -64,6 +65,9 @@ impl MutationAuditOperation {
                 ("prompt_guard.rule_transition", "prompt_guard_candidate")
             }
             Self::PromptGuardLockRelease => ("prompt_guard.lock_released", "prompt_guard_lock"),
+            Self::PromptGuardDisposition => {
+                ("prompt_guard.record_processed", "prompt_guard_record")
+            }
             Self::AdminApiKeyChanged { exists } => (
                 if exists {
                     "admin_api_key.replace"

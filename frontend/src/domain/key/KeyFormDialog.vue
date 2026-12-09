@@ -176,7 +176,7 @@ function genSeed(){sharedSeed.value=crypto.randomUUID()}
           <USegmented v-model="f.scope" :options="[{ label: t('console.account.allAccounts'), value: 'all' }, { label: t('console.key.groupAccounts'), value: 'groups' }]" :aria-label="t('console.key.v76c81fa3e6')" />
         </UField>
         <!-- 分组按需查询；切换范围保留已选 ID，候选目录不覆盖保存草稿。 -->
-        <GroupPicker v-model="f.groups" :active="open && f.scope === 'groups'" :disabled="f.scope !== 'groups'" :known="latest?.groups ?? keyItem?.groups" />
+        <GroupPicker v-if="f.scope === 'groups'" v-model="f.groups" :active="open" :known="latest?.groups ?? keyItem?.groups" />
       </UFormSection>
 
       <UFormSection :title="t('console.key.limits')" :note="t('console.key.v42a1debee2')">
@@ -221,6 +221,7 @@ function genSeed(){sharedSeed.value=crypto.randomUUID()}
 <style scoped>
 /* 正文固定最大高度、内部滚动；抵消弹窗正文内边距后自己留边，滚动条贴弹窗边缘 */
 .kf { display: grid; gap: var(--space-5); max-height: min(560px, 68vh); overflow: auto; margin: calc(var(--space-4) * -1); padding: var(--space-4); align-content: start; }
+.kf > :deep(.u-fs + .u-fs) { margin-top: 0; }
 .kf__groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
 .kf__groups.is-off { opacity: 0.5; }
 .kf__group { display: flex; align-items: center; gap: 8px; height: var(--control-h); padding: 0 var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); font-size: var(--text-sm); cursor: pointer; }

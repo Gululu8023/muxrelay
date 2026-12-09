@@ -114,6 +114,7 @@ impl<T> UsageMetricQuery<T> {
 pub enum UsagePerformanceMetricKind {
     Latency,
     FirstToken,
+    FirstText,
     Throughput,
     Load,
 }
@@ -123,6 +124,7 @@ impl From<UsagePerformanceMetricKind> for domain::UsageInsightMetric {
         match value {
             UsagePerformanceMetricKind::Latency => Self::Latency,
             UsagePerformanceMetricKind::FirstToken => Self::FirstToken,
+            UsagePerformanceMetricKind::FirstText => Self::FirstText,
             UsagePerformanceMetricKind::Throughput => Self::Throughput,
             UsagePerformanceMetricKind::Load => Self::Load,
         }

@@ -241,13 +241,14 @@ async fn usage_error_facts_preserve_recovery_and_validate_saved_close_frames() {
 }
 
 #[tokio::test]
-async fn output_throughput_uses_official_response_duration_without_local_fallback() {
-    let Some(database) = TestDatabase::create("output_throughput_official_duration").await else {
+async fn output_throughput_uses_completed_request_latency_without_subtracting_first_text() {
+    let Some(database) = TestDatabase::create("output_throughput_request_latency").await else {
         return;
     };
     let now = Utc::now();
     seed_observability_facts(&database.pool, now).await.unwrap();
-    let range = ObservabilityRange::new(now - TimeDelta::hours(1), now + TimeDelta::hours(1))
+    // 通用种子还有其他终态请求；窗口只覆盖本例逐项更新的成功请求。
+    let range = ObservabilityRange::new(now - TimeDelta::minutes(21), now - TimeDelta::minutes(19))
         .expect("observability range");
     super::drain_analytics(&database.pool).await;
     let repository = observability_repository(&database.pool);
@@ -255,24 +256,25 @@ async fn output_throughput_uses_official_response_duration_without_local_fallbac
     let store = admin_observability_store(&database.pool);
     let admin_range = admin_observability::TimeRange::new(range.start, range.end).unwrap();
 
-    // 官方输出已包含推理量；本地总耗时和首字不能改变速率，也不能补齐上游耗时
-    for (first_token, latency, upstream, output, expected) in [
+    // 输出已包含推理量；终态请求按本地总耗时计算，不扣首字，也不依赖上游耗时。
+    for (first_text, latency, upstream, output, expected) in [
         (
             Some(14_238_i64),
             Some(15_604_i64),
             Some(7_000_i64),
             Some(112_i64),
-            Some(16),
+            Some(7),
         ),
-        (None, Some(15_604), Some(7_000), Some(112), Some(16)),
-        (Some(15_603), Some(15_604), Some(7_000), Some(112), Some(16)),
-        (None, None, Some(7_000), Some(112), Some(16)),
-        (None, Some(0), Some(7_000), Some(112), Some(16)),
-        (Some(10_196), Some(11_186), Some(3_000), Some(46), Some(15)),
-        (None, Some(15_604), None, Some(112), None),
+        (None, Some(15_604), Some(7_000), Some(112), Some(7)),
+        (Some(15_603), Some(15_604), Some(7_000), Some(112), Some(7)),
+        (None, None, Some(7_000), Some(112), None),
+        (None, Some(0), Some(7_000), Some(112), None),
+        (Some(10_196), Some(11_186), Some(3_000), Some(46), Some(4)),
+        (None, Some(15_604), None, Some(112), Some(7)),
         (None, Some(15_604), Some(7_000), Some(0), None),
         (None, Some(15_604), Some(7_000), None, None),
     ] {
+        // 清除种子的首 Token 观测，零总时延样本不能继承非零阶段耗时。
         sqlx::query(
             "update model_requests
              set output_tokens = $1,
@@ -280,14 +282,15 @@ async fn output_throughput_uses_official_response_duration_without_local_fallbac
            request_observation_json = jsonb_strip_nulls(request_observation_json || jsonb_build_object(
            'timings', coalesce(request_observation_json #> '{timings}', '{}'::jsonb) || jsonb_build_object(
              'local', coalesce(request_observation_json #> '{timings,local}', '{}'::jsonb) || jsonb_build_object(
-               'firstTokenMs', $2::bigint,
+               'firstTextMs', $2::bigint,
+               'firstTokenMs', null,
                'latencyMs', $3::bigint),
              'upstream', coalesce(request_observation_json #> '{timings,upstream}', '{}'::jsonb) || jsonb_build_object(
                'responseMs', $4::bigint, 'engineMs', 2.450638))))
              where id = 'req_observe_success'",
         )
         .bind(output)
-        .bind(first_token)
+        .bind(first_text)
         .bind(latency)
         .bind(upstream)
         .execute(&database.pool)

@@ -288,9 +288,9 @@ impl DefaultObservabilityService {
         );
         let yesterday = dashboard_period_metrics(std::iter::once(&observation.yesterday));
         let total_billing_usd = observation.totals.billing_usd.clone();
-        let total_cached_token_rate = rate_or_zero(
-            observation.totals.cached_input_tokens,
-            observation.totals.input_tokens,
+        let total_cached_token_rate = ratio(
+            observation.totals.cache_rate_cached_input_tokens,
+            observation.totals.cache_rate_input_tokens,
         );
         let (first_token_latency_sum_ms, first_token_latency_count) = observation
             .trend
@@ -303,6 +303,18 @@ impl DefaultObservabilityService {
             });
         let average_first_token_latency_ms =
             average(first_token_latency_sum_ms, first_token_latency_count);
+        let (first_text_latency_sum_ms, first_text_latency_count) =
+            observation
+                .trend
+                .iter()
+                .fold((0_u64, 0_u64), |(sum, count), point| {
+                    (
+                        sum.saturating_add(point.metrics.first_text_latency_sum_ms),
+                        count.saturating_add(point.metrics.first_text_latency_count),
+                    )
+                });
+        let average_first_text_latency_ms =
+            average(first_text_latency_sum_ms, first_text_latency_count);
         let trend = trend(
             TrendKind::Usage,
             observation.trend.clone(),
@@ -334,6 +346,7 @@ impl DefaultObservabilityService {
             total_billing_usd,
             total_cached_token_rate,
             average_first_token_latency_ms,
+            average_first_text_latency_ms,
             trend,
             health_timeline,
             wire_profiles,
@@ -716,9 +729,12 @@ impl ObservabilityService for DefaultObservabilityService {
                                 .then(|| cost.scaled() as f64 / total.scaled() as f64)
                         }),
                     average_first_token_ms: item.average_first_token_ms,
+                    average_first_text_ms: item.average_first_text_ms,
+                    first_text_count: item.first_text_count,
                     average_latency_ms: item.average_latency_ms,
                     latency_p95_ms: item.latency_p95_ms,
                     first_token_p95_ms: item.first_token_p95_ms,
+                    first_text_p95_ms: item.first_text_p95_ms,
                     non_completion_count,
                     non_completion_rate,
                     retry_count: item.retry_count,
@@ -761,6 +777,10 @@ impl ObservabilityService for DefaultObservabilityService {
                 Field::FirstToken => compare(
                     a.average_first_token_ms.map(u128::from),
                     b.average_first_token_ms.map(u128::from),
+                ),
+                Field::FirstText => compare(
+                    a.first_text_p95_ms.map(u128::from),
+                    b.first_text_p95_ms.map(u128::from),
                 ),
                 Field::LatencyP95 => compare(
                     a.latency_p95_ms.map(u128::from),
@@ -855,10 +875,10 @@ fn period_comparison(
     let tokens_known = a.token_observations.total == a.request_count
         && b.token_observations.total == b.request_count;
     let cache = |metrics: &crate::model::observability::RequestMetrics| {
-        (metrics.input_tokens > 0
-            && metrics.token_observations.input == metrics.request_count
-            && metrics.token_observations.cached_input == metrics.request_count)
-            .then(|| metrics.cached_input_tokens as f64 / metrics.input_tokens as f64)
+        ratio(
+            metrics.cache_rate_cached_input_tokens,
+            metrics.cache_rate_input_tokens,
+        )
     };
     let cost = |overview: &UsageOverview| {
         let coverage = &overview.attempts.cost_coverage;
@@ -901,6 +921,11 @@ fn period_comparison(
             .p50_ms
             .zip(b.first_token_latency_percentiles.p50_ms)
             .and_then(|(a, b)| percent(a.as_f64(), b.as_f64())),
+        first_text_percent: a
+            .first_text_latency_percentiles
+            .p50_ms
+            .zip(b.first_text_latency_percentiles.p50_ms)
+            .and_then(|(a, b)| percent(a.as_f64(), b.as_f64())),
         cache_points: cache(a).zip(cache(b)).map(|(a, b)| (a - b) * 100.0),
     }
 }
@@ -930,6 +955,15 @@ fn select_usage_metric(insights: UsageInsights, metric: UsageInsightMetric) -> U
                 .points
                 .into_iter()
                 .map(|point| (point.bucket_start, point.first_token_latency_percentiles)),
+            &activity,
+        )),
+        UsageInsightMetric::FirstText => UsageInsightData::FirstText(metric_series(
+            insights.performance.first_text_latency_percentiles,
+            insights
+                .performance
+                .points
+                .into_iter()
+                .map(|point| (point.bucket_start, point.first_text_latency_percentiles)),
             &activity,
         )),
         UsageInsightMetric::Throughput => UsageInsightData::Throughput(metric_series(
@@ -1115,6 +1149,8 @@ fn build_usage_insights(
     let performance = UsageInsightsPerformance {
         latency_percentiles: requests.latency_percentiles,
         first_token_latency_percentiles: requests.first_token_latency_percentiles,
+        first_text_latency_percentiles: requests.first_text_latency_percentiles,
+        first_text_count: requests.first_text_latency_count,
         output_throughput_p10: requests.output_throughput_p10,
         output_throughput_p50: requests.output_throughput_p50,
         output_throughput_p90: requests.output_throughput_p90,
@@ -1132,6 +1168,8 @@ fn build_usage_insights(
                     bucket_start: point.bucket_start,
                     latency_percentiles: point.metrics.latency_percentiles,
                     first_token_latency_percentiles: point.metrics.first_token_latency_percentiles,
+                    first_text_latency_percentiles: point.metrics.first_text_latency_percentiles,
+                    first_text_count: point.metrics.first_text_latency_count,
                     output_throughput_p10: point.metrics.output_throughput_p10,
                     output_throughput_p50: point.metrics.output_throughput_p50,
                     output_throughput_p90: point.metrics.output_throughput_p90,
@@ -1192,7 +1230,11 @@ fn build_usage_insights(
         tier_premium,
         tokens_per_request: rate_or_zero(requests.total_tokens, requests.request_count),
         cost_per_successful_request,
-        cached_token_rate: rate_or_zero(requests.cached_input_tokens, requests.input_tokens),
+        // 比率的分子与分母必须来自相同的已知输入/缓存观测样本。
+        cached_token_rate: ratio(
+            requests.cache_rate_cached_input_tokens,
+            requests.cache_rate_input_tokens,
+        ),
         cache_hit_request_rate: ratio(
             requests.cache_hit_request_count,
             requests.cache_eligible_request_count,
@@ -1200,6 +1242,8 @@ fn build_usage_insights(
         input_tokens: requests.input_tokens,
         output_tokens: requests.output_tokens,
         cached_input_tokens: requests.cached_input_tokens,
+        cache_write_input_tokens: requests.cache_write_input_tokens,
+        reasoning_output_tokens: requests.reasoning_output_tokens,
         total_tokens: requests.total_tokens,
         points: trend
             .iter()
@@ -1209,6 +1253,8 @@ fn build_usage_insights(
                 input_tokens: point.metrics.input_tokens,
                 output_tokens: point.metrics.output_tokens,
                 cached_input_tokens: point.metrics.cached_input_tokens,
+                cache_write_input_tokens: point.metrics.cache_write_input_tokens,
+                reasoning_output_tokens: point.metrics.reasoning_output_tokens,
                 total_tokens: point.metrics.total_tokens,
                 estimated_cost: usd_cost(&point.costs),
                 standard_cost: standard_costs_by_bucket.get(&point.bucket_start).cloned(),
@@ -1223,9 +1269,9 @@ fn build_usage_insights(
                         .by_bucket
                         .get(&point.bucket_start),
                 ),
-                cached_token_rate: rate_or_zero(
-                    point.metrics.cached_input_tokens,
-                    point.metrics.input_tokens,
+                cached_token_rate: ratio(
+                    point.metrics.cache_rate_cached_input_tokens,
+                    point.metrics.cache_rate_input_tokens,
                 ),
                 cache_hit_request_rate: ratio(
                     point.metrics.cache_hit_request_count,
@@ -1737,6 +1783,11 @@ fn trend(
         .filter_map(|point| point.metrics.first_token_latency_percentiles.p95_ms)
         .map(|value| value.as_f64())
         .reduce(f64::max);
+    let peak_first_text_p95_ms = points
+        .iter()
+        .filter_map(|point| point.metrics.first_text_latency_percentiles.p95_ms)
+        .map(|value| value.as_f64())
+        .reduce(f64::max);
     let peak_latency_p95_ms = points
         .iter()
         .filter_map(|point| point.metrics.latency_percentiles.p95_ms)
@@ -1761,6 +1812,7 @@ fn trend(
             max_latency_ms: metrics.max_latency_ms,
             min_latency_ms: metrics.min_latency_ms,
             peak_first_token_p95_ms,
+            peak_first_text_p95_ms,
             peak_latency_p95_ms,
             minimum_output_throughput_p50,
             success_rate,
@@ -1785,9 +1837,13 @@ fn trend_point(point: RequestMetricPoint) -> TrendPoint {
             point.metrics.first_token_latency_sum_ms,
             point.metrics.first_token_latency_count,
         ),
-        cached_token_rate: rate_or_zero(
-            point.metrics.cached_input_tokens,
-            point.metrics.input_tokens,
+        average_first_text_latency_ms: average(
+            point.metrics.first_text_latency_sum_ms,
+            point.metrics.first_text_latency_count,
+        ),
+        cached_token_rate: ratio(
+            point.metrics.cache_rate_cached_input_tokens,
+            point.metrics.cache_rate_input_tokens,
         ),
         cache_hit_request_rate: ratio(
             point.metrics.cache_hit_request_count,
@@ -1804,6 +1860,8 @@ fn dashboard_period_metrics<'a>(
     metrics: impl IntoIterator<Item = &'a RequestMetrics>,
 ) -> DashboardPeriodMetrics {
     let mut result = DashboardPeriodMetrics::default();
+    let mut cache_rate_input_tokens = 0_u64;
+    let mut cache_rate_cached_input_tokens = 0_u64;
     for metrics in metrics {
         result.request_count = result.request_count.saturating_add(metrics.request_count);
         result.input_tokens = result.input_tokens.saturating_add(metrics.input_tokens);
@@ -1812,9 +1870,13 @@ fn dashboard_period_metrics<'a>(
             .cached_input_tokens
             .saturating_add(metrics.cached_input_tokens);
         result.total_tokens = result.total_tokens.saturating_add(metrics.total_tokens);
+        cache_rate_input_tokens =
+            cache_rate_input_tokens.saturating_add(metrics.cache_rate_input_tokens);
+        cache_rate_cached_input_tokens =
+            cache_rate_cached_input_tokens.saturating_add(metrics.cache_rate_cached_input_tokens);
     }
-    result.cached_token_rate = rate_or_zero(result.cached_input_tokens, result.input_tokens);
-    result.observed_cached_token_rate = ratio(result.cached_input_tokens, result.input_tokens);
+    result.cached_token_rate = ratio(cache_rate_cached_input_tokens, cache_rate_input_tokens);
+    result.observed_cached_token_rate = result.cached_token_rate;
     result
 }
 
@@ -1847,6 +1909,21 @@ fn add_request_metrics(total: &mut RequestMetrics, value: &RequestMetrics) {
     total.first_token_latency_count = total
         .first_token_latency_count
         .saturating_add(value.first_token_latency_count);
+    total.first_text_latency_sum_ms = total
+        .first_text_latency_sum_ms
+        .saturating_add(value.first_text_latency_sum_ms);
+    total.first_text_latency_count = total
+        .first_text_latency_count
+        .saturating_add(value.first_text_latency_count);
+    total.cache_rate_input_tokens = total
+        .cache_rate_input_tokens
+        .saturating_add(value.cache_rate_input_tokens);
+    total.cache_rate_cached_input_tokens = total
+        .cache_rate_cached_input_tokens
+        .saturating_add(value.cache_rate_cached_input_tokens);
+    total.cache_rate_sample_count = total
+        .cache_rate_sample_count
+        .saturating_add(value.cache_rate_sample_count);
     total.latency_sum_ms = total.latency_sum_ms.saturating_add(value.latency_sum_ms);
     total.latency_count = total.latency_count.saturating_add(value.latency_count);
     total.min_latency_ms = match (total.min_latency_ms, value.min_latency_ms) {
