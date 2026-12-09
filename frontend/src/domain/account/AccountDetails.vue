@@ -34,15 +34,20 @@ const cap = computed(() => ({ profile: current.value.capabilities.basicProfile |
 const hasActions = computed(() => Object.values(cap.value).some(Boolean))
 const mix = computed(() => {
   const usage = current.value.usage
-  // 各字段可能来自不同请求的已知合计，不能相减构造普通输入或非推理输出，缓存与推理只列数值。
-  const rows = [{ key: 'input', label: t('console.key.inputTokens'), value: usage.inputTokens, included: true, tone: 'var(--accent)' },
-    { key: 'cacheRead', label: t('console.key.cachedTokens'), value: usage.cachedInputTokens, included: false, tone: 'var(--info-solid)' },
-    { key: 'output', label: t('console.key.outputTokens'), value: usage.outputTokens, included: true, tone: 'var(--warn-solid)' },
-    { key: 'reasoning', label: t('console.key.reasoningTokens'), value: usage.reasoningOutputTokens, included: false, tone: 'var(--text-3)' },
-    { key: 'cacheWrite', label: t('console.key.cacheWriteTokens'), value: usage.cacheWriteInputTokens, included: false, tone: 'var(--line-strong)' }]
+  // 账本输入已含缓存读写、输出已含推理，子项不能与父项相加；各字段又只在各自已知的请求上累计，也不能相减构造普通输入或非推理输出。
+  // 因此占比只算输入与输出两个一级项，缓存与推理缩进在所属父项下只列数值。
   const denominator = usage.inputTokens !== null && usage.outputTokens !== null ? usage.inputTokens + usage.outputTokens : null
-  return { total: usage.totalTokens, rows: rows.map(row => ({ ...row, pct: denominator && row.included && row.value !== null ? row.value / denominator * 100 : null })) }
+  const share = (value: number | null) => denominator && value !== null ? value / denominator * 100 : null
+  const inInput = t('console.account.includedInInput'), inOutput = t('console.account.includedInOutput')
+  const rows = [{ key: 'input', label: t('console.key.inputTokens'), value: usage.inputTokens, pct: share(usage.inputTokens), tone: 'var(--accent)', sub: null },
+    { key: 'cacheRead', label: t('console.key.cachedTokens'), value: usage.cachedInputTokens, pct: null, tone: null, sub: inInput },
+    { key: 'cacheWrite', label: t('console.key.cacheWriteTokens'), value: usage.cacheWriteInputTokens, pct: null, tone: null, sub: inInput },
+    { key: 'output', label: t('console.key.outputTokens'), value: usage.outputTokens, pct: share(usage.outputTokens), tone: 'var(--warn-solid)', sub: null },
+    { key: 'reasoning', label: t('console.key.reasoningTokens'), value: usage.reasoningOutputTokens, pct: null, tone: null, sub: inOutput }]
+  return { total: usage.totalTokens, rows }
 })
+// 向下取整到一位小数，先按数值大小补偿浮点边界误差（如 58% 算成 57.999…）；非零但不足 0.1% 显示 <0.1%。
+const pctLabel = (pct: number) => pct > 0 && pct < 0.1 ? '<0.1%' : fmtPercent(Math.floor((pct + Number.EPSILON * pct) * 10) / 10, 1)
 // 数值列给窄基准宽：默认 120px 时六列合计超过 1920 屏下的栏宽，费用列会被挤进横向滚动区。
 const columns = computed<TableColumn[]>(() => [{ key: 'model', label: t('console.account.models'), width: '24%' }, { key: 'calls', label: t('console.account.requests'), width: '72px', kind: 'number' }, { key: 'successRate', label: t('console.account.successRate'), width: '72px', kind: 'number' }, { key: 'tokens', label: t('console.account.prototype.inputOutput'), width: '150px', kind: 'number' }, { key: 'cache', label: t('console.key.cachedTokens'), width: '88px', kind: 'number' }, { key: 'costUsd', label: t('console.account.cost'), width: '96px', kind: 'number' }])
 const modelRows = computed(() => [...current.value.usage.models].sort((a,b) => (b.totalTokens ?? -1) - (a.totalTokens ?? -1)).map(model => ({ ...model, id: model.model, calls: model.requestCount, input: model.inputTokens, output: model.outputTokens, cache: model.cachedInputTokens, costUsd: model.billingAmountUsd })))
@@ -74,14 +79,15 @@ const modelRows = computed(() => [...current.value.usage.models].sort((a,b) => (
 
       <ExpandSection :title="t('console.account.v4b8ca5a55a')" :description="t('console.account.v5be8e6a398')" fixed>
         <div class="ad__bar" role="img" :aria-label="t('console.account.vd6c18a241d')">
-          <i v-for="r in mix.rows" v-show="r.pct" :key="r.key" :style="{ width: `${r.pct ?? 0}%`, background: r.tone }" />
+          <i v-for="r in mix.rows" v-show="r.pct" :key="r.key" :style="{ width: `${r.pct ?? 0}%`, background: r.tone ?? undefined }" />
         </div>
         <ul class="ad__mix">
-          <li v-for="r in mix.rows" :key="r.key">
-            <i :style="{ background: r.tone }" />
+          <!-- 子项已包含在上方父项中：缩进、无色块、不计占比，悬停说明从属关系 -->
+          <li v-for="r in mix.rows" :key="r.key" :class="{ 'is-sub': r.sub }" :title="r.sub ?? undefined">
+            <i :style="{ background: r.tone ?? 'transparent' }" />
             <span>{{ r.label }}</span>
             <b class="mono"><UValue :value="r.value" :format="fmtCompact" :unknown-hint="t('console.account.ve48c55c27e')" /></b>
-            <span class="faint mono">{{ r.pct != null ? fmtPercent(r.pct, 0) : '' }}</span>
+            <span class="faint mono">{{ r.pct != null ? pctLabel(r.pct) : '' }}</span>
           </li>
         </ul>
       </ExpandSection>
@@ -110,8 +116,10 @@ const modelRows = computed(() => [...current.value.usage.models].sort((a,b) => (
 .ad__bar { display: flex; height: 8px; border-radius: var(--radius-pill); overflow: hidden; background: var(--progress-track); margin-bottom: var(--space-3); }
 .ad__bar i { height: 100%; }
 .ad__mix { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; font-size: var(--text-sm); }
-.ad__mix li { display: grid; grid-template-columns: 8px 1fr auto 40px; align-items: center; gap: 8px; }
+.ad__mix li { display: grid; grid-template-columns: 8px 1fr auto 44px; align-items: center; gap: 8px; }
 .ad__mix li > i { width: 8px; height: 8px; border-radius: 2px; }
+.ad__mix li.is-sub > span:nth-child(2) { padding-left: 12px; color: var(--text-3); }
+.ad__mix li.is-sub > b { color: var(--text-2); font-weight: inherit; }
 .ad__mix li > span:last-child { text-align: right; font-size: var(--text-xs); }
 .ad__none { padding: var(--space-4); text-align: center; font-size: var(--text-sm); }
 .ad__log { margin: 0; padding: var(--space-3); list-style: none; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-md); font-size: var(--text-xs); display: grid; gap: 4px; }

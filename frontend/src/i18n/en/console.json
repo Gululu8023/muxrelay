@@ -1041,6 +1041,8 @@
       "v4b8ca5a55a": "Token breakdown",
       "v5be8e6a398": "Total within the window",
       "vd6c18a241d": "Token composition",
+      "includedInInput": "Included in input",
+      "includedInOutput": "Included in output",
       "ve48c55c27e": "The provider did not return this value",
       "ve40294c6cb": "Model usage",
       "v64a34b938d": "{value0} tokens in total",

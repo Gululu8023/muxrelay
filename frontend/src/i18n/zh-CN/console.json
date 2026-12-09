@@ -1041,6 +1041,8 @@
       "v4b8ca5a55a": "Token 结构",
       "v5be8e6a398": "窗口内累计",
       "vd6c18a241d": "Token 结构占比",
+      "includedInInput": "已包含在输入中",
+      "includedInOutput": "已包含在输出中",
       "ve48c55c27e": "该平台未返回此项",
       "ve40294c6cb": "模型用量",
       "v64a34b938d": "共 {value0} Token",

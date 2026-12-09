@@ -16,7 +16,8 @@ const props = defineProps<{
   placeholder?: string, clearable?: boolean, type?: string, ariaLabel?: string, mono?: boolean, disabled?: boolean
   unlimitedHint?: boolean, unit?: string, align?: 'start' | 'end', autocomplete?: string
 }>()
-const model = defineModel<string>({ default: '' })
+// 原生 number 输入的 v-model 会自动转成数字；组件仍统一向调用方回传字符串。
+const model = defineModel<string>({ default: '', set: value => String(value) })
 </script>
 
 <template>
