@@ -522,7 +522,7 @@ async fn unauthorized_should_preserve_upstream_details_and_remain_retryable() {
         message, upstream, ..
     } = failure
     else {
-        panic!("production policy gives every 401 a bounded recovery window");
+        panic!("production policy gives unknown 401 failures a bounded recovery window");
     };
     assert_eq!(message.as_deref(), Some("Invalid refresh token."));
     let upstream = upstream.expect("complete upstream failure");
@@ -533,19 +533,26 @@ async fn unauthorized_should_preserve_upstream_details_and_remain_retryable() {
 }
 
 #[tokio::test]
-async fn unauthorized_should_back_off_even_with_a_recognized_refresh_code() {
-    let failure = refresh_failure(
-        401,
-        r#"{"error":{"code":"refresh_token_expired","message":"Refresh token expired."}}"#,
-    )
-    .await;
+async fn unauthorized_with_a_recognized_refresh_code_should_be_terminal() {
+    for code in [
+        "refresh_token_expired",
+        "refresh_token_reused",
+        "refresh_token_invalidated",
+    ] {
+        let body = format!(
+            r#"{{"error":{{"code":"{code}","message":"Refresh token is invalid."}}}}"#
+        );
+        let failure = refresh_failure(401, &body).await;
 
-    assert_transport_failure(
-        &failure,
-        401,
-        Some("Refresh token expired."),
-        r#"{"error":{"code":"refresh_token_expired","message":"Refresh token expired."}}"#,
-    );
+        let RefreshFailure::InvalidGrant { message, upstream } = failure else {
+            panic!("recognized refresh code {code} must be terminal for HTTP 401");
+        };
+        assert_eq!(message.as_deref(), Some("Refresh token is invalid."));
+        let upstream = upstream.expect("complete upstream failure");
+        assert_eq!(upstream.status(), 401);
+        assert_eq!(upstream.code(), Some(code));
+        assert_eq!(upstream.body(), body);
+    }
 }
 
 #[tokio::test]

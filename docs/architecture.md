@@ -612,8 +612,9 @@ API 在认证后的下载边界统一移除凭据并生成诊断文件，Vue 只
 Provider 管理适配在仍持有结构化失败事实时选择静态 `public_message`；Admin 将其转为可安全展示的
 `AdminError.message`，API 保留其中的 502／503 具体原因，无公开消息时才使用通用回退。认证与未知
 内部异常仍保持固定文案，不能把任意 Provider／Store 的 message 直接放行。
-管理提示与 Worker 的处置分类是不同职责：例如 OpenAI 刷新已收到 401 时，可以提示已解析的令牌
-拒绝原因，但不因此改变现有有界恢复退避和账号终态判定。刷新繁忙、已知上游失败与结果未知分别映射为
+管理提示与 Worker 的处置分类是不同职责：OpenAI 刷新的 `refresh_token_expired`、`refresh_token_reused`、
+`refresh_token_invalidated` 明确表示 RT 已失效，不论 HTTP 状态都进入凭据过期终态；其他 401 保留有界恢复退避。
+提示可以展示已解析的令牌拒绝原因，但不另行推断终态。刷新繁忙、已知上游失败与结果未知分别映射为
 409、50201、50202；结果未知不能触发自动重放一次性凭据，Vue 也不重新解析上游错误码或正文
 
 连接测试的 `gateway` / `provider` / `upstream` 来源以及 `not_sent` / `sent` / `ambiguous` 发送状态由 Core 在

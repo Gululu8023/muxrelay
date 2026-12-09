@@ -113,13 +113,25 @@ jobs:
           toolchain: ${{ steps.toolchains.outputs.rust }}
           components: rustfmt,clippy
 
-      - name: Cache Rust
+      - name: Cache Rust sources
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: backend -> target
           shared-key: quality
           cache-bin: false
+          cache-targets: false
           save-if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+
+      # 每个源码提交单独保存 target，同一工具链和编译配置下可恢复旧提交的依赖。
+      # Cargo 仍校验源码和时间戳；缓存命中不能替代下面的质量检查。
+      - name: Restore Rust build cache
+        id: rust-target-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: backend/target
+          key: quality-target-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchains.outputs.rust }}-${{ hashFiles('backend/**/Cargo.toml', 'backend/Cargo.lock', 'backend/**/.cargo/config*', 'backend/rust-toolchain*', '.cargo/config*', 'scripts/prepare-veil.*', 'scripts/patches/veil-library.patch', '.github/workflows/_quality.yml') }}-${{ inputs.ref }}
+          restore-keys: |
+            quality-target-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchains.outputs.rust }}-${{ hashFiles('backend/**/Cargo.toml', 'backend/Cargo.lock', 'backend/**/.cargo/config*', 'backend/rust-toolchain*', '.cargo/config*', 'scripts/prepare-veil.*', 'scripts/patches/veil-library.patch', '.github/workflows/_quality.yml') }}-
 
       - name: Rust format
         working-directory: backend
@@ -227,6 +239,14 @@ jobs:
             backend/target/cargo-timings/
           if-no-files-found: ignore
           retention-days: 7
+
+      # rust-cache 的 post 阶段仍会清理 target，必须先保存工作区编译产物。
+      - name: Save Rust build cache
+        if: ${{ success() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && steps.rust-target-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: backend/target
+          key: ${{ steps.rust-target-cache.outputs.cache-primary-key }}
 
   frontend:
     if: inputs.run_frontend

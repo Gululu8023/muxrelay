@@ -53,6 +53,7 @@ const operationMessage = computed(() => updateMessage(status.value?.operation.me
 const operationErrorMessage = computed(() => updateMessage(status.value?.operation.error, status.value?.operation.errorCode))
 const sending = ref(false)
 const pendingId = ref<string | null>(null)
+const activeOperationId = ref<string | null>(null)
 const outcomeUnknown = ref(false)
 const waiting = ref(false)
 let pollDeadline = 0
@@ -60,6 +61,7 @@ const actionError = ref('')
 const confirmation = ref<'update' | 'rollback' | 'restart' | null>(null)
 const running = computed(() => status.value?.operation.status === 'running')
 const blocked = computed(() => sending.value || running.value || pendingId.value !== null || outcomeUnknown.value)
+const showOperation = computed(() => running.value || activeOperationId.value !== null && activeOperationId.value === status.value?.operation.operationId)
 const confirmationText = computed(() => confirmation.value === 'restart'
   ? t('console.system.confirmRestart')
   : t(confirmation.value === 'update' ? 'console.system.confirmUpdate' : 'console.system.confirmRollback', {
@@ -70,6 +72,8 @@ const releaseUrl = computed(() => {
   return value && /^https?:\/\//.test(value) ? value : undefined
 })
 watch(status, value => {
+  // 只接续正在执行或本轮发起的操作，不把后端保留的历史终态恢复到弹窗。
+  if (value?.operation.status === 'running') activeOperationId.value = value.operation.operationId
   if (value && pendingId.value === value.operation.operationId && value.operation.status !== 'running') {
     pendingId.value = null
     outcomeUnknown.value = false
@@ -93,7 +97,12 @@ watch([() => props.open, statusPending, running, pendingId, outcomeUnknown, wait
 function visible() { clearTimeout(timer); if (waiting.value && !document.hidden && props.open && !statusPending.value && (running.value || pendingId.value || outcomeUnknown.value)) refreshStatus() }
 document.addEventListener('visibilitychange', visible)
 onBeforeUnmount(() => { clearTimeout(timer); document.removeEventListener('visibilitychange', visible) })
-watch(() => props.open, value => { waiting.value = value; if (value) { confirmation.value = null; forceRefresh.value = false; pollDeadline = Date.now() + 60_000 } }, { immediate: true })
+// 关窗时先读取当前快照，再让 useRemoteData 清空数据；未完成或结果未知的操作仍需接续。
+watch(() => props.open, value => {
+  waiting.value = value
+  if (value) { confirmation.value = null; forceRefresh.value = false; pollDeadline = Date.now() + 60_000 }
+  else if (!blocked.value) { activeOperationId.value = null; actionError.value = '' }
+}, { immediate: true, flush: 'sync' })
 function check() {
   waiting.value = true
   pollDeadline = Date.now() + 60_000
@@ -109,11 +118,13 @@ async function execute() {
   pollDeadline = Date.now() + 60_000
   sending.value = true
   actionError.value = ''
+  activeOperationId.value = null
   try {
     const result = kind === 'update'
       ? await performSystemUpdate({ targetVersion: detail.value.latestVersion, channel: channelModel.value }, { silent: true })
       : kind === 'rollback' ? await rollbackSystem({ silent: true }) : await restartSystem({ silent: true })
     pendingId.value = result.operationId
+    activeOperationId.value = result.operationId
     confirmation.value = null
     refreshStatus()
   }
@@ -136,7 +147,7 @@ function acknowledge() {
 </script>
 <template>
   <UDialog :open="open" :title="t('console.system.title')" :description="t('console.system.vb891334052')" size="md" @close="!sending && emit('close')">
-<template #title-extra><StatusText :tone="outcomeUnknown ? 'warn' : status?.operation.status === 'failed' ? 'danger' : blocked || checking ? 'info' : 'ok'"><LoaderCircle v-if="checking || sending || waiting && !outcomeUnknown && (running || !!pendingId)" :size="12" class="su__spin" />{{ outcomeUnknown ? t('releaseUpdate.unknownShort') : t(checking ? 'console.system.checking' : status?.needRestart ? 'console.system.needRestart' : status?.operation.status === 'running' ? 'console.system.running' : detail?.hasUpdate ? 'console.system.available' : detail ? 'console.system.latestStatus' : 'console.unknown') }}</StatusText></template>
+<template #title-extra><StatusText :tone="outcomeUnknown ? 'warn' : showOperation && status?.operation.status === 'failed' ? 'danger' : blocked || checking ? 'info' : 'ok'"><LoaderCircle v-if="checking || sending || waiting && !outcomeUnknown && (running || !!pendingId)" :size="12" class="su__spin" />{{ outcomeUnknown ? t('releaseUpdate.unknownShort') : t(checking ? 'console.system.checking' : status?.needRestart ? 'console.system.needRestart' : status?.operation.status === 'running' ? 'console.system.running' : detail?.hasUpdate ? 'console.system.available' : detail ? 'console.system.latestStatus' : 'console.unknown') }}</StatusText></template>
     <dl class="su__grid">
       <div><dt>{{ t('console.system.current') }}</dt><dd class="mono">{{ detail?.currentVersion ?? '—' }}</dd></div>
       <div><dt>{{ t('console.system.latest') }}</dt><dd class="mono">{{ detail?.latestVersion ?? '—' }} <span v-if="detail?.latestVersion" class="faint">{{ t('releaseUpdate.types.' + candidateChannel) }}</span></dd></div>
@@ -148,9 +159,9 @@ function acknowledge() {
     <UNotice v-if="detailError || statusError || actionError" tone="danger">{{ actionError || statusError || detailError }}</UNotice>
     <UNotice v-if="detail?.warning || detail?.unsupportedReason" tone="warn">{{ warningMessage }}</UNotice>
     <UNotice v-if="status?.needRestart" tone="warn">{{ t('console.system.needRestart') }}</UNotice>
-    <section class="su__notes"><h4>{{ t('console.system.notes') }}</h4><div v-if="notes" class="su__markdown" v-html="notes" /><p v-else class="faint">{{ t('console.system.noNotes') }}</p><a v-if="releaseUrl" :href="releaseUrl" target="_blank" rel="noopener noreferrer">{{ t('console.system.release') }}</a></section>
-    <!-- 空闲且无错误时不占位；有任务或失败记录时才显示操作状态 -->
-    <section v-if="status && (status.operation.status !== 'idle' || status.operation.error)" class="su__log">
+    <section v-if="detail?.hasUpdate" class="su__notes"><h4>{{ t('console.system.notes') }}</h4><div v-if="notes" class="su__markdown" v-html="notes" /><p v-else class="faint">{{ t('console.system.noNotes') }}</p><a v-if="releaseUrl" :href="releaseUrl" target="_blank" rel="noopener noreferrer">{{ t('console.system.release') }}</a></section>
+    <!-- 本轮操作终态保留至关窗，运行中的操作始终展示真实状态 -->
+    <section v-if="status && showOperation" class="su__log">
       <h4>{{ t('console.system.operation') }}</h4>
       <ul class="mono"><li><span class="faint">{{ status.operation.startedAt ? formatDate(status.operation.startedAt) : '—' }}</span>{{ operationMessage }}</li><li v-if="status.operation.error" class="is-warn">{{ operationErrorMessage }}</li></ul>
     </section>
