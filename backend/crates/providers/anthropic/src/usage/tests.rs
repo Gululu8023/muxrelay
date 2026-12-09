@@ -141,7 +141,8 @@ fn later_unpriced_usage_discards_previous_breakdown_but_keeps_quota() {
 #[test]
 fn thinking_usage_is_explicit_partial_and_never_double_billed() {
     let mut capture = UsageCapture::default();
-    capture.observe(&json!({"input_tokens":100,"output_tokens":0}));
+    // 总输入只在普通输入和缓存读写计数均明确时可知，不能把缺失的缓存计数当作零。
+    capture.observe(&json!({"input_tokens":100,"output_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}));
     capture.observe(&json!({"output_tokens":20,"output_tokens_details":{"thinking_tokens":12,"private_text":"never persist"}}));
     capture.observe(&json!({"output_tokens":30}));
     assert_eq!(

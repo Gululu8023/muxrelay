@@ -25,7 +25,8 @@ use super::release::{
 };
 use super::state::{
     OperationFileLock, UpdateOperation, UpdateTempDir, finish, operation_id, read_status,
-    reconcile_installation, recover_interrupted, set_running,
+    reconcile_installation, recover_interrupted, recover_restart, set_progress, set_running,
+    start_restart,
 };
 use super::swap::{replace_release_files, rollback_release};
 use super::{OperationError, SystemUpdateConfig, conflict, internal};
@@ -40,6 +41,7 @@ pub struct ProcessSystemOperations {
     release_cache: Arc<ReleaseCache>,
     running_files: Arc<Result<ReleaseFiles, OperationError>>,
     diagnostics: super::diagnostics::Diagnostics,
+    instance_id: Arc<String>,
 }
 
 struct RestartGuard {
@@ -65,6 +67,11 @@ impl ProcessSystemOperations {
             release_cache: Arc::new(ReleaseCache::default()),
             running_files,
             diagnostics: super::diagnostics::Diagnostics::default(),
+            instance_id: Arc::new(format!(
+                "{}-{}",
+                std::process::id(),
+                chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+            )),
         }
     }
 
@@ -173,6 +180,11 @@ impl ProcessSystemOperations {
         channel: UpdateChannel,
         operation_id: &str,
     ) -> Result<ReleaseFiles, OperationError> {
+        set_progress(
+            &self.config.update_state_file,
+            operation_id,
+            "正在获取发行信息",
+        )?;
         self.events.info(
             Some(operation_id),
             Some("release"),
@@ -231,6 +243,11 @@ impl ProcessSystemOperations {
             .map_err(|error| internal("无法确定更新临时目录位置").with_source(error))?;
         let temp = UpdateTempDir::create(&temp_root)?;
         let archive_path = temp.path().join("release.tar.gz");
+        set_progress(
+            &self.config.update_state_file,
+            operation_id,
+            "正在下载更新包",
+        )?;
         self.events
             .info(Some(operation_id), Some("download"), "开始下载更新包");
         download_file(
@@ -248,6 +265,11 @@ impl ProcessSystemOperations {
             .info(Some(operation_id), Some("checksum"), "正在校验 checksum");
         // 安装包是最后一项远端资源，后续只使用已经固定的目标和校验值
         verify_checksum(&archive_path, &expected_checksum)?;
+        set_progress(
+            &self.config.update_state_file,
+            operation_id,
+            "正在安装更新文件",
+        )?;
         self.events
             .success(Some(operation_id), Some("checksum"), "checksum 校验通过");
         self.events
@@ -364,6 +386,9 @@ impl SystemOperations for ProcessSystemOperations {
 
     async fn update_status(&self) -> Result<SystemUpdateStatus, OperationError> {
         if let Ok(_operation) = self.lock_operation() {
+            if let Ok(running) = self.running_files.as_ref() {
+                recover_restart(&self.config, running, &self.instance_id)?;
+            }
             recover_interrupted(
                 &self.config.update_state_file,
                 &self.config.update_lock_file,
@@ -460,12 +485,27 @@ impl SystemOperations for ProcessSystemOperations {
         if self.cancellation.is_cancelled() {
             return Err(conflict("服务正在关闭"));
         }
+        let operation_id = operation_id("restart");
+        self.reconcile_installation()?;
+        start_restart(&self.config, &operation_id, &self.instance_id)?;
         let (message, replacement_input) = if self.config.deployment_mode == "docker" {
             ("已安排进程内重启", None)
         } else {
-            ("已安排自重启", spawn_replacement(&self.config)?)
+            match spawn_replacement(&self.config) {
+                Ok(input) => ("已安排自重启", input),
+                Err(error) => {
+                    finish(
+                        &self.config.update_state_file,
+                        &operation_id,
+                        SystemOperationKind::Restart,
+                        None,
+                        None,
+                        Some(error.message().to_owned()),
+                    )?;
+                    return Err(error);
+                }
+            }
         };
-        let operation_id = operation_id("restart");
         // 受理后直到旧服务释放，保留重启状态和跨进程锁；延迟关闭只用于送达响应
         *operation = Some(RestartGuard {
             _file_lock: file_lock,

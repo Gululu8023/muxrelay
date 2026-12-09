@@ -142,7 +142,8 @@ impl RetentionStore for PgRetentionRepository {
         {
             // 派生证据沿用请求保留期；超出日期范围时保留数据，清理不撤销已审核规则。
             for statement in [
-                "delete from prompt_guard_incidents where request_id in (select request_id from prompt_guard_incidents where observed_at < $1 order by observed_at limit $2 for update skip locked)",
+                "delete from prompt_guard_incidents where request_id in (select i.request_id from prompt_guard_incidents i where observed_at < $1 and not exists(select 1 from prompt_guard_locks l where l.request_id=i.request_id and l.expires_at>now()) order by observed_at limit $2 for update skip locked)",
+                "delete from prompt_guard_dispositions where request_id in (select d.request_id from prompt_guard_dispositions d where handled_at < $1 and not exists(select 1 from model_requests m where m.id=d.request_id) and not exists(select 1 from prompt_guard_locks l where l.request_id=d.request_id and l.expires_at>now()) order by handled_at limit $2 for update skip locked)",
                 "update prompt_guard_candidates set evidence=null, evidence_blocks=null, evidence_quality='expired', revision=revision+1 where id in (select id from prompt_guard_candidates where (evidence is not null or evidence_blocks is not null) and last_seen_at < $1 order by last_seen_at limit $2 for update skip locked)",
                 "delete from prompt_guard_locks where id in (select id from prompt_guard_locks where expires_at < $1 order by expires_at limit $2 for update skip locked)",
             ] {

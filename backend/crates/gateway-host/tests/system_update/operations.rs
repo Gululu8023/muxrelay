@@ -274,17 +274,34 @@ async fn restart_should_use_startup_path_after_running_executable_is_renamed() {
 
     let fixture = Fixture::new_in(executable.parent().unwrap());
     fs::rename(executable, fixture.executable()).expect("move isolated running executable");
-    let mut config = fixture.config("http://127.0.0.1:1/repos");
+    let server = MockServer::start().await;
+    fixture
+        .mount_release(
+            &server,
+            TARGET_VERSION,
+            ArchiveKind::Executable(
+                b"#!/bin/sh\ncat >/dev/null\nprintf new > \"${0%/*}/replacement-version\"\n",
+            ),
+            ChecksumKind::Valid,
+        )
+        .await;
+    let mut config = fixture.config(&format!("{}/repos", server.uri()));
     config.executable_path = None;
     config.self_restart_enabled = true;
     let service = ProcessSystemOperations::new(CancellationToken::new(), config);
 
-    let backup = fixture.backup();
-    fs::rename(fixture.executable(), &backup).expect("back up running executable");
-    fixture.write_executable(
-        "#!/bin/sh\ncat >/dev/null\nprintf new > \"${0%/*}/replacement-version\"\n",
+    // 通过受控更新建立候选文件指纹；手动替换文件应被重启前置检查拒绝。
+    let status = complete_update(&service, TARGET_VERSION).await;
+    assert_eq!(
+        status.operation.status,
+        SystemOperationStatus::Succeeded,
+        "{status:?}"
     );
-    assert_eq!(std::env::current_exe().expect("renamed executable"), backup);
+    assert!(status.need_restart);
+    assert_eq!(
+        std::env::current_exe().expect("renamed executable"),
+        fixture.backup()
+    );
 
     service.restart().await.expect("restart accepted");
     drop(service);

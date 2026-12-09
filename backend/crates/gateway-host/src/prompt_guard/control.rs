@@ -161,6 +161,35 @@ impl HostPromptGuard {
 
 #[async_trait]
 impl PromptGuardControl for HostPromptGuard {
+    async fn dispose(
+        &self,
+        context: &MutationContext,
+        mut input: GuardDisposition,
+    ) -> Result<(), AdminError> {
+        input.reason = input.reason.trim().to_owned();
+        if input.targets.is_empty()
+            || input.targets.len() > 100
+            || !matches!(
+                input.action.as_str(),
+                "keep" | "release" | "resolve" | "reopen"
+            )
+            || input.reason.chars().count() > 1000
+            || matches!(input.action.as_str(), "keep" | "release" | "reopen")
+                && input.reason.is_empty()
+            || input.targets.iter().any(|target| {
+                target.request_id.is_empty() || target.request_id.len() > 256 || target.revision < 0
+            })
+            || input.action == "release" && input.targets.len() != 1
+        {
+            return Err(AdminError::invalid(
+                "处置参数无效，请填写原因并核对处理范围",
+            ));
+        }
+        self.guard_store()?.dispose(context, input).await
+    }
+    async fn disposition_history(&self, request_id: &str) -> Result<Value, AdminError> {
+        self.guard_store()?.disposition_history(request_id).await
+    }
     async fn policy(&self) -> Result<Value, AdminError> {
         let settings = self
             .settings
@@ -300,6 +329,9 @@ impl PromptGuardControl for HostPromptGuard {
     }
     async fn profiles(&self, query: GuardListQuery) -> Result<Value, AdminError> {
         self.guard_store()?.profiles(query).await
+    }
+    async fn rule_stats(&self, query: GuardRuleStatsQuery) -> Result<Value, AdminError> {
+        self.guard_store()?.rule_stats(query).await
     }
     async fn locks(&self, query: GuardListQuery) -> Result<Value, AdminError> {
         self.guard_store()?.locks(query).await

@@ -17,20 +17,50 @@ pub struct PromptGuardQuery {
     pub protocol: Option<String>,
     pub model: Option<String>,
     pub action: Option<String>,
+    pub processing_status: Option<String>,
+    /// 处置事件覆盖保留期；普通审查日志仍使用请求时间范围。
+    #[serde(default)]
+    pub events_only: bool,
     pub mode: Option<String>,
     pub category: Option<String>,
     pub policy_version: Option<String>,
     pub review_result: Option<String>,
     pub upstream_policy: Option<String>,
     pub origin: Option<String>,
+    pub rule_id: Option<String>,
     pub min_score: Option<u32>,
     pub max_score: Option<u32>,
     #[serde(default)]
     pub include_charts: bool,
+    /// `restricted_first` 让仍在生效的限制排在最前，供处置队列优先处理正在被拦截的调用方。
+    pub sort: Option<String>,
+    /// `active` 只返回限制仍在生效的原始事件。
+    pub restriction: Option<String>,
 }
 
 impl PromptGuardQuery {
     pub fn validate(&self) -> Result<(), AdminError> {
+        if self
+            .processing_status
+            .as_deref()
+            .is_some_and(|value| !matches!(value, "pending" | "processed"))
+        {
+            return Err(AdminError::invalid("处理状态无效"));
+        }
+        if self
+            .sort
+            .as_deref()
+            .is_some_and(|value| value != "restricted_first")
+        {
+            return Err(AdminError::invalid("排序方式无效"));
+        }
+        if self
+            .restriction
+            .as_deref()
+            .is_some_and(|value| value != "active")
+        {
+            return Err(AdminError::invalid("限制状态筛选条件无效"));
+        }
         TimeRange::new(self.start, self.end).map_err(|_| AdminError::invalid("时间范围无效"))?;
         if self.page == 0
             || self.page_size == 0
@@ -65,6 +95,7 @@ impl PromptGuardQuery {
             &self.policy_version,
             &self.review_result,
             &self.origin,
+            &self.rule_id,
         ]
         .into_iter()
         .flatten()
@@ -89,6 +120,7 @@ pub struct PromptGuardRecord {
     pub model: Option<String>,
     pub outcome: String,
     pub assessment: Option<PromptGuardAssessment>,
+    pub workflow: serde_json::Value,
 }
 
 #[derive(Debug, Serialize)]
@@ -97,6 +129,8 @@ pub struct PromptGuardSummary {
     pub total: u64,
     pub recorded: u64,
     pub missing: u64,
+    pub pending: u64,
+    pub active_restrictions: u64,
     pub allowed: u64,
     pub blocked: u64,
     pub warned: u64,
@@ -105,6 +139,8 @@ pub struct PromptGuardSummary {
     pub average_local_ms: Option<f64>,
     pub unavailable: u64,
     pub coverage_error: u64,
+    /// 已记录的复审失败（含准备失败与故障放行），不改变请求实际动作计数。
+    pub review_failures: u64,
     pub observed: u64,
     pub observed_hits: u64,
     pub average_review_ms: Option<f64>,

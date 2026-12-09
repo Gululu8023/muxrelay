@@ -133,11 +133,14 @@ pub struct UsageListRecordView {
     pub subagent_kind: Option<String>,
     pub compact: bool,
     pub token_details: TokenDetailsView,
+    pub ordinary_input_tokens: Option<u64>,
+    pub cache_write_details: Vec<CacheWriteDetailView>,
     pub billing: Option<BillingView>,
     pub latency_details: UsageLatencyDetailsView,
     pub first_token_latency_ms: Option<u64>,
     pub latency_ms: Option<u64>,
     pub created_at: DateTime<Utc>,
+    pub completed_at: Option<DateTime<Utc>>,
     pub created_at_display: String,
     pub client_ip: Option<String>,
     pub user_agent: Option<String>,
@@ -208,6 +211,8 @@ pub struct UsageRecordView {
     pub output_tokens: Option<u64>,
     pub cached_input_tokens: Option<u64>,
     pub cache_write_input_tokens: Option<u64>,
+    pub ordinary_input_tokens: Option<u64>,
+    pub cache_write_details: Vec<CacheWriteDetailView>,
     pub reasoning_output_tokens: Option<u64>,
     pub image_input_tokens: Option<u64>,
     pub image_output_tokens: Option<u64>,
@@ -215,6 +220,7 @@ pub struct UsageRecordView {
     /// Provider 安全观测；Core 字段由顶层字段提供，不再复制进 metadata
     pub metadata: BTreeMap<String, Value>,
     pub created_at: DateTime<Utc>,
+    pub completed_at: Option<DateTime<Utc>>,
     pub created_at_display: String,
     pub client_ip: Option<String>,
     pub user_agent: Option<String>,
@@ -235,6 +241,14 @@ pub struct UsageRecordView {
     pub first_token_latency_ms: Option<u64>,
     pub latency_ms_display: String,
     pub logical_outcome: String,
+}
+
+/// 仅投影请求时真实记录的缓存写入 TTL，不依据当前配置补造。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CacheWriteDetailView {
+    pub ttl_seconds: u32,
+    pub input_tokens: u64,
 }
 
 /// WebSocket 池决策的稳定形状；与 Provider 选择逻辑无关
@@ -350,7 +364,7 @@ pub struct TrendPointView {
     pub output_tokens_value: u64,
     pub cached_input_tokens: String,
     pub cached_input_tokens_value: u64,
-    pub cache_hit_rate_value: f64,
+    pub cache_hit_rate_value: Option<f64>,
     pub tokens_value: u64,
     pub errors: String,
     pub errors_value: u64,
@@ -358,6 +372,10 @@ pub struct TrendPointView {
     pub success_rate: String,
     pub success_rate_value: Option<f64>,
     pub first_token_p95_ms: Option<f64>,
+    pub first_text_p50_ms: Option<f64>,
+    pub first_text_p95_ms: Option<f64>,
+    pub first_text_p99_ms: Option<f64>,
+    pub first_text_count: u64,
     pub latency_p95_ms: Option<f64>,
     pub output_throughput_p50: Option<u64>,
 }
@@ -370,6 +388,7 @@ pub enum TrendMetric {
     OutputTokens,
     CachedInputTokens,
     FirstTokenP95Ms,
+    FirstTextP95Ms,
     LatencyP95Ms,
     OutputThroughputP50,
     Errors,
@@ -438,6 +457,7 @@ pub struct DashboardCacheCardView {
     pub total_hit_rate: String,
     pub total_cached_input_tokens: String,
     pub average_first_token_latency_ms: String,
+    pub average_first_text_latency_ms: String,
 }
 
 /// Dashboard 账号概览指标的稳定标识
@@ -758,6 +778,10 @@ pub struct OverviewPerformancePointView {
     pub first_token_p50_ms: Option<f64>,
     pub first_token_p95_ms: Option<f64>,
     pub first_token_p99_ms: Option<f64>,
+    pub first_text_p50_ms: Option<f64>,
+    pub first_text_p95_ms: Option<f64>,
+    pub first_text_p99_ms: Option<f64>,
+    pub first_text_count: u64,
     pub output_throughput_p10: Option<u64>,
     pub output_throughput_p50: Option<u64>,
     pub output_throughput_p90: Option<u64>,
@@ -774,6 +798,10 @@ pub struct OverviewPerformanceView {
     pub first_token_p50_ms: Option<f64>,
     pub first_token_p95_ms: Option<f64>,
     pub first_token_p99_ms: Option<f64>,
+    pub first_text_p50_ms: Option<f64>,
+    pub first_text_p95_ms: Option<f64>,
+    pub first_text_p99_ms: Option<f64>,
+    pub first_text_count: u64,
     pub output_throughput_p10: Option<u64>,
     pub output_throughput_p50: Option<u64>,
     pub output_throughput_p90: Option<u64>,
@@ -803,12 +831,14 @@ pub struct OverviewCostPointView {
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub cached_input_tokens: u64,
+    pub cache_write_input_tokens: u64,
+    pub reasoning_output_tokens: u64,
     pub total_tokens: u64,
     pub estimated_cost: Option<String>,
     pub standard_cost: Option<String>,
     pub no_cache_cost: Option<String>,
     pub cache_savings: Option<String>,
-    pub cached_token_rate: f64,
+    pub cached_token_rate: Option<f64>,
     pub cache_hit_request_rate: Option<f64>,
 }
 
@@ -825,11 +855,13 @@ pub struct OverviewCostView {
     pub cost_per_request: Option<String>,
     pub cost_per_successful_request: Option<String>,
     pub tokens_per_request: f64,
-    pub cached_token_rate: f64,
+    pub cached_token_rate: Option<f64>,
     pub cache_hit_request_rate: Option<f64>,
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub cached_input_tokens: u64,
+    pub cache_write_input_tokens: u64,
+    pub reasoning_output_tokens: u64,
     pub total_tokens: u64,
     pub points: Vec<OverviewCostPointView>,
     pub costs: Vec<CostView>,
@@ -856,6 +888,7 @@ pub struct UsagePeriodComparisonView {
     pub cost_percent: Option<f64>,
     pub success_points: Option<f64>,
     pub first_token_percent: Option<f64>,
+    pub first_text_percent: Option<f64>,
     pub cache_points: Option<f64>,
 }
 
@@ -892,6 +925,7 @@ pub enum UsageMetricDataView {
     Health(OverviewHealthView),
     Latency(UsageMetricSeriesView<UsageLatencyView>),
     FirstToken(UsageMetricSeriesView<UsageLatencyView>),
+    FirstText(UsageMetricSeriesView<UsageLatencyView>),
     Throughput(UsageMetricSeriesView<UsageThroughputView>),
     Load(UsageMetricSeriesView<OverviewLoadView>),
     Cost(UsageMetricSeriesView<UsageCostSummaryView, UsageCostComparisonView>),
@@ -952,7 +986,7 @@ pub struct UsageCostComparisonView {
 #[serde(rename_all = "camelCase")]
 pub struct UsageCacheView {
     pub input_tokens: u64,
-    pub cached_token_rate: f64,
+    pub cached_token_rate: Option<f64>,
     pub cache_hit_request_rate: Option<f64>,
 }
 
@@ -973,9 +1007,12 @@ pub struct DiagnosticItemView {
     pub request_share: f64,
     pub cost_share: Option<f64>,
     pub average_first_token_ms: Option<u64>,
+    pub average_first_text_ms: Option<u64>,
+    pub first_text_count: u64,
     pub average_latency_ms: Option<u64>,
     pub latency_p95_ms: Option<u64>,
     pub first_token_p95_ms: Option<u64>,
+    pub first_text_p95_ms: Option<u64>,
     pub non_completion_count: u64,
     pub non_completion_rate: f64,
     pub retry_count: u64,

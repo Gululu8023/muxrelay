@@ -55,7 +55,7 @@ function open(block: Block) {
 </script>
 
 <template>
-  <UCard :title="t('console.dashboard.healthTimeline')" :description="t('console.dashboard.timelineHint', { at: asOf ? formatDate(asOf) : '—', minutes: HEALTH_BUCKET_MIN })">
+  <UCard :title="t('console.dashboard.healthTimeline')" :description="t('console.dashboard.timelineHint', { hours: 96 * HEALTH_BUCKET_MIN / 60 })">
     <template #actions>
       <div class="ht__legend"><span v-for="(m, k) in META" :key="k"><i :style="{ background: m.color }" />{{ m.label }}</span></div>
       <b class="mono ht__rate"><UValue :value="empty ? null : rate" :format="v => fmtPercent(v, 1)" /></b>

@@ -10,8 +10,9 @@ const providerLabel = (provider: string) => ({ openai: 'OpenAI', anthropic: 'Ant
  * tile=false 时只显示名称文字。
  */
 const props = withDefaults(defineProps<{ provider: string, label?: boolean, tile?: boolean, size?: number, bare?: boolean }>(), { label: true, tile: true, size: 22 })
-const px = computed(() => `${props.size}px`)
 const glyph = computed(() => props.bare ? props.size : Math.round(props.size * 0.62))
+// 带名称时图标与文字是一个整体：方块收缩到图形本身，不留透明边距（与页头平台筛选一致）；只显示图标时保留方块以便列内对齐。
+const px = computed(() => `${props.label ? glyph.value : props.size}px`)
 </script>
 
 <template>
@@ -30,7 +31,7 @@ const glyph = computed(() => props.bare ? props.size : Math.round(props.size * 0
 </template>
 
 <style scoped>
-.pm { display: inline-flex; align-items: center; gap: 8px; font-weight: 550; }
+.pm { display: inline-flex; align-items: center; gap: 6px; font-weight: 550; }
 .pm__tile { display: inline-grid; place-items: center; flex: none; border-radius: var(--radius-sm); }
 /* 品牌图形本身对比度足够，不垫底色块（底色块只用来托住线条细、颜色浅的弱图标）；方块只占位，保证对齐 */
 .pm__tile.is-openai { color: var(--text); }

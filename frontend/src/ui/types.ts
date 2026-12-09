@@ -38,6 +38,8 @@ export interface TableColumn {
   /** 仅在类型规则不适用时覆盖对齐（如复合单元格） */
   align?: 'left' | 'center' | 'right'
   sortable?: boolean
+  /** 表头悬停说明，用于口径需要解释的统计列 */
+  hint?: string
 }
 
 export const KIND_ALIGN: Record<ColumnKind, 'left' | 'center' | 'right'> = {

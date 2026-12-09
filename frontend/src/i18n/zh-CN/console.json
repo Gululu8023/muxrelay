@@ -1,5 +1,7 @@
 {
   "console": {
+    "durations": {"seconds":"{n} 秒","minutes":"约 {n} 分钟","hours":"约 {h} 小时","hoursMinutes":"约 {h} 小时 {m} 分"},
+    "viewAll": "查看全部",
     "directory": {"searchGroups":"搜索分组","searchProxies":"搜索代理","previous":"上一页","next":"下一页"},
     "colorPicker": {"title":"选择颜色","area":"饱和度与明度","hue":"色相","alpha":"透明度","hex":"色值","placeholder":"#RRGGBB 或 rgba()","invalidHex":"请输入 6/8 位 HEX 或 rgba() 色值","eyedropper":"从屏幕取色"},
     "quotaWindow": {"fiveHour":"5小时额度","weekly":"周额度","monthly":"月额度","days":"{n}日额度","hours":"{n}小时额度","minutes":"{n}分钟额度"},
@@ -585,8 +587,8 @@
     },
     "copied": "已复制",
     "portal": {
+      "requestInfo": "请求信息",
       "detailTabs": {
-        "overview": "概览",
         "tokens": "Token 明细"
       },
       "rpm": "每分钟请求",
@@ -606,7 +608,7 @@
       "timeHint": "日期范围按部署时区；时间戳按浏览器时区显示",
       "generatedAt": "统计生成于 {at}",
       "budget": "当前限额用量",
-      "budgetHint": "限额用量按实际结算窗口累计，与所选范围的请求费用分别计算",
+      "budgetHint": "各限额窗口的已用额度，与所选时段的费用分开计算",
       "limitsTitle": "额度与限制",
       "usage": "用量",
       "requests": "请求数",
@@ -648,6 +650,7 @@
         "outputTokens": "输出 Token",
         "cachedInputTokens": "缓存读取",
         "cacheWriteInputTokens": "缓存写入",
+        "ordinaryInputTokens": "输入（不含缓存）",
         "reasoningOutputTokens": "推理输出",
         "imageInputTokens": "图像输入",
         "imageOutputTokens": "图像输出",
@@ -814,9 +817,9 @@
       "emptyHint": "调整筛选，或添加上游账号",
       "status": {
         "normal": "可用",
-        "quota_paused": "额度策略暂停",
+        "quota_paused": "限额暂停",
         "quota_exhausted": "额度耗尽",
-        "rate_limited": "限流中",
+        "rate_limited": "限流冷却",
         "disabled": "已停用",
         "error": "异常"
       },
@@ -971,12 +974,12 @@
       "recoverHours": "{count} 小时后",
       "recoverDays": "{count} 天后",
       "filters": {
-        "limited": "受限中",
+        "limited": "受限",
         "exhausting": "即将耗尽"
       },
       "overview": {
         "allHint": "可用 {normal} · 已停用 {disabled}",
-        "limitedHint": "额度受限与限流，会自动恢复",
+        "limitedHint": "限流冷却 {rate} · 额度受限 {quota}",
         "exhaustingHint": "可用但额度已用 90% 以上",
         "errorHint": "需要重新授权或排查凭据",
         "quotaUnknown": "可用但额度已用 90% 以上；{count} 个账号额度观测未知"
@@ -1528,6 +1531,16 @@
       "vfc1fb67652": "空行保存时会忽略"
     },
     "guard": {
+      "health": {
+        "title": "审查健康需要关注",
+        "items": {
+          "unavailable": "次审查不可用",
+          "coverage": "次覆盖不足",
+          "review": "次复审失败",
+          "missing": "条缺少审查摘要"
+        }
+      },
+      "candidateEvidenceHint": "出现次数表示同一脱敏样本被重复观察的次数，不等同于独立违规次数。来源协议只描述证据来源，已发布的共享规则同时适用于 Codex 与 Claude。",
       "guide": {
         "toc": {
           "start": "上手",
@@ -1538,10 +1551,11 @@
         "current": "当前",
         "openConfig": "打开配置",
         "goto": {
-          "records": "查看审查记录",
+          "records": "查看审查日志",
           "rules": "前往规则管理",
-          "profiles": "查看风险画像",
-          "learning": "前往候选规则"
+          "learning": "查看候选规则",
+          "overview": "查看概览与密钥统计",
+          "events": "前往事件处置"
         },
         "rollout": {
           "title": "推荐上线流程",
@@ -1553,15 +1567,15 @@
             },
             "review": {
               "title": "看记录",
-              "body": "在审查记录里核对命中规则和拟处置"
+              "body": "在审查日志核对实际处置与拟处置；需要人工跟进时，在详情中选择「处置此事件」，填写理由后加入待处理"
             },
             "tune": {
               "title": "调规则",
-              "body": "停用误报规则，必要时调整决策阈值"
+              "body": "在规则管理查看各规则近 24 小时的命中情况，停用误伤的规则；审查详情里也可以直接停用命中的规则"
             },
             "enforce": {
               "title": "强制模式",
-              "body": "切到强制模式，再按需开启模型复审和会话锁"
+              "body": "切到强制模式，再按需开启模型复审和重复请求限制"
             }
           },
           "note": "观察模式下 Claude 的隐私脱敏仍强制执行，不会被绕过"
@@ -1598,7 +1612,7 @@
           "items": {
             "mode": {
               "title": "运行模式",
-              "body": "强制模式按命中处置请求；观察模式记录拟处置但一律放行，不会建立新的会话锁"
+              "body": "强制模式按命中处置请求；观察模式记录拟处置但一律放行，不会建立新的限制"
             },
             "action": {
               "title": "命中处置与决策阈值",
@@ -1616,7 +1630,7 @@
           "items": {
             "scope": {
               "title": "复审范围",
-              "body": "本地命中只复审本地规则命中的请求，全部请求则每个请求都复审。会话锁和严格规则终止优先于复审"
+              "body": "本地命中只复审本地规则命中的请求，全部请求则每个请求都复审。已有限制和严格规则终止优先于复审"
             },
             "format": {
               "title": "接口格式",
@@ -1634,29 +1648,29 @@
         },
         "feedback": {
           "title": "拒绝反馈",
-          "intro": "上游因策略拒绝后，用会话锁限制重复提交，用拒绝样本沉淀新规则",
+          "intro": "上游因策略拒绝后，用重复请求限制阻止重复提交，用拒绝样本沉淀新规则",
           "items": {
             "terminal": {
               "title": "明确的策略拒绝是终态",
-              "body": "上游返回 cyber_policy 或 content_policy_violation 时不换号重放，也不算账号故障，概览和审查记录可单独查看。超时、429、额度和认证问题仍按原有调度处理"
+              "body": "上游返回 cyber_policy 或 content_policy_violation 时不换号重放，也不算账号故障，概览和审查日志可单独查看。超时、429、额度和认证问题仍按原有调度处理"
             },
             "lock": {
-              "title": "会话锁",
-              "body": "按 Client Key、协议和会话隔离，并锁定当前文本指纹。没有会话身份时只限制同一请求重放，不扩大为整个 Key；观察模式不建立新锁。可在风险画像页人工解除"
+              "title": "重复请求限制",
+              "body": "按 Client Key、协议和会话隔离，并限制当前文本指纹。没有会话身份时只限制同一请求重放，不扩大为整个 Key；观察模式不建立新限制。可在事件处置中人工解除；触发记录已过保留期的限制会单独列在列表上方，仍可解除"
             },
             "refusal": {
               "title": "模型拒答",
-              "body": "模型自身的拒绝照常交付给客户端，只作为学习反馈来源记录，不建立会话锁"
+              "body": "模型自身的拒绝照常交付给客户端，只作为学习反馈来源记录，不建立限制"
             },
             "evidence": {
               "title": "拒绝样本",
-              "body": "开启后上游拒绝时收集脱敏样本，供在候选规则中生成规则草稿。只有完整的样本可以调用规则生成模型；复审接口为 Moderations 时需另配规则生成模型"
+              "body": "开启后上游拒绝时收集脱敏样本，供在规则管理中生成规则草稿。只有完整的样本可以调用规则生成模型；复审接口为 Moderations 时需另配规则生成模型"
             }
           }
         },
         "learning": {
           "title": "候选规则与发布",
-          "intro": "候选的生成与发布分离，模型不能直接发布规则",
+          "intro": "在规则管理页上方审核待审核的规则草稿；模型不能直接发布规则",
           "steps": {
             "evidence": {
               "title": "上游拒绝",
@@ -1675,17 +1689,25 @@
               "body": "Codex 与 Claude 共用"
             }
           },
-          "note": "已发布规则修改匹配内容要先停用，名称和说明可以直接修改。最多同时启用 256 条自定义规则，已发布规则不会随样本过期而撤销"
+          "note": "已发布规则修改匹配内容要先停用，名称和说明可以直接修改。最多同时启用 256 条自定义规则，已发布规则不会随样本过期而撤销。同样本出现次数不代表独立违规事件数；来源协议只说明证据来自哪里，发布的规则仍由 Codex 与 Claude 共用。只有已形成规则草稿的候选会出现在待审核列表，仅有证据的候选可在全部候选记录中查看。"
         },
         "reading": {
-          "title": "怎么读记录和画像",
+          "title": "四个页面各做什么",
           "records": {
-            "title": "审查记录",
-            "body": "每个请求一行，只保存判定摘要，不保存原文。同一个请求以最终正文和策略指纹复用结论，内容被改写后会重新判定"
+            "title": "审查日志",
+            "body": "每个请求一行，只读展示处置、原因与所属事件。只保存判定摘要，不保存原文与命中片段，不能单凭摘要判断误报。需要跟进时，在详情中选择「处置此事件」。"
           },
-          "profiles": {
-            "title": "风险画像",
-            "body": "按 Key 和协议统计最近 30 天的请求事实，不建立第二套评分，也不会因此自动封禁整个 Key。历史和工具内容的命中不作为用户违规"
+          "overview": {
+            "title": "概览",
+            "body": "查看近 24 小时统计、趋势和审查健康。密钥统计列出近 30 天风险最高的 10 个密钥，数字可下钻到对应审查日志；不会自动封禁密钥。"
+          },
+          "events": {
+            "title": "事件处置",
+            "body": "逐条处置原始事件：限制生效的事件排在最前，可按核查状态和限制状态筛选，后续受限请求归到同一事件。触发记录已超过保留期的限制在列表上方单独列出，仍可解除。普通告警、观察命中、拒答和审查故障不会自动成为待办。"
+          },
+          "rules": {
+            "title": "规则管理",
+            "body": "管理共享的内置与自定义规则，并查看近 24 小时命中情况。待审核的候选规则显示在规则目录上方；规则测试从工具栏打开，不保存样例，也不调用外部复审。配置由各页共用，使用说明从页头打开。"
           }
         },
         "coverage": {
@@ -1707,15 +1729,15 @@
         }
       },
       "detailTabs": {
-        "overview": "概览",
         "versions": "版本"
       },
       "title": "内容审查",
-      "description": "识别并处置违规的请求内容",
+      "description": "查看审查运行情况、处置事件并管理规则",
       "tabs": {
+        "events": "事件处置",
         "overview": "概览",
-        "records": "审查记录",
-        "profiles": "风险画像",
+        "records": "审查日志",
+        "profiles": "密钥统计",
         "rules": "规则管理",
         "learning": "候选规则",
         "guide": "使用说明"
@@ -1726,7 +1748,7 @@
       "groups": {
         "local": "本地判定",
         "review": "模型复审",
-        "lock": "会话锁",
+        "lock": "重复请求限制",
         "learning": "拒绝样本",
         "feedback": "拒绝反馈"
       },
@@ -1755,8 +1777,8 @@
         "timeoutSeconds": "复审超时（秒）",
         "confidenceThresholdBps": "置信度阈值",
         "maxTextChars": "最大复审字符数",
-        "conversationLockEnabled": "启用会话锁",
-        "conversationLockTtlHours": "会话锁有效期（小时）",
+        "conversationLockEnabled": "启用重复请求限制",
+        "conversationLockTtlHours": "限制有效期（小时）",
         "learningEnabled": "收集拒绝样本",
         "learningModel": "规则生成模型"
       },
@@ -1773,7 +1795,8 @@
         "unavailable": "审查不可用",
         "coverage_error": "覆盖不足",
         "cancelled": "已取消",
-        "missing": "未记录"
+        "missing": "未记录",
+        "review_failure": "复审失败"
       },
       "reviewHint": "使用配置的模型复审，请求中选取的文本会发送到复审地址",
       "scope": {
@@ -1812,7 +1835,7 @@
       "policyVersion": "策略版本",
       "rulesVersion": "规则版本",
       "normalizationVersion": "归一化版本",
-      "reason": "原因代码",
+      "reason": "原因",
       "hit": {
         "ruleId": "规则 ID",
         "category": "类别",
@@ -1826,8 +1849,8 @@
       "missingHint": "未记录审查结果，不能推断为允许或未启用",
       "observedHint": "拟处置：{action}",
       "upstreamPolicy": "上游策略拒绝",
-      "lockApplied": "已建立会话锁",
-      "lockNotApplied": "未建立会话锁",
+      "lockApplied": "已建立限制",
+      "lockNotApplied": "未建立限制",
       "scoreRangeError": "分数必须为非负整数，最低分不得高于最高分",
       "recordsHint": "全部筛选、计数与分页由服务端执行；详情按需读取",
       "filter": {
@@ -1906,31 +1929,42 @@
       "averageLocal": "平均本地耗时",
       "averageReview": "平均复审耗时",
       "recheckOperation": "操作结果未知或版本已变化。请读取最新状态核对后再操作，勿直接重发。",
-      "released": "会话锁已解除",
-      "activeLocks": "活动会话锁",
-      "profilesHint": "按密钥和协议汇总最近 30 天；缺失摘要不代表审核通过",
-      "locksHint": "按拒绝事件分页，到期自动失效",
+      "released": "限制已解除",
+      "profilesHint": "最近 30 天风险最高的 10 个密钥",
       "profileColumns": {
         "key": "密钥",
         "protocol": "协议",
-        "requests": "请求",
+        "requests": "审查请求",
         "blocked": "拦截",
         "warned": "告警",
-        "upstream_rejections": "上游拒绝",
-        "cyber_policy_rejections": "网络安全策略",
+        "rule_blocked": "规则拦截",
+        "restriction_blocked": "限制拦截",
+        "policy_rejections": "上游策略拒绝",
+        "refusals": "模型拒答",
         "maximum_score": "最高分",
-        "last_seen_at": "最近出现"
+        "last_triggered_at": "最近触发"
       },
+      "profileHints": {
+        "requests": "近 30 天经过审查的请求数",
+        "rule_blocked": "被本地规则或复审拦截的请求，不含被既有限制拦下的后续请求",
+        "restriction_blocked": "因既有限制被拦截的后续请求",
+        "warned": "告警后放行的请求",
+        "policy_rejections": "上游返回 cyber_policy 或 content_policy_violation 的请求",
+        "refusals": "模型自身拒答的请求，不代表违反上游策略"
+      },
+      "ruleHits": "近 24 小时命中",
+      "ruleHitsHint": "命中次数 / 其中最终拦截次数，点击查看审查日志",
+      "ruleLogs": "查看该规则的审查日志",
+      "backToRules": "返回规则管理",
+      "pendingCandidates": "待审核候选规则 {count} 项",
+      "pendingCandidatesHint": "由上游拒绝样本生成、尚未发布的规则草稿",
+      "allCandidates": "全部候选记录",
       "lockColumns": {
-        "key": "密钥",
         "protocol": "协议",
         "request_id": "触发请求",
         "expires_at": "到期时间"
       },
-      "release": "解除会话锁",
-      "releaseHint": "解除该拒绝事件关联的锁，允许客户端重新提交；服务端会校验锁版本",
       "noProfiles": "暂无风险画像",
-      "noLocks": "没有活动会话锁",
       "saveDraftFirst": "请先保存或撤销修改再执行状态操作",
       "publishConfirm": "确认发布已保存的规则？发布后将用于后续请求审查",
       "generateConfirm": "将脱敏样本发送到已配置的规则生成模型生成规则草稿，确认继续？",
@@ -1974,8 +2008,8 @@
         "status": "状态",
         "rule": "候选规则",
         "source": "来源",
-        "protocol": "协议",
-        "evidence": "样本",
+        "protocol": "来源协议",
+        "evidence": "同样本出现次数",
         "lastSeenAt": "最近出现"
       },
       "allStates": "全部状态",
@@ -2007,6 +2041,7 @@
       "rulesHint": "显示正在执行的完整规则目录，规则作用于两个平台；筛选和分页在服务端完成",
       "ruleSearch": "搜索规则 ID、名称或匹配式",
       "ruleChanged": "规则发布状态已变化，请重新读取核对",
+      "ruleNotPublished": "未发布",
       "allCategories": "全部类别",
       "ruleSource": {
         "all": "全部来源",
@@ -2021,7 +2056,7 @@
       "startUtc": "起始时间（UTC）",
       "endUtc": "截止时间（UTC，不包含）",
       "invalidTime": "请输入有效且递增的时间范围",
-      "lockHours": "锁定 {hours} 小时",
+      "lockHours": "限制 {hours} 小时",
       "reviewResults": {
         "pending": "复审中",
         "judged": "已完成判定",
@@ -2029,7 +2064,7 @@
         "prompt_guard_blocked": "复审判定拦截",
         "prompt_guard_cancelled": "复审已取消",
         "prompt_guard_client": "复审连接失败",
-        "prompt_guard_conversation_locked": "会话已锁定",
+        "prompt_guard_conversation_locked": "命中已有限制",
         "prompt_guard_deadline": "复审超时",
         "prompt_guard_invalid_response": "复审响应无效",
         "prompt_guard_not_configured": "复审配置不完整",
@@ -2046,7 +2081,7 @@
         "content_policy_violation": "内容策略拒绝",
         "refusal": "模型拒绝回答"
       },
-      "vca1a6d7932": "点击任一项直接去修改",
+      "vca1a6d7932": "各防护环节的当前配置",
       "v10a2795012": "规则测试",
       "v1ce7d54572": "用已保存的配置评估一段文本，不保存、不请求上游",
       "v570ea553d3": "测试文本",
@@ -2055,11 +2090,11 @@
       "v2488930c4f": "决策分",
       "v4ce4c98eb2": "覆盖",
       "vafdf9f6481": "没有命中规则",
-      "v4de355ed0a": "最近 24 小时，以最多的类别为满格",
-      "vfb63809438": "最近 24 小时按小时的处置分布",
+      "v4de355ed0a": "最近 24 小时各类别的命中次数",
+      "vfb63809438": "最近 24 小时每小时的处置分布",
       "v84c13753a7": "近 24 小时处置分布",
       "v77764a60e3": "{value0} 拦截 {value1} · 告警 {value2} · 放行 {value3}",
-      "va92116f8d0": "最近 5 条被处置或拟处置的请求，完整记录在「审查记录」",
+      "va92116f8d0": "最近 5 条被拦截、告警或拟处置的请求",
       "v692bf9768a": "未命中任何类别",
       "v0c544fef08": "拟",
       "v654955ab03": "本地判定平均",
@@ -2067,7 +2102,7 @@
       "va5d9b148b7": "严格规则终止 ",
       "v02d64268ef": "严格规则终止已关闭",
       "va63c8b459b": "仍执行本地判定",
-      "vb9314a8f11": "上游拒绝后不建立新锁",
+      "vb9314a8f11": "上游拒绝后不建立新限制",
       "vc3648a9001": "收集脱敏样本供人工审核",
       "v635146483b": "平台 / 模型",
       "vabab465b2a": "· 权重",
@@ -2131,8 +2166,8 @@
       "v62f500bec0": "0.01 到 100，默认 70",
       "v85ecaa1353": "仅 Chat Completions 格式生效",
       "v7a78c7b9fe": "上游因策略拒绝后，限制同一会话重复提交被拒绝的文本，观察模式只记录结果",
-      "v567ddbef1c": "关闭后，上游策略拒绝不再建立新的会话锁",
-      "v3252ee16b3": "锁定时长",
+      "v567ddbef1c": "关闭后，上游策略拒绝不再建立新的限制",
+      "v3252ee16b3": "限制时长",
       "vbae9cf0407": "1 到 720 小时，默认 168",
       "va98c750283": "模型只产生规则草稿，不会直接发布",
       "v8891ea4fff": "收集拒绝样本",
@@ -2222,7 +2257,7 @@
       "va3f33c928b": "R2 填 auto",
       "v831da35cad": "必填，例如 backups/",
       "vddd9e897d4": "部分兼容存储需要开启",
-      "vce3645a804": "定时备份需要存储已保存并通过连接测试",
+      "vce3645a804": "按计划自动备份到对象存储",
       "v695d010426": "按下面的 Cron 表达式自动执行",
       "v99ae2d14f2": "存储未保存或未通过连接测试，暂不能启用",
       "v04958e8e98": "5 段，默认每天 02:00",
@@ -2563,7 +2598,8 @@
         "outbound_proxy": "代理",
         "account_group": "分组",
         "prompt_guard_candidate": "审查规则",
-        "prompt_guard_lock": "会话锁",
+        "prompt_guard_lock": "重复请求限制",
+        "prompt_guard_record": "审查记录",
         "runtime_settings": "系统设置",
         "codex_privacy": "Codex 隐私脱敏",
         "model_pricing": "模型定价",
@@ -2607,7 +2643,8 @@
         "prompt_guard": {
           "rule_saved": "保存审查规则",
           "rule_transition": "变更规则状态",
-          "lock_released": "解除会话锁"
+          "lock_released": "解除限制",
+          "record_processed": "人工核查"
         },
         "admin_api_key": {
           "replace": "更换管理密钥",
@@ -2658,6 +2695,22 @@
       "weekBounds": "本周 · {date} 至今"
     },
     "requests": {
+      "failureReason": "失败原因",
+      "accountUnassigned": "未分配（账号池无可用账号）",
+      "diagnosis": {"guardTitle":"内容审查拦截 · {reason}","guardHint":"请求在发往上游前被内容审查拦截，未发送到上游，也未消耗账号额度。","upstreamPolicyTitle":"上游策略拒绝 · {code}","upstreamPolicyHint":"上游按内容或网络安全策略拒绝了该请求，网关不会换号重试。","accountAuthTitle":"账号认证失败","accountAuthHint":"上游拒绝了该账号的凭据或访问权限，请重新授权该账号或检查其状态。","actions":{"guard":"查看审查记录","quotaAccounts":"查看额度耗尽的账号","accounts":"查看账号","key":"查看密钥","account":"查看账号"},"originTitles":{"upstream":"上游返回错误","proxy":"网关错误","connection":"连接失败","unknown":"未知错误"},"hints":{"budget_exhausted":"该密钥的用量已达到限额，请调整限额或等待限额窗口重置。","policy_denied":"该密钥不允许本次请求的模型或能力，请检查密钥的请求权限配置。","rate_limited":"服务商限制了这次请求，可能是请求过于频繁或额度不足。请查看错误详情。","quota_exhausted":"该账号的可用额度不足，请到服务商后台查看额度、账单或下次重置时间。","timeout":"请求超过了时间限制，请检查上游响应速度或超时设置。","transport":"与上游的网络连接中断，请检查出站代理与网络。","concurrency_queue_full":"排队中的请求已满，请稍后重试或调高并发与排队上限。","concurrency_queue_timeout":"请求排队等待超时，请稍后重试或调高并发上限。","account_capacity_unavailable":"可用账号的并发已满，请稍后重试或增加账号。","middleware_capacity_unavailable":"网关处理容量已满，请稍后重试。","provider_infrastructure_unavailable":"账号服务暂不可用，通常为短时问题，请稍后重试。","message_too_big":"请求内容超过上游允许的大小，换账号也无法成功，请缩减请求内容。","cancelled":"客户端在请求完成前取消了请求。","invalid_request":"请求参数不被上游接受，请检查客户端发送的请求。","unsupported":"上游不支持本次请求使用的能力。","model_not_found":"请求的模型或端点不存在，请检查模型名称与映射。","unavailable":"上游暂不可用，请稍后重试。","upstream_capacity_unavailable":"上游当前的模型容量不足，请稍后重试或换用其他模型。"}},
+      "errorId": "错误 ID",
+      "upstreamStatus": "上游状态码",
+      "context": "上下文",
+      "traceInfo": "追踪信息",
+      "billingDetails": "计费明细",
+      "tokensAndCost": "Token 与费用",
+      "mappedFrom": "{upstream}（由 {requested} 映射）",
+      "attemptDetails": "尝试详情",
+      "chain": "请求链路",
+      "rawMessage": "原始消息",
+      "percentileHint": "分位数为近似值，只统计已完成的请求",
+      "successRateHint": "成功统计覆盖 HTTP 与 WebSocket；错误按已记录的 4xx / 5xx 状态码分类",
+      "recordUnavailable": "请求记录不存在或已超出保留期",
       "refreshFailed": "刷新失败，当前显示上次成功读取的数据",
       "title": "请求分析",
       "description": "按平台与时间范围分析真实请求、用量和费用。下方筛选只影响请求记录。",
@@ -2669,6 +2722,14 @@
       "successRate": "服务成功率",
       "completionRate": "完成率",
       "firstTokenP50": "首 Token · P50",
+      "firstTextP50": "首字 · P50",
+      "firstTextP95": "首字 P95",
+      "firstTextSamples": "首字实际观测 {count} 条，含失败或取消前已返回正文的已终结请求",
+      "observedSamples": "观测样本",
+      "throughputHint": "输出 Token ÷ 请求总耗时，包含等待和思考，仅统计已终结且输出与耗时大于零的请求",
+      "observedTokenSeries": "{label} · 已知合计",
+      "nonReasoningOutput": "输出（不含推理）",
+      "cacheWriteTtl": "缓存写入 · TTL {seconds}s",
       "cacheRequests": "有缓存请求占比",
       "observedTokens": "只累计实际返回的用量，缺失值不当作零；缓存包含在输入中。",
       "billingHint": "取消、失败或流中断仍可能产生费用；合计仅含已知部分，币种分别统计。",
@@ -2676,8 +2737,8 @@
       "health": "请求趋势",
       "healthHint": "服务成功率排除调用方错误与取消；流中断计入服务失败。完成率描述请求正常完成的比例。",
       "cacheHint": "分母只包含输入大于零且已返回缓存观测的请求；缺失缓存数据不当作未命中。",
-      "performance": "延迟与首 Token",
-      "performanceHint": "性能分布只统计完整交付的请求；首 Token 与首文本分别记录。",
+      "performance": "延迟与首字",
+      "performanceHint": "首字使用已终结请求的真实正文观测，缺失历史保持未知",
       "costTitle": "成本与缓存",
       "cacheSavings": "同样本缓存节省",
       "hotspots": "维度排行",
@@ -2721,13 +2782,8 @@
       "attempts": "上游尝试 · {count}",
       "attemptHint": "尝试记录为尽力保存，列表可能不完整；不要将缺失尝试解释为未发生或零费用。",
       "detailTabs": {
-        "overview": "概览",
-        "attempts": "上游尝试",
-        "timing": "耗时",
-        "billing": "计费",
-        "fields": "全部字段"
+        "timing": "耗时"
       },
-      "showUnrecorded": "显示未采集项",
       "detailNavigation": "上一条／下一条仅在当前页内移动。",
       "generated": "聚合生成于 {time}",
       "analyticsLag": "统计延迟 {seconds} 秒",
@@ -2749,10 +2805,10 @@
         "account": "账号",
         "plan": "订阅",
         "tokens": "Token",
-        "tableCache": "缓存",
+        "tableCache": "缓存命中率",
         "cacheHitRate": "缓存命中率",
         "firstToken": "首 Token",
-        "firstText": "首文本",
+        "firstText": "首字",
         "latency": "总耗时",
         "cost": "费用",
         "attempts": "尝试数",
@@ -2801,6 +2857,7 @@
         "outputTokens": "输出（含推理）",
         "cachedInputTokens": "缓存读取",
         "cacheWriteInputTokens": "缓存写入",
+        "ordinaryInputTokens": "输入（不含缓存）",
         "reasoningOutputTokens": "推理输出",
         "imageInputTokens": "图片输入",
         "imageOutputTokens": "图片输出",
@@ -2839,8 +2896,6 @@
       "fields": {
         "requestId": "请求 ID",
         "clientApiKeyId": "密钥 ID",
-        "provider": "平台",
-        "authenticationKind": "认证方式",
         "accountId": "账号 ID",
         "accountName": "账号名称",
         "accountEmail": "账号邮箱",
@@ -2848,14 +2903,11 @@
         "protocol": "协议",
         "requestedModel": "请求模型",
         "upstreamModel": "上游模型",
-        "serviceTier": "服务档位",
-        "clientTransport": "客户端传输",
         "upstreamTransport": "上游传输",
         "clientIp": "客户端 IP",
         "userAgent": "User-Agent",
         "responseId": "响应 ID",
         "upstreamRequestId": "上游请求 ID",
-        "routingScope": "请求时账号池",
         "routingGroupNamesSnapshot": "请求时分组"
       },
       "timings": {
@@ -2872,7 +2924,8 @@
         "upstreamHeadersMs": "上游响应头",
         "firstEventMs": "首事件",
         "firstReasoningMs": "首推理",
-        "firstTextMs": "首文本",
+        "firstTokenLatencyMs": "首 Token",
+        "firstTextMs": "首字",
         "upstreamResponseMs": "上游响应",
         "upstreamApiOverheadMs": "上游 API 开销",
         "upstreamEngineMs": "上游引擎",
@@ -2898,9 +2951,7 @@
         "notRecorded": "该请求未采集此项",
         "direct": "直连上游",
         "outbound": "出站代理",
-        "outboundLastAttempt": "出站代理（最后一次尝试）",
         "configRevision": "计价配置版本",
-        "configRevisionHint": "请求时生效的配置版本（含价格覆盖）；实际单价以计费明细为准",
         "budgetSnapshot": "请求开始时的限额用量",
         "budgetHint": "显示本次请求获准时用于限额判断的已用金额（含待结算费用），尚未计入本次请求费用。不限额时可能未记录已用金额。",
         "observedAt": "记录时间",
@@ -2947,6 +2998,11 @@
       "longContextApplied": "已应用长上下文计价",
       "longContextNotApplied": "未应用长上下文计价",
       "failureKinds": {
+        "quota_exhausted": "账号额度耗尽",
+        "transport": "网络连接失败",
+        "unavailable": "上游不可用",
+        "upstream_capacity_unavailable": "上游容量不足",
+        "permission_denied": "上游拒绝访问",
         "invalid_request": "请求无效",
         "unsupported": "不支持的请求能力",
         "unauthorized": "身份认证失败",
@@ -2958,7 +3014,7 @@
         "concurrency_queue_full": "请求队列已满",
         "concurrency_queue_timeout": "请求排队超时",
         "provider_infrastructure_unavailable": "账号服务不可用",
-        "rate_limited": "上游限流",
+        "rate_limited": "请求受限",
         "budget_exhausted": "密钥限额用尽",
         "upstream_unavailable": "上游不可用",
         "message_too_big": "请求内容过大",
@@ -2985,7 +3041,7 @@
       "v3c7a4fb356": "确认清空",
       "v1c4539f99b": "有请求经过网关后，这里会显示健康趋势",
       "v77f27a4fdc": "按小时的请求健康堆叠柱图",
-      "vf9ba1ee375": "按维度聚合，点一行筛选下方请求记录",
+      "vf9ba1ee375": "按维度汇总的请求",
       "v4e939222df": "聚合维度",
       "v0108eb60ba": "没有可聚合的请求",
       "v1559fce176": "范围内没有失败请求",
@@ -3023,14 +3079,12 @@
       "v007dff8e57": "标准价小计",
       "v2a98418476": "长上下文计费",
       "v7cc7c38ed1": "计费倍率",
-      "v3baa6c1086": "发生时的上下文",
       "vd33ef932fb": "请求时没有保存该观测",
       "v081223e3fd": "完整请求事实",
       "v0a513e5b3a": "阶段观测",
       "v2c63320e1a": "Token 与费用（请求时）",
       "v698ae0907a": "缓存读取",
       "ved89959f22": "计费与 Token 明细",
-      "veff520e0bf": "错误诊断",
       "v15f1b62708": "复制 ID",
       "vdd883ecf72": "下载诊断",
       "va99cd89883": "服务层级",
@@ -3044,22 +3098,20 @@
       "filterRecords": "点击筛选请求记录",
       "tokensCost": "Token 与费用",
       "successRule": "完成 ÷（总数 − 客户端取消）；流中断不算成功，运行中尚未完成",
-      "completedOnly": "只统计完成的请求，分位数为近似值",
+      "completedOnly": "已完成请求的延迟分布",
       "costRule": "按请求时价格的 API 等价估算，包含流中断、取消产生的已知用量。{partial} 条部分计价，{unknown} 条未知。",
       "errorReasons": "错误原因",
-      "errorReasonHint": "按错误来源与错误码聚合，点一行筛选下方记录",
+      "errorReasonHint": "按来源与错误码汇总的失败请求",
       "noErrors": "没有失败请求",
       "noErrorsHint": "这段时间没有记录到失败或流中断",
       "errorSummary": "失败 {failed} · 流中断 {incomplete}",
-      "statusTimelineHint": "成功统计覆盖 HTTP 与 WebSocket；错误按已记录的 4xx / 5xx 分类",
+      "statusTimelineHint": "所选时段的请求结果分布",
       "statusTimelineBar": "{label} · 成功 {ok} · 4xx {client} · 5xx {server}；失败合计 {failed} · 未完成 {incomplete} · 已取消 {cancelled}，点击筛选",
       "statusTimelineSegment": "{label} · {category} {count} 次，点击筛选",
       "errorCode": "错误码",
       "lastHourErrors": "近 1 小时错误原因",
       "lastHourErrorHint": "按错误来源与错误码聚合，点一行到请求分析查看记录",
-      "recordSelectionHint": "点击一行查看详情与尝试过程",
       "gatewayErrors": "网关错误",
-      "gatewayErrorsHint": "没有对应请求记录的错误：鉴权失败、请求解析失败、执行前被拒绝的请求，以及后台任务失败",
       "gatewayErrorsSearch": "搜索错误 ID、请求 ID 或错误码",
       "gatewayErrorsEmpty": "所选范围内没有网关错误",
       "errorDetails": "错误详情",
@@ -3074,8 +3126,9 @@
         "keys": "{count} 个密钥"
       },
       "resources": {
+        "currentState": "当前{state}",
         "goResource": "查看资源",
-        "currently": "现为",
+        "currently": "当前",
         "resourceDeleted": "资源已删除",
         "resourceUnavailable": "当前资源状态读取失败，历史信息不受影响"
       }
@@ -3092,6 +3145,7 @@
       "tabs": {
         "requests": "请求",
         "tokens": "Token",
+        "cache": "缓存",
         "latency": "延迟",
         "cost": "费用"
       },
@@ -3118,11 +3172,11 @@
       "pool": "账号池状态",
       "poolTotal": "账号总数 {count}",
       "poolStates": {
-        "quotaLimited": "额度受限",
-        "normal": "正常",
-        "quotaPaused": "额度暂停",
+        "limited": "受限",
+        "normal": "可用",
+        "quotaPaused": "限额暂停",
         "quotaExhausted": "额度耗尽",
-        "rateLimited": "限流中",
+        "rateLimited": "限流冷却",
         "disabled": "停用",
         "error": "异常"
       },
@@ -3154,14 +3208,14 @@
         "1d": "按天汇总，当前时段未结束以虚线表示",
         "15m": "每 15 分钟汇总，当前时段未结束以虚线表示"
       },
-      "errorRange": "与使用趋势采用相同的时间范围和平台",
-      "timelineHint": "截至 {at} 的 96 个时段，每格 {minutes} 分钟，展示服务可用性",
-      "v79463267ac": "按调用次数，前 5 个",
+      "errorRange": "按来源与错误码汇总的失败请求",
+      "timelineHint": "最近 {hours} 小时的服务可用性",
+      "v79463267ac": "调用次数最多的 5 个模型",
       "vb407883fa1": "暂无调用",
       "vfa2ed4841e": "有请求后会显示",
       "ve9d317d523": "成员账号未配置价格",
       "ve9acff25b3": "账号状态分布",
-      "v75b4431f2b": "状态以账号为单位统计",
+      "v75b4431f2b": "各状态的账号数",
       "v442b15666c": "可用率",
       "v84d9e3ac76": "并发容量与调度策略",
       "v8f0dc69c65": "当前并发",
@@ -3176,14 +3230,11 @@
       "v7b4a01b186": "趋势维度",
       "v15abb90445": "暂无趋势数据",
       "v6b894a2551": "有请求经过网关后，这里会显示趋势",
-      "vd978a19b61": "最近 8 条，点击查看详情；完整记录见请求分析",
-      "v4d47720c1e": "最近请求范围",
-      "v82f691a6b2": "最近没有异常请求",
-      "v1a0ed9c12b": "错误、流中断和发生重试的请求会出现在这里",
+      "vd978a19b61": "最近 10 条请求",
       "v5721d2db7d": "把客户端指向网关后，请求会实时出现在这里",
       "v75aaad1391": "个账号异常",
-      "v33f581ba77": "个账号额度受限",
-      "ve347045e93": "个账号限流中",
+      "v33f581ba77": "个账号额度耗尽",
+      "ve347045e93": "个账号限流冷却",
       "v0fe4534d3c": "输入（未缓存）",
       "vb026d3dc75": "总耗时 P50",
       "vb4c279dc8d": "5xx 错误",

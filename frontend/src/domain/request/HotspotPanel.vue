@@ -19,7 +19,7 @@ const DIMS = computed(() => [
 ])
 const queryScope = () => props.resourceKey
 watch([dim, sortKey, sortDir, queryScope], () => { page.value = 1 })
-const sortFields: Record<string, UsageDiagnosticSort> = { label: 'name', count: 'requestCount', errors: 'errorCount', ttft: 'firstToken', p95: 'latencyP95', retries: 'retryCount', cost: 'cost' }
+const sortFields: Record<string, UsageDiagnosticSort> = { label: 'name', count: 'requestCount', errors: 'errorCount', ttft: 'firstText', p95: 'latencyP95', retries: 'retryCount', cost: 'cost' }
 const { data, loading, error, refresh } = useRemoteData(signal => getUsageRecordInsightsDiagnostics({ ...props.query,
   dimension: dim.value === 'key' ? 'apiKey' : dim.value === 'upstream' ? 'provider' : dim.value,
    currentPage: page.value, pageSize: PAGE_SIZE, sort: sortFields[sortKey.value]!, direction: sortDir.value }, { signal, silent: true }), { key: () => JSON.stringify([queryScope(), dim.value, sortKey.value, sortDir.value, page.value]) })
@@ -31,13 +31,13 @@ watch(data, value => {
 })
 const table = computed(() => (data.value?.items ?? []).map(item => ({ id: item.key,
   label: dim.value === 'transport' ? t('console.requests.transports.' + item.key) : dim.value === 'source' ? t('console.requests.origins.' + item.key) : item.name,
-  count: item.requestCount, share: item.requestShare * 100, errors: item.errorCount, ttft: item.averageFirstTokenMs,
+  count: item.requestCount, share: item.requestShare * 100, errors: item.errorCount, ttft: item.firstTextP95Ms, firstTextCount: item.firstTextCount,
   p95: item.latencyP95Ms, retries: item.retryCount, cost: item.estimatedCost === null ? null : formatUsd(item.estimatedCost) })))
 const columns = computed<TableColumn[]>(() => [
   { key: 'label', label: t('console.guard.ruleFields.name'), sortable: true },
   { key: 'count', label: t('console.requests.vcd8d5c8978'), width: '116px', kind: 'number', sortable: true },
   { key: 'errors', label: t('console.requests.columns.error'), width: '68px', kind: 'number', sortable: true },
-  { key: 'ttft', label: t('console.requests.vddab042697'), width: '76px', kind: 'number', sortable: true },
+  { key: 'ttft', label: t('console.requests.firstTextP95'), width: '88px', kind: 'number', sortable: true },
   { key: 'p95', label: 'P95', width: '76px', kind: 'number', sortable: true },
   { key: 'retries', label: t('console.retry'), width: '64px', kind: 'number', sortable: true },
   { key: 'cost', label: t('console.dashboard.tabs.cost'), width: '80px', kind: 'number', sortable: true },
@@ -56,7 +56,7 @@ function onSort(key: string) {
       <template #cell-label="{ row }"><span :class="{ mono: dim === 'model' || dim === 'endpoint', 'is-sel': selected?.dim === dim && selected.id === row.id }">{{ row.label }}</span></template>
       <template #cell-count="{ row }"><span class="mono">{{ row.count }}</span> <span class="faint mono">{{ fmtPercent(row.share, 0) }}</span></template>
       <template #cell-errors="{ row }"><span class="mono" :class="{ bad: row.errors > 0 }">{{ row.errors }}</span></template>
-      <template #cell-ttft="{ row }"><UValue :value="row.ttft" :format="fmtMs" /></template>
+      <template #cell-ttft="{ row }"><UValue :value="row.ttft" :format="fmtMs" :title="t('console.requests.firstTextSamples', { count: row.firstTextCount })" /></template>
       <template #cell-p95="{ row }"><UValue :value="row.p95" :format="fmtMs" /></template>
       <template #cell-retries="{ row }"><span class="mono">{{ row.retries }}</span></template>
       <template #cell-cost="{ row }"><UValue :value="row.cost" :unknown-hint="t('common.vbf282059b8')" /></template>

@@ -6,7 +6,7 @@ import { useGuardState } from './state'
 import { t } from '@/i18n'
 
 type ConfigGroup = 'local' | 'review' | 'lock' | 'learning'
-type Tab = 'records' | 'profiles' | 'rules' | 'learning'
+type Tab = 'overview' | 'events' | 'records' | 'rules' | 'learning'
 const emit = defineEmits<{ config: [group: ConfigGroup], navigate: [tab: Tab] }>()
 const { data: settings } = useGuardState()
 const g = (key: string) => t('console.guard.guide.' + key)
@@ -24,7 +24,7 @@ const ROLLOUT = [
 ] as const
 function run(action: (typeof ROLLOUT)[number]['action']) { if ('tab' in action) emit('navigate', action.tab); else emit('config', action.config) }
 const FLOW = ['body', 'score', 'action', 'review', 'finish']
-// 配置类章节与审查配置弹窗的分组一一对应；拒绝反馈在弹窗中由会话锁入口打开。
+// 配置类章节与审查配置弹窗的分组一一对应；拒绝反馈在弹窗中由重复请求限制入口打开。
 const CONFIG_SECTIONS = [
   { key: 'local', group: 'local', items: ['mode', 'action', 'strict'] },
   { key: 'review', group: 'review', items: ['scope', 'format', 'fail', 'privacy'] },
@@ -102,7 +102,7 @@ function jump(id: string) { root.value?.querySelector('#gg-' + id)?.scrollIntoVi
 
       <UCard id="gg-reading" :title="g('reading.title')">
         <div class="gg__tiles">
-          <div v-for="item in (['records', 'profiles'] as const)" :key="item" class="gg__tile">
+          <div v-for="item in (['overview', 'events', 'records', 'rules'] as const)" :key="item" class="gg__tile">
             <b>{{ g('reading.' + item + '.title') }}</b>
             <p>{{ g('reading.' + item + '.body') }}</p>
             <button type="button" class="gg__link" @click="emit('navigate', item)">{{ g('goto.' + item) }}<ChevronRight :size="13" /></button>
@@ -122,9 +122,9 @@ function jump(id: string) { root.value?.querySelector('#gg-' + id)?.scrollIntoVi
 </template>
 
 <style scoped>
-/* 左侧吸顶目录 + 限宽正文：说明文字不铺满宽屏，行长保持可读 */
-.gg { flex: 1; min-height: 0; overflow: auto; display: grid; grid-template-columns: 200px minmax(0, 1040px); gap: var(--space-5); align-items: start; padding-top: var(--space-4); }
-@media (max-width: 1100px) { .gg { grid-template-columns: minmax(0, 1fr); } .gg__toc { display: none; } }
+/* 左侧吸顶目录 + 正文。说明在弹窗内展示，断点按弹窗宽度（UDialog 是尺寸容器）而非视口计算 */
+.gg { flex: 1; min-height: 0; overflow: auto; display: grid; grid-template-columns: 160px minmax(0, 1fr); gap: var(--space-5); align-items: start; }
+@container (max-width: 760px) { .gg { grid-template-columns: minmax(0, 1fr); } .gg__toc { display: none; } }
 .gg__toc { position: sticky; top: 0; display: grid; gap: 2px; padding: var(--space-3); border-radius: var(--radius-lg); background: var(--surface); border: 1px solid var(--line); }
 .gg__toc-group { padding: var(--space-3) var(--space-2) var(--space-1); font-size: var(--text-xs); font-weight: 600; color: var(--text-3); }
 .gg__toc-group:first-child { padding-top: 0; }
@@ -142,13 +142,12 @@ function jump(id: string) { root.value?.querySelector('#gg-' + id)?.scrollIntoVi
 .gg__note svg { flex: none; margin-top: 2px; }
 
 /* 上线流程：四步横排，当前所在步骤用强调色描边 */
-.gg__steps { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-3); }
+.gg__steps { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: var(--space-3); }
 .gg__steps li { display: grid; gap: var(--space-2); align-content: start; padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-2); }
 .gg__steps li.is-current { border-color: var(--accent); background: var(--accent-soft); }
 .gg__steps li.is-current .gg__n { background: var(--accent); color: var(--accent-contrast); }
 .gg__step-head { display: flex; align-items: center; gap: var(--space-2); }
 .gg__steps p { font-size: var(--text-sm); color: var(--text-2); line-height: 1.5; }
-@media (max-width: 1400px) { .gg__steps { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
 /* 处理链路：编号竖向时间线，与请求详情的尝试时间线同一形式 */
 .gg__tl { margin: 0; padding: 0; list-style: none; display: grid; }
@@ -159,19 +158,21 @@ function jump(id: string) { root.value?.querySelector('#gg-' + id)?.scrollIntoVi
 .gg__tl p { font-size: var(--text-sm); color: var(--text-2); line-height: 1.5; }
 
 /* 配置说明：左侧为配置弹窗中的名称，右侧解释 */
-.gg__dl { margin: 0; display: grid; grid-template-columns: 180px minmax(0, 1fr); }
+.gg__dl { margin: 0; display: grid; grid-template-columns: 150px minmax(0, 1fr); }
+@container (max-width: 560px) { .gg__dl { grid-template-columns: minmax(0, 1fr); } .gg__dl dd { padding-top: 0; border-top: 0; } }
 .gg__dl dt, .gg__dl dd { margin: 0; padding: var(--space-3) 0; border-top: 1px solid var(--line); }
 .gg__dl dt:first-of-type, .gg__dl dt:first-of-type + dd { border-top: 0; padding-top: 0; }
 .gg__dl dt { padding-right: var(--space-4); font-weight: 600; color: var(--text); }
 .gg__dl dd { font-size: var(--text-sm); color: var(--text-2); line-height: 1.6; }
 
-.gg__chain { margin: 0; padding: 0; list-style: none; display: flex; align-items: stretch; gap: var(--space-2); }
+.gg__chain { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; align-items: stretch; gap: var(--space-2); }
+.gg__chain li { min-width: 140px; }
 .gg__chain li { flex: 1; display: flex; align-items: stretch; gap: var(--space-2); min-width: 0; }
 .gg__chain li > div { flex: 1; display: grid; gap: 2px; align-content: start; min-width: 0; padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); background: var(--surface-2); }
 .gg__chain span { font-size: var(--text-xs); color: var(--text-3); }
 .gg__arrow { flex: none; align-self: center; color: var(--text-3); }
 
-.gg__tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
+.gg__tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: var(--space-3); }
 .gg__tile { display: grid; gap: var(--space-2); align-content: start; padding: var(--space-3) var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-md); }
 .gg__tile p, .gg__text { font-size: var(--text-sm); color: var(--text-2); line-height: 1.6; }
 

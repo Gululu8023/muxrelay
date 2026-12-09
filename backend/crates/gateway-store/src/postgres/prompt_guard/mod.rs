@@ -9,12 +9,17 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row, types::Json};
 
+mod disposition;
+
+type RuleStatsCache = std::collections::BTreeMap<Option<String>, (std::time::Instant, Value)>;
+
 #[derive(Clone)]
 pub struct PgPromptGuardStore {
     pool: PgPool,
     profiles: std::sync::Arc<
         tokio::sync::Mutex<std::collections::BTreeMap<Option<String>, ProfileSnapshot>>,
     >,
+    rule_stats: std::sync::Arc<tokio::sync::Mutex<RuleStatsCache>>,
 }
 
 struct ProfileSnapshot {
@@ -28,6 +33,7 @@ impl PgPromptGuardStore {
         Self {
             pool,
             profiles: Default::default(),
+            rule_stats: Default::default(),
         }
     }
 }
@@ -192,6 +198,16 @@ async fn transition_in_transaction(
 
 #[async_trait]
 impl PromptGuardStore for PgPromptGuardStore {
+    async fn dispose(
+        &self,
+        context: &MutationContext,
+        input: GuardDisposition,
+    ) -> Result<(), AdminError> {
+        self.dispose_records(context, input).await
+    }
+    async fn disposition_history(&self, request_id: &str) -> Result<Value, AdminError> {
+        self.record_history(request_id).await
+    }
     async fn rules(&self) -> Result<RuleSnapshot, AdminError> {
         let (revision, Json(rules)) = sqlx::query_as::<_, (i64, Json<Vec<GuardRule>>)>(
             "select revision, coalesce((select jsonb_agg(rule_json order by id) from prompt_guard_candidates where status = 'published'), '[]'::jsonb) from prompt_guard_rule_revision where id = 1")
@@ -223,6 +239,16 @@ impl PromptGuardStore for PgPromptGuardStore {
         .execute(&mut *tx)
         .await
         .map_err(unavailable)?;
+        if incident.code == "conversation_locked" {
+            // 只关联已有事件，重试不会重新写锁、延长有效期或增加学习证据。
+            sqlx::query("insert into prompt_guard_incidents(request_id, client_key_id, protocol, model, code, parent_request_id)
+                select $1,$2,$3,$4,$5,request_id from prompt_guard_locks
+                where client_key_id=$2 and protocol=$3 and scope=any($6) and expires_at>now() and request_id<>$1
+                order by expires_at desc, id desc limit 1 on conflict(request_id) do nothing")
+                .bind(&incident.request_id).bind(&incident.client_key_id).bind(&incident.protocol).bind(&incident.model)
+                .bind(&incident.code).bind(&incident.lock_scopes).execute(&mut *tx).await.map_err(unavailable)?;
+            return tx.commit().await.map_err(unavailable);
+        }
         let inserted = sqlx::query("insert into prompt_guard_incidents(request_id, client_key_id, protocol, model, code) values($1,$2,$3,$4,$5) on conflict(request_id) do nothing")
             .bind(&incident.request_id).bind(&incident.client_key_id).bind(&incident.protocol).bind(&incident.model).bind(&incident.code)
             .execute(&mut *tx).await.map_err(unavailable)?.rows_affected() != 0;
@@ -247,12 +273,37 @@ impl PromptGuardStore for PgPromptGuardStore {
                 .map_err(unavailable)?;
             }
             if let Some(hours) = lock_hours {
+                let session = incident
+                    .lock_scopes
+                    .iter()
+                    .any(|scope| scope.starts_with("session:"));
+                let prompt = incident
+                    .lock_scopes
+                    .iter()
+                    .any(|scope| scope.starts_with("prompt:"));
+                let scope = if session && prompt {
+                    "session_and_prompt"
+                } else if session {
+                    "session"
+                } else {
+                    "prompt"
+                };
+                sqlx::query("update prompt_guard_incidents set lock_scope=$2 where request_id=$1")
+                    .bind(&incident.request_id)
+                    .bind(scope)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(unavailable)?;
                 for scope in &incident.lock_scopes {
                     sqlx::query("insert into prompt_guard_locks(client_key_id, protocol, scope, request_id, expires_at) values($1,$2,$3,$4,now() + $5 * interval '1 hour')
                         on conflict(client_key_id, protocol, scope) do update set request_id = excluded.request_id, revision = prompt_guard_locks.revision + 1, expires_at = greatest(prompt_guard_locks.expires_at, excluded.expires_at)")
                         .bind(&incident.client_key_id).bind(&incident.protocol).bind(scope).bind(&incident.request_id).bind(i64::from(hours))
                         .execute(&mut *tx).await.map_err(unavailable)?;
                 }
+                // 重放锁可能延续更长的旧期限，事件展示使用实际写入后的截止时间。
+                sqlx::query("update prompt_guard_incidents set lock_expires_at=(select max(expires_at) from prompt_guard_locks where request_id=$1 and client_key_id=$2 and protocol=$3) where request_id=$1")
+                    .bind(&incident.request_id).bind(&incident.client_key_id).bind(&incident.protocol)
+                    .execute(&mut *tx).await.map_err(unavailable)?;
             }
         }
         tx.commit().await.map_err(unavailable)
@@ -359,6 +410,7 @@ impl PromptGuardStore for PgPromptGuardStore {
     async fn profiles(&self, query: GuardListQuery) -> Result<Value, AdminError> {
         query.validate()?;
         // 只汇总根请求事实，不因历史/工具文本命中给密钥记违规，也不自动封禁密钥。
+        // 规则拦截与限制拦截分开计数：后续请求被既有限制拦下不是新的违规；模型拒答不证明违反上游策略，单独计数。
         let (mut items, total, observed_at) = {
             // 协议校验把缓存限制为三个目录；同一快照复用完整 30 日聚合，翻页不重扫请求事实。
             // 锁覆盖首轮查询，避免多个分页请求同时重建；会话锁仍由独立实时查询读取。
@@ -369,15 +421,17 @@ impl PromptGuardStore for PgPromptGuardStore {
                 let observed_at = chrono::Utc::now();
                 let row = sqlx::query("with profiles as (
                     select client_api_key_ref as key, protocol, count(*)::bigint as requests,
-                        count(*) filter(where prompt_guard_action='block')::bigint as blocked,
+                        count(*) filter(where prompt_guard_action='block' and prompt_guard_summary->>'reasonCode' is distinct from 'prompt_guard_conversation_locked')::bigint as rule_blocked,
+                        count(*) filter(where prompt_guard_action='block' and prompt_guard_summary->>'reasonCode'='prompt_guard_conversation_locked')::bigint as restriction_blocked,
                         count(*) filter(where prompt_guard_action='warn')::bigint as warned,
-                        count(*) filter(where prompt_guard_summary->'upstreamPolicy' is not null and prompt_guard_summary->'upstreamPolicy' <> 'null'::jsonb)::bigint as upstream_rejections,
-                        count(*) filter(where prompt_guard_summary->'upstreamPolicy'->>'code'='cyber_policy')::bigint as cyber_policy_rejections,
-                        max(prompt_guard_decision_score)::bigint as maximum_score, max(started_at) as last_seen_at
+                        count(*) filter(where prompt_guard_summary->'upstreamPolicy'->>'code' in ('cyber_policy', 'content_policy_violation'))::bigint as policy_rejections,
+                        count(*) filter(where prompt_guard_summary->'upstreamPolicy'->>'code'='refusal')::bigint as refusals,
+                        max(prompt_guard_decision_score)::bigint as maximum_score,
+                        max(started_at) filter(where prompt_guard_action in ('block', 'warn') or prompt_guard_summary->'upstreamPolicy'->>'code' is not null) as last_triggered_at
                     from model_request_observations where started_at >= $2::timestamptz - interval '30 days' and started_at < $2
                         and outcome <> 'running' and prompt_guard_action <> 'disabled'
                         and ($1::text is null or protocol=$1) group by client_api_key_ref, protocol)
-                    select coalesce(jsonb_agg(to_jsonb(profiles) order by upstream_rejections desc, blocked desc, last_seen_at desc, key, protocol), '[]'::jsonb) as items from profiles")
+                    select coalesce(jsonb_agg(to_jsonb(profiles) order by policy_rejections desc, rule_blocked desc, last_triggered_at desc nulls last, key, protocol), '[]'::jsonb) as items from profiles")
                     .bind(&query.protocol).bind(observed_at).fetch_one(&self.pool).await.map_err(unavailable)?;
                 let items =
                     serde_json::from_value(row.try_get::<Value, _>("items").map_err(unavailable)?)
@@ -430,13 +484,54 @@ impl PromptGuardStore for PgPromptGuardStore {
         )
     }
 
+    async fn rule_stats(&self, query: GuardRuleStatsQuery) -> Result<Value, AdminError> {
+        query.validate()?;
+        // 与画像相同，按协议缓存 60 秒，规则页翻页和筛选不重复展开命中数组。
+        // 每个请求对同一规则只计一次；拦截指最终处置为 block，观察指观察模式下拟告警或拟拦截。
+        let mut cache = self.rule_stats.lock().await;
+        if let Some((stored_at, body)) = cache.get(&query.protocol)
+            && stored_at.elapsed() < std::time::Duration::from_secs(60)
+        {
+            return Ok(body.clone());
+        }
+        let observed_at = chrono::Utc::now();
+        let row = sqlx::query("select coalesce(jsonb_agg(jsonb_build_object('ruleId', rule_id, 'hits', hits, 'blocked', blocked, 'observed', observed) order by hits desc, rule_id), '[]'::jsonb) as items from (
+                select hit->>'ruleId' as rule_id, count(distinct o.id)::bigint as hits,
+                    count(distinct o.id) filter(where o.prompt_guard_action='block')::bigint as blocked,
+                    count(distinct o.id) filter(where o.prompt_guard_mode='observe' and o.prompt_guard_summary->>'wouldAction' in ('warn', 'block'))::bigint as observed
+                from model_request_observations o cross join lateral jsonb_array_elements(o.prompt_guard_summary->'hits') hit
+                where o.started_at >= $2::timestamptz - interval '24 hours' and o.started_at < $2
+                    and o.outcome <> 'running' and o.prompt_guard_summary is not null and o.prompt_guard_action <> 'disabled'
+                    and ($1::text is null or o.protocol=$1)
+                group by 1) stats")
+            .bind(&query.protocol)
+            .bind(observed_at)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(unavailable)?;
+        let body = json!({"items": row.try_get::<Value, _>("items").map_err(unavailable)?, "windowHours": 24, "observedAt": observed_at});
+        cache.insert(
+            query.protocol.clone(),
+            (std::time::Instant::now(), body.clone()),
+        );
+        Ok(body)
+    }
+
     async fn locks(&self, query: GuardListQuery) -> Result<Value, AdminError> {
         query.validate()?;
         // 一次拒绝的会话锁和指纹锁合并为一行；总数和分页使用同一快照，解除仍覆盖整次事件。
         let row = sqlx::query("with incidents as materialized (
-                select distinct on (client_key_id, protocol, request_id) id, revision, client_key_id, protocol, request_id, expires_at
-                from prompt_guard_locks where expires_at > now() and ($1::text is null or protocol=$1)
-                order by client_key_id, protocol, request_id, expires_at desc, id desc),
+                select distinct on (l.client_key_id, l.protocol, l.request_id) l.id, l.revision, l.client_key_id, l.protocol, l.request_id, l.expires_at,
+                    coalesce(d.revision, 0) as review_revision,
+                    case when bool_or(l.scope like 'session:%') over(partition by l.client_key_id,l.protocol,l.request_id)
+                              and bool_or(l.scope like 'prompt:%') over(partition by l.client_key_id,l.protocol,l.request_id) then 'session_and_prompt'
+                         when bool_or(l.scope like 'session:%') over(partition by l.client_key_id,l.protocol,l.request_id) then 'session' else 'prompt' end as scope,
+                    i.observed_at as locked_at, coalesce(i.code, 'unknown') as code,
+                    exists(select 1 from model_request_observations m where m.id=l.request_id and m.outcome<>'running' and m.prompt_guard_summary is not null and m.prompt_guard_action<>'disabled') as record_available
+                from prompt_guard_locks l left join prompt_guard_incidents i on i.request_id=l.request_id
+                    left join prompt_guard_dispositions d on d.request_id=l.request_id
+                where l.expires_at > now() and ($1::text is null or l.protocol=$1)
+                order by l.client_key_id, l.protocol, l.request_id, l.expires_at desc, l.id desc),
             page_ids as (select * from incidents order by expires_at desc, id desc limit $2 offset $3),
             page as (select p.*, k.name as client_key_name from page_ids p left join client_api_keys k on k.id=p.client_key_id)
             select (select count(*) from incidents) as total,
@@ -479,6 +574,8 @@ impl PromptGuardStore for PgPromptGuardStore {
         if changed == 0 {
             return Err(AdminError::conflict("会话锁已变化或已解除，请刷新"));
         }
+        sqlx::query("update prompt_guard_incidents set released_at=now() where request_id=(select request_id from prompt_guard_locks where id=$1)")
+            .bind(id).execute(&mut *tx).await.map_err(unavailable)?;
         audit(
             &mut tx,
             context,

@@ -905,7 +905,7 @@ async fn obsolete_projection_versions_rebuild_from_source_without_double_countin
     let rebuilt = repo.usage_summary(range, Default::default()).await.unwrap();
     assert_eq!(rebuilt.requests.request_count, 2);
     assert_eq!(rebuilt.requests.total_tokens, 360);
-    assert_eq!(rebuilt.analytics.schema_version, 2);
+    assert_eq!(rebuilt.analytics.schema_version, 3);
     assert_eq!(rebuilt.analytics.histogram_version, 1);
     database.close().await;
 }

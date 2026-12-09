@@ -43,6 +43,15 @@ a:hover { text-decoration: underline; }
 .os-track--y:hover .os-thumb, .os-track--y.is-drag .os-thumb { width: 8px; }
 .os-track--x:hover .os-thumb, .os-track--x.is-drag .os-thumb { height: 8px; }
 
+/* 悬停提示（ui/hoverTip.ts 接管原生 title）：与 UPopover 同一套表面、描边与阴影，紧凑单行；不接收指针，免得挡住触发元素 */
+.u-tip {
+  position: fixed; top: 0; left: 0; z-index: 10001; max-width: min(360px, calc(100vw - 16px)); padding: 5px 9px; pointer-events: none;
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-sm); box-shadow: var(--shadow-2);
+  color: var(--text); font-size: var(--text-sm); line-height: 1.45; white-space: pre-line; overflow-wrap: anywhere;
+  visibility: hidden; opacity: 0; transition: opacity var(--dur-fast) var(--ease);
+}
+.u-tip.is-on { visibility: visible; opacity: 1; }
+
 .sr-only {
   position: absolute; width: 1px; height: 1px; overflow: hidden;
   clip: rect(0 0 0 0); white-space: nowrap;

@@ -1,48 +1,70 @@
 <script setup lang="ts">
-import { computed, ref, watch, onScopeDispose } from 'vue'
+import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { Ban, Eye, Play, ShieldCheck, ShieldX, TriangleAlert } from '@lucide/vue'
-import { UButton, UCard, UField, UNotice, UOverview, UProgress, USelect, UTable, UValue } from '@/ui'
+import { Ban, Eye, ShieldCheck, ShieldX, TriangleAlert } from '@lucide/vue'
+import { UButton, UCard, UNotice, UOverview, UProgress, UTable, UValue } from '@/ui'
 import type { TableColumn } from '@/ui'
-import { evaluateGuard, getGuardRecords, getGuardRecordPage } from '@/api/modules/guard'
-import type { GuardAssessment } from '@/api/modules/guard'
+import { getGuardRecords, getGuardRecordPage, getGuardLocks, getGuardProfiles } from '@/api/modules/guard'
 import { useRemoteData } from '@/composables/useRemoteData'
-import { operationError } from '@/utils/errors'
-import { formatNumber, t } from '@/i18n'
-import { actionLabel, actionTone, useGuardState } from './state'
+import { formatDate, formatNumber, t } from '@/i18n'
+import { actionLabel, actionTone, useGuardState, guardCategoryLabel, restrictionPaused } from './state'
 import StatusText from '@/domain/shared/StatusText.vue'
 import CardRow from '@/patterns/CardRow.vue'
+import GuardRecordDialog from './GuardRecordDialog.vue'
+import AttentionBar from '@/domain/dashboard/AttentionBar.vue'
+import type { AttentionItem } from '@/domain/dashboard/AttentionBar.vue'
 import ProviderMark from '@/domain/shared/ProviderMark.vue'
 import { fmtRelative, fmtClock } from '@/utils/format'
 const emit = defineEmits<{ config: [group?: 'local' | 'review' | 'lock' | 'learning'] }>()
 const state = useGuardState(), settings = state.data
 const router = useRouter()
-function showMissing() {
-  const range = data.value?.range
-  if (range) void router.replace({ path: '/guard', query: { tab: 'records', action: 'missing', start: range.start, end: range.end } })
-}
+// 概览上的入口都是下钻：push 进入列表，浏览器后退回到概览。
+function showPending() { void router.push({ path: '/guard', query: { tab: 'events', processingStatus: 'pending' } }) }
+function showRestrictions() { void router.push({ path: '/guard', query: { tab: 'events', restriction: 'active' } }) }
+function showTriggered() { void router.push({ path: '/guard', query: { tab: 'records', action: 'triggered', start: data.value?.range.start, end: data.value?.range.end } }) }
+function showKey(key: string, action?: string) { void router.push({ path: '/guard', query: { tab: 'records', clientKeyId: key, action } }) }
+function showProfile(key: string, protocol: string, action?: string) { if (data.value) void router.push({ path: '/guard', query: { tab: 'records', clientKeyId: key, protocol, action, ...data.value.profileRange } }) }
 const { data, loading, error } = useRemoteData(async signal => {
   // 所有卡片共用同一平台范围和请求时间锚点，图表不从最近几条记录推算。
   const query = state.query.value, options = { signal, silent: true }
-  const [summary, recent] = await Promise.all([
+  const [summary, recent, pending, locks, profiles] = await Promise.all([
     getGuardRecords({ ...query, page: 1, pageSize: 1, includeCharts: true }, options),
     getGuardRecordPage({ ...query, page: 1, pageSize: 5, action: 'triggered' }, options),
+    getGuardRecordPage({ ...query, page: 1, pageSize: 1, eventsOnly: true, processingStatus: 'pending' }, options),
+    getGuardLocks({ page: 1, pageSize: 1, protocol: query.protocol }, options),
+    // 密钥统计固定展示风险最高的前 10 个，概览只负责发现问题，不分页。
+    getGuardProfiles({ page: 1, pageSize: 10, protocol: query.protocol }, options),
   ])
-  return { summary, recent, range: query }
+  // 数字下钻沿用服务端统计快照的 30 天窗口；Key 名链接仍只限定 Key，不修改全局平台范围。
+  const profileRange = { start: new Date(Date.parse(profiles.observedAt) - profiles.windowDays * 86400000).toISOString(), end: profiles.observedAt }
+  return { summary, recent, pending: pending.total, restrictions: locks.total, profiles: profiles.items, range: query, profileRange }
 }, { cache: 'guard.overview', key: () => state.query.value.protocol })
+// 审查健康与仪表盘“需要处理”同一形式：只在有异常时出现，每项是带筛选的下钻链接（RouterLink 默认 push）。
+const health = computed<AttentionItem[]>(() => {
+  const summary = data.value?.summary.summary
+  if (!summary) return []
+  const to = (action: string) => ({ path: '/guard', query: { tab: 'records', action, start: data.value?.range.start, end: data.value?.range.end } })
+  return [
+    { key: 'unavailable', label: t('console.guard.health.items.unavailable'), count: summary.unavailable, tone: 'danger' as const, to: to('unavailable') },
+    { key: 'coverage', label: t('console.guard.health.items.coverage'), count: summary.coverageError, tone: 'warn' as const, to: to('coverage_error') },
+    { key: 'review', label: t('console.guard.health.items.review'), count: summary.reviewFailures, tone: 'warn' as const, to: to('review_failure') },
+    { key: 'missing', label: t('console.guard.health.items.missing'), count: summary.missing, tone: 'info' as const, to: to('missing') },
+  ].filter(item => item.count > 0)
+})
 const kpis = computed(() => [
   { key: 'total', icon: ShieldCheck, tone: 'accent' as const }, { key: 'blocked', icon: Ban, tone: 'danger' as const },
   { key: 'warned', icon: TriangleAlert, tone: 'warn' as const }, { key: 'observedHits', icon: Eye, tone: 'info' as const },
-  { key: 'upstreamRejected', icon: ShieldX, tone: 'neutral' as const },
+  // 上游拒绝意味着本地未拦住且累积账号风险，与拦截同属“请求被拒绝”，用 danger；灰色易被误读为停用。
+  { key: 'upstreamRejected', icon: ShieldX, tone: 'danger' as const },
 ].map(item => ({ ...item, label: t('console.guard.metrics.' + item.key), value: data.value ? formatNumber(data.value.summary.summary[item.key as 'total' | 'blocked' | 'warned' | 'observedHits' | 'upstreamRejected']) : '—', hint: t('console.guard.last24Hours') })))
 const status = computed(() => {
   const config = settings.value?.config
   if (!config) return []
   return [
-    { key: 'local' as const, label: t('console.guard.groups.local'), value: !config.enabled ? t('console.guard.v6744b4c6a9') : t('console.guard.mode.' + config.mode), detail: t('console.guard.fields.threshold') + ' ' + config.threshold + ' · ' + (config.strictTerminalEnabled ? t('console.guard.va5d9b148b7') + config.strictThreshold : t('console.guard.v02d64268ef')), off: !config.enabled },
-    { key: 'review' as const, label: t('console.guard.groups.review'), value: config.reviewEnabled ? config.scope === 'all' ? t('console.guard.scope.all') : t('console.guard.scope.local_candidates') : t('console.guard.v6744b4c6a9'), detail: config.reviewEnabled ? (config.reviewRequestMode === 'chat_completions' ? 'Chat Completions' : 'Moderations') + ' · ' + config.reviewModel : t('console.guard.va63c8b459b'), off: !config.reviewEnabled },
-    { key: 'lock' as const, label: t('console.guard.groups.lock'), value: t(config.conversationLockEnabled ? 'console.enabled' : 'console.disabled'), detail: config.conversationLockEnabled ? t('console.guard.lockHours', { hours: config.conversationLockTtlHours }) : t('console.guard.vb9314a8f11'), off: !config.conversationLockEnabled },
-    { key: 'learning' as const, label: t('console.guard.groups.learning'), value: t(config.learningEnabled ? 'console.enabled' : 'console.disabled'), detail: t('console.guard.vc3648a9001'), off: !config.learningEnabled },
+    { key: 'local' as const, label: t('console.guard.groups.local'), value: !config.enabled ? t('console.guard.v6744b4c6a9') : t('console.guard.mode.' + config.mode), detail: t('console.guard.fields.threshold') + ' ' + config.threshold + ' · ' + (config.strictTerminalEnabled ? t('console.guard.va5d9b148b7') + config.strictThreshold : t('console.guard.v02d64268ef')), tone: !config.enabled ? 'danger' as const : config.mode === 'observe' ? 'warn' as const : 'ok' as const },
+    { key: 'review' as const, label: t('console.guard.groups.review'), value: config.reviewEnabled ? config.scope === 'all' ? t('console.guard.scope.all') : t('console.guard.scope.local_candidates') : t('console.guard.v6744b4c6a9'), detail: config.reviewEnabled ? (config.reviewRequestMode === 'chat_completions' ? 'Chat Completions' : 'Moderations') + ' · ' + config.reviewModel : t('console.guard.va63c8b459b'), tone: config.reviewEnabled ? 'ok' as const : 'neutral' as const },
+    { key: 'lock' as const, label: t('console.guard.groups.lock'), value: t(config.conversationLockEnabled ? 'console.enabled' : 'console.disabled'), detail: config.conversationLockEnabled ? t('console.guard.lockHours', { hours: config.conversationLockTtlHours }) : t('console.guard.vb9314a8f11'), tone: config.conversationLockEnabled ? 'ok' as const : 'neutral' as const },
+    { key: 'learning' as const, label: t('console.guard.groups.learning'), value: t(config.learningEnabled ? 'console.enabled' : 'console.disabled'), detail: t('console.guard.vc3648a9001'), tone: config.learningEnabled ? 'ok' as const : 'neutral' as const },
   ]
 })
 const hourly = computed(() => {
@@ -52,9 +74,24 @@ const hourly = computed(() => {
 const categories = computed(() => {
   const rows = data.value?.summary.categories ?? []
   const max = Math.max(1, ...rows.map(item => item.count))
-  return rows.map(item => ({ name: item.category, n: item.count, pct: item.count / max * 100 }))
+  return rows.map(item => ({ name: guardCategoryLabel(item.category), n: item.count, pct: item.count / max * 100 }))
 })
 const recent = computed(() => data.value?.recent.items.map(row => ({ ...row, id: row.requestId })) ?? [])
+// 最近触发就地打开只读详情，可在详情内切换为处置。
+const selected = ref<string | null>(null), position = ref(0)
+function openRecent(id: string) { position.value = recent.value.findIndex(row => row.requestId === id); selected.value = id }
+function moveRecent(offset: number) { const next = recent.value[position.value + offset]; if (next) { position.value += offset; selected.value = next.requestId } }
+const profiles = computed(() => data.value?.profiles.map(row => ({ ...row, id: row.key + '/' + row.protocol })) ?? [])
+// 列宽为基准宽度，合计约 1000px；口径说明放在表头悬停提示中。
+const profileCols = computed<TableColumn[]>(() => [
+  { key: 'key', label: t('console.guard.profileColumns.key'), minWidth: '140px' },
+  { key: 'protocol', label: t('console.guard.profileColumns.protocol'), width: '110px' },
+  ...(['requests', 'rule_blocked', 'restriction_blocked', 'warned', 'policy_rejections', 'refusals'] as const).map(key => ({ key, label: t('console.guard.profileColumns.' + key), hint: t('console.guard.profileHints.' + key), width: key === 'policy_rejections' ? '104px' : '88px', kind: 'number' as const })),
+  { key: 'maximum_score', label: t('console.guard.profileColumns.maximum_score'), width: '72px', kind: 'number' },
+  { key: 'last_triggered_at', label: t('console.guard.profileColumns.last_triggered_at'), width: '100px', kind: 'time' },
+])
+// 数字下钻到“该密钥 + 对应处置”的日志；限制拦截与拒答没有对应的处置筛选，只按密钥筛选。
+const profileAction: Record<string, string | undefined> = { rule_blocked: 'block', warned: 'warn' }
 const recentCols = computed<TableColumn[]>(() => [
   { key: 'startedAt', label: t('console.requests.columns.time'), width: '110px', kind: 'time' },
   { key: 'key', label: t('console.requests.dimensions.apiKey'), width: '18%' },
@@ -62,54 +99,29 @@ const recentCols = computed<TableColumn[]>(() => [
   { key: 'category', label: t('console.guard.ruleFields.category'), width: '16%' },
   { key: 'action', label: t('console.guard.recentColumns.action'), width: '150px' },
 ])
-const sample = ref(''), origin = ref('current_user'), result = ref<GuardAssessment | null>(null), evaluating = ref(false), evaluationError = ref('')
-let controller: AbortController | undefined
-// 结论属于提交时的样例和规则；编辑输入或刷新规则后不再展示旧结论。
-watch([sample, origin, state.asOf], () => { controller?.abort(); result.value = null; evaluating.value = false; evaluationError.value = '' })
-onScopeDispose(() => { controller?.abort(); sample.value = ''; result.value = null })
-async function run() {
-  if (evaluating.value) return
-  if (!sample.value || new TextEncoder().encode(sample.value).length > 262144) { evaluationError.value = t('console.guard.sampleLimit'); return }
-  controller?.abort(); controller = new AbortController(); const signal = controller.signal
-  evaluating.value = true; evaluationError.value = ''; result.value = null
-  try {
-    // 服务端执行生产本地规则；试运行不保存样例，不调用外部复审，也不伪造关键词评分。
-    const value = await evaluateGuard({ text: sample.value, origin: origin.value }, { signal, silent: true })
-    if (!signal.aborted) result.value = value
-  } catch (cause) { if (!signal.aborted) evaluationError.value = operationError(cause) }
-  finally { if (!signal.aborted) evaluating.value = false }
-}
 </script>
 <template>
   <div class="go">
     <UNotice v-if="error" tone="danger">{{ error }}</UNotice>
-    <!-- 结果未知 = 请求没有落下审查摘要（覆盖缺口，正常应接近 0）。附在审查总数旁作为可点击的补充说明，
-         与总数一起读；不用全宽告警条，避免没有直接可做的操作却占据页面首屏 -->
+    <AttentionBar :items="health" :title="t('console.guard.health.title')" />
+    <!-- 请求统计使用近 24 小时，人工待办与当前限制独立读取完整保留范围。 -->
     <UOverview :items="kpis">
       <template #hint="{ item }">
         {{ item.hint }}
-        <button v-if="item.key === 'total' && data?.summary.summary.missing" type="button" class="go__missing" @click="showMissing">{{ t('console.guard.missingCount', { count: formatNumber(data.summary.summary.missing) }) }}</button>
+        <button v-if="item.key === 'total' && data?.pending" type="button" class="go__missing" @click="showPending">{{ t('guardWorkflow.pendingCount', { count: formatNumber(data.pending) }) }}</button>
+        <button v-if="item.key === 'total' && data?.restrictions" type="button" class="go__missing" @click="showRestrictions">{{ t(restrictionPaused(settings?.config) ? 'guardWorkflow.pausedCount' : 'guardWorkflow.restrictionCount', { count: formatNumber(data.restrictions) }) }}</button>
       </template>
     </UOverview>
 
-    <CardRow cap cols="repeat(2, minmax(0, 1fr))">
-      <UCard :title="t('console.guard.protection')" :description="t('console.guard.vca1a6d7932')">
+    <CardRow cap cols="minmax(0, 1fr)">
+      <!-- 防护状态：一行四格的紧凑状态条，色点表示是否生效；点击任一格打开对应配置分组 -->
+      <UCard :title="t('console.guard.protection')" :description="t('console.guard.vca1a6d7932')" flush>
         <div class="go__st">
-          <button v-for="s in status" :key="s.key" type="button" :class="{ 'is-off': s.off }" @click="emit('config', s.key)">
-            <span class="faint">{{ s.label }}</span><b>{{ s.value }}</b><span class="faint">{{ s.detail }}</span>
+          <button v-for="s in status" :key="s.key" type="button" @click="emit('config', s.key)">
+            <span class="go__st-label">{{ s.label }}</span>
+            <StatusText :tone="s.tone">{{ s.value }}</StatusText>
+            <span class="go__st-detail" :title="s.detail">{{ s.detail }}</span>
           </button>
-        </div>
-      </UCard>
-
-      <UCard :title="t('console.guard.v10a2795012')" :description="t('console.guard.v1ce7d54572')">
-        <template #actions><UButton variant="primary" size="sm" :disabled="!sample.trim() || evaluating" @click="run" :loading="evaluating"><template #icon><Play :size="13" /></template>{{ t('console.guard.run') }}</UButton></template>
-        <UField :label="t('console.guard.originLabel')" width="sm"><USelect v-model="origin" :aria-label="t('console.guard.originLabel')" :options="[{ label: t('console.guard.origin.current_user'), value: 'current_user' }, { label: t('console.guard.origin.system'), value: 'system' }, { label: t('console.guard.origin.history'), value: 'history' }, { label: t('console.guard.origin.tool_output'), value: 'tool_output' }]" /></UField>
-        <UField :label="t('console.guard.v570ea553d3')" class="go__f" :hint="t('console.guard.vb0f0cb67c3')"><textarea v-model="sample" rows="4" maxlength="262144" class="mono go__area" :aria-label="t('console.guard.v570ea553d3')" /></UField>
-        <UNotice v-if="evaluationError" tone="danger">{{ evaluationError }}</UNotice>
-        <div v-if="result" class="go__res">
-          <div class="go__rh"><StatusText :tone="actionTone[result.action]">{{ actionLabel(result.action) }}</StatusText><span v-if="result.mode === 'observe' && result.wouldAction !== 'allow'" class="faint">{{ t('console.guard.veaad0dfcd1') }}{{ actionLabel(result.wouldAction) }}</span><span class="mono">{{ t('console.guard.v2488930c4f') }} {{ result.decisionScore }}</span><span class="faint">{{ t('console.guard.v4ce4c98eb2') }} {{ t('console.guard.coverage.' + result.coverage) }}</span></div>
-          <p v-if="!result.hits.length" class="faint">{{ t('console.guard.vafdf9f6481') }}</p>
-          <ul v-else><li v-for="h in result.hits" :key="h.ruleId"><b>{{ h.ruleId }}</b><span class="mono faint">{{ h.category }}</span><span class="mono">{{ t('console.guard.ruleFields.weight') }} {{ h.effectiveWeight }}</span></li></ul>
         </div>
       </UCard>
     </CardRow>
@@ -132,15 +144,27 @@ async function run() {
     </CardRow>
 
     <UCard :title="t('console.guard.recent')" :description="t('console.guard.va92116f8d0')" flush>
-      <UTable :columns="recentCols" :rows="recent" :loading="loading" :interactive="false">
+      <template #actions><UButton size="sm" @click="showTriggered">{{ t('console.viewAll') }}</UButton></template>
+      <UTable :columns="recentCols" :rows="recent" :loading="loading" @row-click="row => openRecent(row.requestId)">
         <template #cell-startedAt="{ row }"><span class="faint">{{ fmtRelative(Date.parse(row.startedAt)) }}</span></template>
         <template #cell-key="{ row }">{{ row.clientKeyName ?? row.clientKeyId }}</template>
-        <template #cell-protocol="{ row }"><div class="go__m"><ProviderMark :provider="row.protocol ?? 'unknown'" :label="false" /><span class="mono">{{ row.model }}</span></div></template>
-        <template #cell-category="{ row }"><UValue :value="row.assessment?.categoryNames.join(', ') ?? null" :unknown-hint="t('console.guard.v692bf9768a')" /></template>
+        <template #cell-protocol="{ row }"><div class="go__m"><ProviderMark :provider="row.protocol ?? 'unknown'" :label="false" :size="14" bare /><span class="mono">{{ row.model }}</span></div></template>
+        <template #cell-category="{ row }"><UValue :value="row.assessment?.categoryNames.map(guardCategoryLabel).join(', ') || null" :unknown-hint="t('console.guard.v692bf9768a')" /></template>
         <template #cell-action="{ row }"><StatusText :tone="actionTone[row.assessment?.action ?? 'missing']">{{ actionLabel(row.assessment?.action) }}</StatusText><span v-if="row.assessment?.mode === 'observe' && row.assessment.wouldAction !== 'allow'" class="faint go__w">{{ t('console.guard.v0c544fef08') }}{{ actionLabel(row.assessment?.wouldAction) }}</span></template>
       </UTable>
     </UCard>
+    <UCard :title="t('console.guard.tabs.profiles')" :description="t('console.guard.profilesHint')" flush>
+      <UTable :columns="profileCols" :rows="profiles" :loading="loading" :interactive="false">
+        <template #cell-key="{ row }"><UButton size="sm" variant="ghost" @click="showKey(row.key)">{{ row.client_key_name ?? row.key }}</UButton></template>
+        <template #cell-protocol="{ row }"><ProviderMark :provider="row.protocol" /></template>
+        <template v-for="key in (['requests', 'rule_blocked', 'restriction_blocked', 'warned', 'policy_rejections', 'refusals'] as const)" :key="key" #[`cell-${key}`]="{ row }"><button v-if="row[key]" type="button" class="go__num mono" @click="showProfile(row.key, row.protocol, profileAction[key])">{{ formatNumber(row[key]) }}</button><span v-else class="mono faint">0</span></template>
+        <template #cell-maximum_score="{ row }"><UValue :value="row.maximum_score" /></template>
+        <template #cell-last_triggered_at="{ row }"><span v-if="row.last_triggered_at" :title="formatDate(row.last_triggered_at)">{{ fmtRelative(Date.parse(row.last_triggered_at)) }}</span><span v-else class="faint">—</span></template>
+        <template #empty><p class="faint go__empty">{{ t('console.guard.noProfiles') }}</p></template>
+      </UTable>
+    </UCard>
     <p class="faint go__ms">{{ t('console.guard.v654955ab03') }} {{ data?.summary.summary.averageLocalMs == null ? '—' : formatNumber(data.summary.summary.averageLocalMs) + ' ms' }}</p>
+    <GuardRecordDialog :request-id="selected" :index="Math.max(0, position)" :total="recent.length" read-only @close="selected = null" @prev="moveRecent(-1)" @next="moveRecent(1)" @saved="state.refreshRange()" />
   </div>
 </template>
 
@@ -156,22 +180,18 @@ async function run() {
 .go__legend { display: flex; gap: var(--space-4); margin-top: var(--space-3); font-size: var(--text-xs); }
 .go__legend span { display: inline-flex; align-items: center; gap: 6px; }
 .go__legend i { width: 8px; height: 8px; border-radius: 2px; }
-.go__st { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-2); }
-.go__st button { display: grid; gap: 2px; padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); text-align: left; cursor: pointer; color: var(--text); }
-.go__st button:hover { border-color: var(--accent); }
-.go__st button.is-off b { color: var(--text-3); }
-.go__st .faint { font-size: var(--text-xs); }
+/* 1px 间隙露出底色作为分隔线：宽时一行四格，窄时自动折成两行，分隔线始终完整 */
+.go__st { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1px; background: var(--line); border-radius: 0 0 var(--radius-lg) var(--radius-lg); overflow: hidden; }
+.go__st button { display: grid; gap: 4px; align-content: start; min-width: 0; padding: var(--space-3) var(--space-5); border: 0; background: var(--surface); text-align: left; cursor: pointer; color: var(--text); font: inherit; transition: background var(--dur-fast) var(--ease); }
+.go__st button:hover { background: var(--surface-hover); }
+.go__st-label { font-size: var(--text-xs); color: var(--text-3); }
+.go__st-detail { font-size: var(--text-xs); color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .go__cats { margin: 0; padding: 0; list-style: none; display: grid; gap: var(--space-2); }
 .go__cats li { display: grid; grid-template-columns: 140px 1fr 32px; align-items: center; gap: var(--space-3); font-size: var(--text-sm); }
 .go__cats b { text-align: right; }
-.go__f { margin-top: var(--space-3); }
-.go__area { width: 100%; padding: var(--space-3); background: var(--surface); color: var(--text); border: 1px solid var(--line-strong); border-radius: var(--radius-md); font-size: var(--text-xs); resize: vertical; }
-.go__res { margin-top: var(--space-3); padding: var(--space-3); background: var(--surface-2); border-radius: var(--radius-md); display: grid; gap: var(--space-2); font-size: var(--text-sm); }
-.go__rh { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
-.go__res ul { margin: 0; padding: 0; list-style: none; }
-.go__res li { display: flex; gap: var(--space-3); align-items: center; padding: 4px 0; }
-.go__res li .mono:last-child { margin-left: auto; }
-.go__m { display: flex; align-items: center; gap: 8px; }
+.go__m { display: flex; align-items: center; gap: 6px; }
 .go__w { margin-left: 8px; font-size: var(--text-xs); }
 .go__ms { font-size: var(--fs-hint); }
+.go__num { padding: 0; border: 0; background: none; font: inherit; color: var(--text); text-decoration: underline dotted; text-underline-offset: 3px; cursor: pointer; }
+.go__empty { padding: var(--space-4) var(--space-5); }
 </style>

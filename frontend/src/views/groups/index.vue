@@ -168,7 +168,7 @@ const boundSelection = computed(() => [...selection.value.values()].some(group =
           <span><i class="faint">{{ t('console.group.retained') }}</i>{{ formatUsd(row.usage.retainedTotalUsd) }}<small v-if="row.usage.retainedUnknownCount" class="is-warnc" :title="t('console.group.costUnknown', { count: row.usage.retainedUnknownCount })">†</small><small v-if="row.usage.retainedContributionCount" :title="t('console.group.costContributions', { count: row.usage.retainedContributionCount })">‡</small></span>
         </div></template>
         <template #cell-keys="{ row }"><LinkedNamesPopover kind="group" :id="row.id" :count="row.clientKeyCount" :title="t('console.group.boundKeys')" /></template>
-        <template #cell-createdAt="{ row }">{{ formatDate(row.createdAt) }}</template><template #cell-updatedAt="{ row }">{{ formatDate(row.updatedAt) }}</template>
+        <template #cell-createdAt="{ row }"><span class="mono">{{ formatDate(row.createdAt) }}</span></template><template #cell-updatedAt="{ row }"><span class="mono">{{ formatDate(row.updatedAt) }}</span></template>
         <template #cell-actions="{ row }"><div class="row-actions" @click.stop>
           <UIconButton :label="t('console.edit')" size="sm" :tone="ACTION_TONE.edit" @click="form = { open: true, group: row }"><Pencil :size="15" /></UIconButton>
           <UIconButton :label="t(row.enabled ? 'console.disable' : 'console.enable')" size="sm" :tone="ACTION_TONE.toggle" @click="requestAction('toggle', [row])"><Power :size="15" /></UIconButton>

@@ -327,6 +327,7 @@ pub(crate) fn usage_list_record_view(
         .upstream_model_id
         .clone()
         .or_else(|| record.requested_model_id.clone());
+    let cache_write_details = cache_write_details_view(&record.cache_write_details);
     UsageListRecordView {
         above_cost_p95: record.above_cost_p95,
         attempt_count: record.attempt_count,
@@ -374,6 +375,8 @@ pub(crate) fn usage_list_record_view(
         subagent_kind: record.subagent_kind,
         compact: record.compact,
         token_details,
+        ordinary_input_tokens: record.ordinary_input_tokens,
+        cache_write_details,
         billing,
         latency_details: UsageLatencyDetailsView {
             admission_decision_ms: record.admission_decision_ms,
@@ -394,6 +397,7 @@ pub(crate) fn usage_list_record_view(
         first_token_latency_ms: record.first_token_ms,
         latency_ms: record.latency_ms,
         created_at: record.started_at,
+        completed_at: record.completed_at,
         created_at_display,
         client_ip: record.client_ip,
         user_agent: record.user_agent,
@@ -446,6 +450,7 @@ pub(crate) fn usage_record_view(
         .clone()
         .or_else(|| record.requested_model_id.clone());
     let metadata = provider_metadata_fields(record.provider_metadata_json.as_deref());
+    let cache_write_details = cache_write_details_view(&record.cache_write_details);
     UsageRecordView {
         error_origin: record.error_origin().as_str(),
         upstream_error: record
@@ -520,12 +525,15 @@ pub(crate) fn usage_record_view(
         output_tokens: record.output_tokens,
         cached_input_tokens: record.cached_input_tokens,
         cache_write_input_tokens: record.cache_write_input_tokens,
+        ordinary_input_tokens: record.ordinary_input_tokens,
+        cache_write_details,
         reasoning_output_tokens: record.reasoning_output_tokens,
         image_input_tokens: record.image_input_tokens,
         image_output_tokens: record.image_output_tokens,
         message,
         metadata,
         created_at: record.started_at,
+        completed_at: record.completed_at,
         created_at_display: time.datetime(&record.started_at),
         client_ip: record.client_ip,
         user_agent: record.user_agent,
@@ -546,6 +554,18 @@ pub(crate) fn usage_record_view(
         latency_ms_display: latency_display,
         logical_outcome: outcome,
     }
+}
+
+pub(crate) fn cache_write_details_view(
+    details: &[domain::CacheWriteDetail],
+) -> Vec<CacheWriteDetailView> {
+    details
+        .iter()
+        .map(|detail| CacheWriteDetailView {
+            ttl_seconds: detail.ttl_seconds,
+            input_tokens: detail.input_tokens,
+        })
+        .collect()
 }
 
 pub(crate) fn provider_metadata_fields(value: Option<&str>) -> BTreeMap<String, Value> {
@@ -806,6 +826,22 @@ pub(crate) fn trend_point_view(
             .first_token_latency_percentiles
             .p95_ms
             .map(|value| value.as_f64()),
+        first_text_p50_ms: point
+            .metrics
+            .first_text_latency_percentiles
+            .p50_ms
+            .map(|value| value.as_f64()),
+        first_text_p95_ms: point
+            .metrics
+            .first_text_latency_percentiles
+            .p95_ms
+            .map(|value| value.as_f64()),
+        first_text_p99_ms: point
+            .metrics
+            .first_text_latency_percentiles
+            .p99_ms
+            .map(|value| value.as_f64()),
+        first_text_count: point.metrics.first_text_latency_count,
         latency_p95_ms: point
             .metrics
             .latency_percentiles
@@ -839,8 +875,8 @@ pub(crate) fn trend_summary_view(
         ],
         TrendKind::Latency => vec![
             TrendSummaryView {
-                metric: TrendMetric::FirstTokenP95Ms,
-                value: display_duration_f64(summary.peak_first_token_p95_ms),
+                metric: TrendMetric::FirstTextP95Ms,
+                value: display_duration_f64(summary.peak_first_text_p95_ms),
                 ratio: None,
             },
             TrendSummaryView {
@@ -1042,6 +1078,7 @@ pub(crate) fn dashboard_view(
         total_billing_usd,
         total_cached_token_rate,
         average_first_token_latency_ms,
+        average_first_text_latency_ms,
         trend,
         health_timeline,
         wire_profiles,
@@ -1168,13 +1205,11 @@ pub(crate) fn dashboard_view(
                     .map_or_else(|| "—".to_owned(), display_rate),
                 today_hit_rate_value: today.observed_cached_token_rate,
                 yesterday_hit_rate_value: yesterday.observed_cached_token_rate,
-                total_hit_rate: if totals.input_tokens == 0 {
-                    "—".to_owned()
-                } else {
-                    display_rate(total_cached_token_rate)
-                },
+                total_hit_rate: total_cached_token_rate
+                    .map_or_else(|| "—".to_owned(), display_rate),
                 total_cached_input_tokens: format_compact_number(totals.cached_input_tokens),
                 average_first_token_latency_ms: display_duration(average_first_token_latency_ms),
+                average_first_text_latency_ms: display_duration(average_first_text_latency_ms),
             },
         },
         trend: trend_view(trend, kind, time),
@@ -1279,6 +1314,19 @@ pub(crate) fn usage_insights_view(
                 .first_token_latency_percentiles
                 .p99_ms
                 .map(|value| value.as_f64()),
+            first_text_p50_ms: point
+                .first_text_latency_percentiles
+                .p50_ms
+                .map(|value| value.as_f64()),
+            first_text_p95_ms: point
+                .first_text_latency_percentiles
+                .p95_ms
+                .map(|value| value.as_f64()),
+            first_text_p99_ms: point
+                .first_text_latency_percentiles
+                .p99_ms
+                .map(|value| value.as_f64()),
+            first_text_count: point.first_text_count,
             output_throughput_p10: point.output_throughput_p10,
             output_throughput_p50: point.output_throughput_p50,
             output_throughput_p90: point.output_throughput_p90,
@@ -1296,6 +1344,8 @@ pub(crate) fn usage_insights_view(
             input_tokens: point.input_tokens,
             output_tokens: point.output_tokens,
             cached_input_tokens: point.cached_input_tokens,
+            cache_write_input_tokens: point.cache_write_input_tokens,
+            reasoning_output_tokens: point.reasoning_output_tokens,
             total_tokens: point.total_tokens,
             estimated_cost: point.estimated_cost.as_ref().map(ToString::to_string),
             standard_cost: point.standard_cost.as_ref().map(ToString::to_string),
@@ -1313,6 +1363,7 @@ pub(crate) fn usage_insights_view(
             cost_percent: value.cost_percent,
             success_points: value.success_points,
             first_token_percent: value.first_token_percent,
+            first_text_percent: value.first_text_percent,
             cache_points: value.cache_points,
         }),
         range_start: range.start,
@@ -1351,6 +1402,22 @@ pub(crate) fn usage_insights_view(
                 .first_token_latency_percentiles
                 .p99_ms
                 .map(|value| value.as_f64()),
+            first_text_p50_ms: insights
+                .performance
+                .first_text_latency_percentiles
+                .p50_ms
+                .map(|value| value.as_f64()),
+            first_text_p95_ms: insights
+                .performance
+                .first_text_latency_percentiles
+                .p95_ms
+                .map(|value| value.as_f64()),
+            first_text_p99_ms: insights
+                .performance
+                .first_text_latency_percentiles
+                .p99_ms
+                .map(|value| value.as_f64()),
+            first_text_count: insights.performance.first_text_count,
             output_throughput_p10: insights.performance.output_throughput_p10,
             output_throughput_p50: insights.performance.output_throughput_p50,
             output_throughput_p90: insights.performance.output_throughput_p90,
@@ -1396,6 +1463,8 @@ pub(crate) fn usage_insights_view(
             input_tokens: insights.cost.input_tokens,
             output_tokens: insights.cost.output_tokens,
             cached_input_tokens: insights.cost.cached_input_tokens,
+            cache_write_input_tokens: insights.cost.cache_write_input_tokens,
+            reasoning_output_tokens: insights.cost.reasoning_output_tokens,
             total_tokens: insights.cost.total_tokens,
             points: cost_points,
             costs: cost_views(&insights.cost.costs),
@@ -1416,7 +1485,9 @@ pub(crate) fn usage_insights_view(
     }
 }
 
-fn token_observation_view(counts: &domain::TokenObservationCounts) -> TokenObservationView {
+pub(crate) fn token_observation_view(
+    counts: &domain::TokenObservationCounts,
+) -> TokenObservationView {
     TokenObservationView {
         input: counts.input,
         output: counts.output,
@@ -1445,6 +1516,12 @@ pub(crate) fn usage_metric_view(
         UsageInsightData::FirstToken(series) => UsageMetricDataView::FirstToken(
             metric_series_view(series, time, metric_latency_view, metric_latency_view),
         ),
+        UsageInsightData::FirstText(series) => UsageMetricDataView::FirstText(metric_series_view(
+            series,
+            time,
+            metric_latency_view,
+            metric_latency_view,
+        )),
         UsageInsightData::Throughput(series) => UsageMetricDataView::Throughput(
             metric_series_view(series, time, metric_throughput_view, metric_throughput_view),
         ),
@@ -1580,9 +1657,12 @@ pub(crate) fn diagnostics_view(
                 request_share: item.request_share,
                 cost_share: item.cost_share,
                 average_first_token_ms: item.average_first_token_ms,
+                average_first_text_ms: item.average_first_text_ms,
+                first_text_count: item.first_text_count,
                 average_latency_ms: item.average_latency_ms,
                 latency_p95_ms: item.latency_p95_ms,
                 first_token_p95_ms: item.first_token_p95_ms,
+                first_text_p95_ms: item.first_text_p95_ms,
                 non_completion_count: item.non_completion_count,
                 non_completion_rate: item.non_completion_rate,
                 retry_count: item.retry_count,

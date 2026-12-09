@@ -1125,6 +1125,7 @@ pub(super) fn cold_response_stream(response: ColdResponse) -> EventStream {
             let metadata_changed = metadata_merge.unwrap_or(false);
             let service_tier_changed = observation_state
                 .observe_upstream_service_tier(decoder.response_service_tier());
+            let usage_changed = observation_state.observe_raw_usage(decoder.raw_usage());
             let terminal_failure = canonical_failure.map(|(error, semantic_output_seen)| {
                 log_canonical_upstream_error(
                     UpstreamErrorLogContext::new(
@@ -1218,6 +1219,7 @@ pub(super) fn cold_response_stream(response: ColdResponse) -> EventStream {
             }
             if (rate_limits_changed
                 || service_tier_changed
+                || usage_changed
                 || timing_changed
                 || metadata_changed
                 || terminal_changed
@@ -1291,6 +1293,8 @@ pub(super) fn cold_response_stream(response: ColdResponse) -> EventStream {
         let timing_signals = decoder.take_timing_signals();
         let service_tier_changed = observation_state
             .observe_upstream_service_tier(decoder.response_service_tier());
+        // EOF 才解码出的最后一帧也可能补全用量和缓存 TTL。
+        let usage_changed = observation_state.observe_raw_usage(decoder.raw_usage());
         let output_timing_changed = observation_state
             .observe_timing_signals(timing_signals, context.timing_started_at());
         let upstream_timing_changed = observation_state
@@ -1348,6 +1352,7 @@ pub(super) fn cold_response_stream(response: ColdResponse) -> EventStream {
                 .await;
         }
         if (service_tier_changed
+            || usage_changed
             || timing_changed
             || rate_limits_changed
             || metadata_changed

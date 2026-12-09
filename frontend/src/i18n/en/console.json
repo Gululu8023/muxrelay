@@ -1,5 +1,7 @@
 {
   "console": {
+    "durations": {"seconds":"{n}s","minutes":"about {n} min","hours":"about {h} h","hoursMinutes":"about {h} h {m} min"},
+    "viewAll": "View all",
     "directory": {"searchGroups":"Search groups","searchProxies":"Search proxies","previous":"Previous page","next":"Next page"},
     "colorPicker": {"title":"Pick a color","area":"Saturation and brightness","hue":"Hue","alpha":"Opacity","hex":"Color value","placeholder":"#RRGGBB or rgba()","invalidHex":"Enter a 6/8-digit HEX or rgba() color","eyedropper":"Pick color from screen"},
     "quotaWindow": {"fiveHour":"5-hour","weekly":"Weekly","monthly":"Monthly","days":"{n}-day","hours":"{n}-hour","minutes":"{n}-minute"},
@@ -585,8 +587,8 @@
     },
     "copied": "Copied",
     "portal": {
+      "requestInfo": "Request",
       "detailTabs": {
-        "overview": "Overview",
         "tokens": "Token details"
       },
       "rpm": "Requests per minute",
@@ -606,7 +608,7 @@
       "timeHint": "Date ranges use the deployment timezone; timestamps use your browser timezone",
       "generatedAt": "Statistics generated at {at}",
       "budget": "Current limit usage",
-      "budgetHint": "Limit usage follows settlement windows and is tracked separately from request costs in the selected range",
+      "budgetHint": "Usage in each limit window, counted separately from costs in the selected period",
       "limitsTitle": "Limits",
       "usage": "Usage",
       "requests": "Requests",
@@ -648,6 +650,7 @@
         "outputTokens": "Output Token",
         "cachedInputTokens": "Cache read",
         "cacheWriteInputTokens": "Cache write",
+        "ordinaryInputTokens": "Input (excluding cache)",
         "reasoningOutputTokens": "Reasoning output",
         "imageInputTokens": "Image input",
         "imageOutputTokens": "Image output",
@@ -814,9 +817,9 @@
       "emptyHint": "Adjust filters or add an upstream account",
       "status": {
         "normal": "Available",
-        "quota_paused": "Quota policy paused",
+        "quota_paused": "Paused by quota limit",
         "quota_exhausted": "Quota exhausted",
-        "rate_limited": "Rate limited",
+        "rate_limited": "Rate-limit cooldown",
         "disabled": "Disabled",
         "error": "Error"
       },
@@ -976,7 +979,7 @@
       },
       "overview": {
         "allHint": "Available {normal} · Disabled {disabled}",
-        "limitedHint": "Quota and rate limits recover automatically",
+        "limitedHint": "Rate-limit cooldown {rate} · Quota limited {quota}",
         "exhaustingHint": "Available, with at least 90% of a quota window used",
         "errorHint": "Reauthorize or check credentials",
         "quotaUnknown": "Available with at least 90% used; quota observations are unknown for {count} accounts"
@@ -1528,6 +1531,16 @@
       "vfc1fb67652": "Blank rows are ignored when saving"
     },
     "guard": {
+      "health": {
+        "title": "Review health needs attention",
+        "items": {
+          "unavailable": "unavailable reviews",
+          "coverage": "incomplete coverage",
+          "review": "review failures",
+          "missing": "missing summaries"
+        }
+      },
+      "candidateEvidenceHint": "Occurrences count repeated observations of the same redacted sample, not independent violations. Source protocol describes the evidence source; published shared rules apply to both Codex and Claude.",
       "guide": {
         "toc": {
           "start": "Get started",
@@ -1538,10 +1551,11 @@
         "current": "Current",
         "openConfig": "Open settings",
         "goto": {
-          "records": "View records",
+          "records": "View review logs",
           "rules": "Go to rules",
-          "profiles": "View risk profiles",
-          "learning": "Go to rule candidates"
+          "learning": "View candidate rules",
+          "overview": "View overview and key statistics",
+          "events": "Handle events"
         },
         "rollout": {
           "title": "Recommended rollout",
@@ -1553,15 +1567,15 @@
             },
             "review": {
               "title": "Check records",
-              "body": "Review matched rules and would-be actions in the records"
+              "body": "Check actual and proposed actions in review logs. To follow up manually, choose \"Handle this event\" in the details and add a reason to queue it"
             },
             "tune": {
               "title": "Tune rules",
-              "body": "Disable noisy rules and adjust the decision threshold if needed"
+              "body": "See each rule's hits over the last 24 hours in rule management and disable rules that cause false positives. You can also disable a matched rule directly from the review details"
             },
             "enforce": {
               "title": "Enforce",
-              "body": "Switch to enforce, then enable model review and conversation locks as needed"
+              "body": "Switch to enforce, then enable model review and repeat-request restrictions as needed"
             }
           },
           "note": "Claude privacy redaction is still enforced in observe mode"
@@ -1598,7 +1612,7 @@
           "items": {
             "mode": {
               "title": "Mode",
-              "body": "Enforce acts on matches. Observe records the would-be action, lets everything through and creates no new locks"
+              "body": "Enforce acts on matches. Observe records the would-be action, lets everything through and creates no new restrictions"
             },
             "action": {
               "title": "Hit action and decision threshold",
@@ -1616,7 +1630,7 @@
           "items": {
             "scope": {
               "title": "Scope",
-              "body": "Local matches reviews only requests matched by local rules, all requests reviews every request. Conversation locks and strict termination come first"
+              "body": "Local matches reviews only requests matched by local rules, all requests reviews every request. Existing restrictions and strict termination come first"
             },
             "format": {
               "title": "API format",
@@ -1634,29 +1648,29 @@
         },
         "feedback": {
           "title": "Refusal feedback",
-          "intro": "After an upstream policy refusal, conversation locks limit resubmission and refusal samples feed new rules",
+          "intro": "After an upstream policy refusal, repeat-request restrictions limit resubmission and refusal samples feed new rules",
           "items": {
             "terminal": {
               "title": "Explicit policy rejections are final",
-              "body": "cyber_policy and content_policy_violation are not retried on another account and do not count as account failures; overview and records show them separately. Timeouts, 429, quota and auth errors keep the provider scheduling"
+              "body": "cyber_policy and content_policy_violation are not retried on another account and do not count as account failures; overview and review logs show them separately. Timeouts, 429, quota and auth errors keep the provider scheduling"
             },
             "lock": {
-              "title": "Conversation lock",
-              "body": "Scoped by client key, protocol and conversation, and pins the current text fingerprint. Without a conversation identity only replays of the same request are blocked, never the whole key; observe mode creates no new locks. Release locks in risk profiles"
+              "title": "Repeat-request restriction",
+              "body": "Restrictions are scoped by Client Key, protocol, conversation, and current-text fingerprint. Without conversation identity, they only limit replaying the same request and never the whole Key. Observe mode creates no new restrictions. Release them from Events; restrictions whose trigger record has expired are listed above the table and can still be released"
             },
             "refusal": {
               "title": "Model refusal",
-              "body": "The model's own refusal is delivered as usual and only recorded as learning feedback, without a lock"
+              "body": "The model's own refusal is delivered as usual and only recorded as learning feedback, without a restriction"
             },
             "evidence": {
               "title": "Refusal samples",
-              "body": "When on, upstream rejections record redacted samples for drafting rules in rule candidates. Only complete samples can call the rule generation model; with Moderations review a separate rule generation model is required"
+              "body": "When on, upstream rejections record redacted samples for drafting rules in rule management. Only complete samples can call the rule generation model; with Moderations review a separate rule generation model is required"
             }
           }
         },
         "learning": {
           "title": "Rule candidates and publishing",
-          "intro": "Generating and publishing are separate. A model cannot publish rules",
+          "intro": "Review drafts at the top of Rules. Models cannot publish rules directly",
           "steps": {
             "evidence": {
               "title": "Upstream rejection",
@@ -1675,17 +1689,25 @@
               "body": "Shared by Codex and Claude"
             }
           },
-          "note": "Changing a published pattern requires disabling it first, while the name and description can be edited directly. Up to 256 custom rules can be enabled, and published rules stay when samples expire"
+          "note": "Changing a published pattern requires disabling it first, while the name and description can be edited directly. Up to 256 custom rules can be enabled, and published rules stay when samples expire. Same-sample occurrences are not independent violation events. Source protocol identifies the evidence source; published rules remain shared by Codex and Claude. Only candidates that already have a rule draft appear in the pending list; candidates with evidence only are available under All candidate records."
         },
         "reading": {
-          "title": "Reading records and profiles",
+          "title": "What each page does",
           "records": {
-            "title": "Records",
-            "body": "One row per request with the decision summary only, never the original text. A request reuses its verdict by final body and policy fingerprint, and is reassessed when the content changes"
+            "title": "Review logs",
+            "body": "One read-only row per request with its action, reason and event. Only decision summaries are stored, not the original text or matched excerpts, so a summary alone cannot establish a false positive. To follow up, choose \"Handle this event\" in the details."
           },
-          "profiles": {
-            "title": "Risk profiles",
-            "body": "Request facts per key and protocol over the last 30 days, with no second scoring system and no automatic key bans. History and tool matches are not user violations"
+          "overview": {
+            "title": "Overview",
+            "body": "Review 24-hour statistics, trends and review health. Key statistics list the 10 highest-risk keys from the last 30 days, and each number drills into the matching review logs. Keys are never disabled automatically."
+          },
+          "events": {
+            "title": "Events",
+            "body": "Handle original events one at a time. Events with an active restriction come first and can be filtered by triage and restriction state; follow-up blocked requests belong to the same event. Restrictions whose trigger records are past retention are listed above the table and can still be released. Ordinary warnings, observed hits, refusals and review failures do not become tasks automatically."
+          },
+          "rules": {
+            "title": "Rule management",
+            "body": "Manage shared built-in and custom rules and see their hits in the last 24 hours. Candidate rules awaiting review appear above the catalog; rule testing opens from the toolbar, stores no samples and calls no external review. Configuration is shared across pages, and the guide opens from the page header."
           }
         },
         "coverage": {
@@ -1707,15 +1729,15 @@
         }
       },
       "detailTabs": {
-        "overview": "Overview",
         "versions": "Versions"
       },
       "title": "Content review",
-      "description": "Detect and handle policy violations in requests",
+      "description": "Monitor reviews, handle events, and manage rules",
       "tabs": {
+        "events": "Events",
         "overview": "Overview",
-        "records": "Review records",
-        "profiles": "Risk profiles",
+        "records": "Review logs",
+        "profiles": "Key statistics",
         "rules": "Rules",
         "learning": "Rule candidates",
         "guide": "Guide"
@@ -1726,7 +1748,7 @@
       "groups": {
         "local": "Local assessment",
         "review": "External review",
-        "lock": "Session locks",
+        "lock": "Repeat-request restrictions",
         "learning": "Refusal samples",
         "feedback": "Refusal feedback"
       },
@@ -1755,8 +1777,8 @@
         "timeoutSeconds": "Review timeout (seconds)",
         "confidenceThresholdBps": "Confidence threshold",
         "maxTextChars": "Maximum review characters",
-        "conversationLockEnabled": "Enable session locks",
-        "conversationLockTtlHours": "Session lock duration (hours)",
+        "conversationLockEnabled": "Enable repeat-request restrictions",
+        "conversationLockTtlHours": "Restriction duration (hours)",
         "learningEnabled": "Collect refusal samples",
         "learningModel": "Rule generation model"
       },
@@ -1773,7 +1795,8 @@
         "unavailable": "Review unavailable",
         "coverage_error": "Insufficient coverage",
         "cancelled": "Cancelled",
-        "missing": "Not recorded"
+        "missing": "Not recorded",
+        "review_failure": "Review failed"
       },
       "reviewHint": "Review with the configured model, sending selected request text to the review URL",
       "scope": {
@@ -1812,7 +1835,7 @@
       "policyVersion": "Policy version",
       "rulesVersion": "Rules version",
       "normalizationVersion": "Normalization version",
-      "reason": "Reason code",
+      "reason": "Reason",
       "hit": {
         "ruleId": "Rule ID",
         "category": "Category",
@@ -1826,8 +1849,8 @@
       "missingHint": "No review result was recorded; this does not imply allowed or disabled",
       "observedHint": "Proposed: {action}",
       "upstreamPolicy": "Upstream policy rejection",
-      "lockApplied": "Session lock applied",
-      "lockNotApplied": "No session lock applied",
+      "lockApplied": "Restriction applied",
+      "lockNotApplied": "No restriction applied",
       "scoreRangeError": "Scores must be nonnegative integers; minimum cannot exceed maximum",
       "recordsHint": "Filtering, counts and pagination run on the server; details load on demand",
       "filter": {
@@ -1906,31 +1929,42 @@
       "averageLocal": "Average local duration",
       "averageReview": "Average review duration",
       "recheckOperation": "The outcome is unknown or the version changed. Load and compare the latest state before acting again.",
-      "released": "Session lock released",
-      "activeLocks": "Active session locks",
-      "profilesHint": "Aggregate the last 30 days per key and protocol; missing assessments do not imply approval",
-      "locksHint": "Paginated by rejection event; locks expire automatically",
+      "released": "Restriction released",
+      "profilesHint": "The 10 highest-risk keys in the last 30 days",
       "profileColumns": {
         "key": "Key",
         "protocol": "Protocol",
-        "requests": "Requests",
+        "requests": "Reviewed requests",
         "blocked": "Blocked",
         "warned": "Warned",
-        "upstream_rejections": "Upstream rejections",
-        "cyber_policy_rejections": "Cyber policy",
+        "rule_blocked": "Rule blocks",
+        "restriction_blocked": "Restriction blocks",
+        "policy_rejections": "Upstream policy rejections",
+        "refusals": "Model refusals",
         "maximum_score": "Maximum score",
-        "last_seen_at": "Last seen"
+        "last_triggered_at": "Last triggered"
       },
+      "profileHints": {
+        "requests": "Requests reviewed in the last 30 days",
+        "rule_blocked": "Requests blocked by local rules or model review, excluding follow-ups blocked by an existing restriction",
+        "restriction_blocked": "Follow-up requests blocked by an existing restriction",
+        "warned": "Requests allowed with a warning",
+        "policy_rejections": "Requests the upstream rejected with cyber_policy or content_policy_violation",
+        "refusals": "Requests the model itself refused; this does not indicate an upstream policy violation"
+      },
+      "ruleHits": "Hits (24h)",
+      "ruleHitsHint": "Hits / final blocks. Click to view review logs",
+      "ruleLogs": "View review logs for this rule",
+      "backToRules": "Back to rule management",
+      "pendingCandidates": "{count} candidate rules awaiting review",
+      "pendingCandidatesHint": "Unpublished rule drafts generated from upstream rejection samples",
+      "allCandidates": "All candidate records",
       "lockColumns": {
-        "key": "Key",
         "protocol": "Protocol",
         "request_id": "Trigger request",
         "expires_at": "Expires"
       },
-      "release": "Release session lock",
-      "releaseHint": "Release locks associated with this rejection event so the client can resubmit; the server checks the lock revision",
       "noProfiles": "No risk profiles",
-      "noLocks": "No active session locks",
       "saveDraftFirst": "Save or discard your changes before changing its status",
       "publishConfirm": "Publish the saved rule for reviewing subsequent requests?",
       "generateConfirm": "Send the redacted samples to the configured rule generation model to generate a draft?",
@@ -1974,8 +2008,8 @@
         "status": "Status",
         "rule": "Candidate rule",
         "source": "Source",
-        "protocol": "Protocol",
-        "evidence": "Samples",
+        "protocol": "Source protocol",
+        "evidence": "Same-sample occurrences",
         "lastSeenAt": "Last seen"
       },
       "allStates": "All states",
@@ -2007,6 +2041,7 @@
       "rulesHint": "Live rule catalog shared by both platforms; server-side filtering and pagination",
       "ruleSearch": "Search rule ID, name or pattern",
       "ruleChanged": "The rule publication state changed; reload and check",
+      "ruleNotPublished": "Unpublished",
       "allCategories": "All categories",
       "ruleSource": {
         "all": "All sources",
@@ -2021,7 +2056,7 @@
       "startUtc": "Start (UTC)",
       "endUtc": "End (UTC, exclusive)",
       "invalidTime": "Enter a valid increasing time range",
-      "lockHours": "Locked for {hours} hours",
+      "lockHours": "Restricted for {hours} hours",
       "reviewResults": {
         "pending": "Review pending",
         "judged": "Judged",
@@ -2029,7 +2064,7 @@
         "prompt_guard_blocked": "Blocked by review",
         "prompt_guard_cancelled": "Review cancelled",
         "prompt_guard_client": "Review connection failed",
-        "prompt_guard_conversation_locked": "Session locked",
+        "prompt_guard_conversation_locked": "Matched an existing restriction",
         "prompt_guard_deadline": "Review timed out",
         "prompt_guard_invalid_response": "Invalid review response",
         "prompt_guard_not_configured": "Review not configured",
@@ -2046,7 +2081,7 @@
         "content_policy_violation": "Content policy rejection",
         "refusal": "Model refusal"
       },
-      "vca1a6d7932": "Click an item to edit it",
+      "vca1a6d7932": "Current configuration of each protection layer",
       "v10a2795012": "Rule evaluation",
       "v1ce7d54572": "Evaluate text against saved settings, without saving it or contacting the upstream",
       "v570ea553d3": "Evaluation text",
@@ -2055,11 +2090,11 @@
       "v2488930c4f": "Decision score",
       "v4ce4c98eb2": "Coverage",
       "vafdf9f6481": "No rules matched",
-      "v4de355ed0a": "Last 24 hours, scaled to the most frequent category",
-      "vfb63809438": "Hourly action distribution over the last 24 hours",
+      "v4de355ed0a": "Hits by category in the last 24 hours",
+      "vfb63809438": "Hourly actions in the last 24 hours",
       "v84c13753a7": "Actions over the last 24 hours",
       "v77764a60e3": "{value0}: blocked {value1} · warned {value2} · allowed {value3}",
-      "va92116f8d0": "Latest 5 requests with actual or proposed actions. See Review records for all records.",
+      "va92116f8d0": "The 5 most recent blocked, warned or would-be actioned requests",
       "v692bf9768a": "No categories matched",
       "v0c544fef08": "Would",
       "v654955ab03": "Average local evaluation",
@@ -2067,7 +2102,7 @@
       "va5d9b148b7": "Strict rule termination ",
       "v02d64268ef": "Strict rule termination is disabled",
       "va63c8b459b": "Local evaluation remains enabled",
-      "vb9314a8f11": "Upstream rejections do not create new locks",
+      "vb9314a8f11": "Upstream rejections do not create new restrictions",
       "vc3648a9001": "Collect redacted samples for human review",
       "v635146483b": "Provider / model",
       "vabab465b2a": "· Weight",
@@ -2131,8 +2166,8 @@
       "v62f500bec0": "0.01–100, default 70",
       "v85ecaa1353": "Applies to Chat Completions",
       "v7a78c7b9fe": "Limit rejected text resubmissions in the same session after an upstream policy rejection, while observe mode only records the result",
-      "v567ddbef1c": "When disabled, upstream policy rejections create no new session locks",
-      "v3252ee16b3": "Lock duration",
+      "v567ddbef1c": "When disabled, upstream policy rejections create no new restrictions",
+      "v3252ee16b3": "Restriction duration",
       "vbae9cf0407": "1–720 hours, default 168",
       "va98c750283": "Models produce rule drafts only; they never publish directly",
       "v8891ea4fff": "Collect refusal samples",
@@ -2222,7 +2257,7 @@
       "va3f33c928b": "Use auto for R2",
       "v831da35cad": "Required, for example backups/",
       "vddd9e897d4": "Required by some compatible storage services",
-      "vce3645a804": "Scheduled backups require saved storage settings and a successful connection test",
+      "vce3645a804": "Scheduled backups to object storage",
       "v695d010426": "Run automatically using the Cron expression below",
       "v99ae2d14f2": "Save storage settings and pass the connection test before enabling",
       "v04958e8e98": "Five fields; default is daily at 02:00",
@@ -2563,7 +2598,8 @@
         "outbound_proxy": "Proxy",
         "account_group": "Group",
         "prompt_guard_candidate": "Review rule",
-        "prompt_guard_lock": "Session lock",
+        "prompt_guard_lock": "Repeat-request restriction",
+        "prompt_guard_record": "Review record",
         "runtime_settings": "System settings",
         "codex_privacy": "Codex privacy",
         "model_pricing": "Model pricing",
@@ -2607,7 +2643,8 @@
         "prompt_guard": {
           "rule_saved": "Save review rule",
           "rule_transition": "Change rule state",
-          "lock_released": "Release session lock"
+          "lock_released": "Release restriction",
+          "record_processed": "Manual triage"
         },
         "admin_api_key": {
           "replace": "Replace admin API key",
@@ -2658,6 +2695,22 @@
       "weekBounds": "This week · {date} to now"
     },
     "requests": {
+      "failureReason": "Failure reason",
+      "accountUnassigned": "Not assigned (no account available in the pool)",
+      "diagnosis": {"guardTitle":"Blocked by content review · {reason}","guardHint":"Content review stopped the request before it reached the upstream, so no account quota was used.","upstreamPolicyTitle":"Upstream policy rejection · {code}","upstreamPolicyHint":"The upstream rejected the request under its content or cyber security policy. The gateway does not retry with another account.","accountAuthTitle":"Account authentication failed","accountAuthHint":"The upstream rejected this account's credentials or access. Reauthorize the account or check its status.","actions":{"guard":"View review record","quotaAccounts":"View accounts with exhausted quota","accounts":"View accounts","key":"View key","account":"View account"},"originTitles":{"upstream":"Upstream error","proxy":"Gateway error","connection":"Connection failed","unknown":"Unknown error"},"hints":{"budget_exhausted":"This key has reached its usage limit. Adjust the limit or wait for the limit window to reset.","policy_denied":"This key does not allow the requested model or capability. Check the key request permissions.","rate_limited":"The provider limited this request, possibly due to too many requests or insufficient quota. Check the error details.","quota_exhausted":"This account does not have enough quota. Check the provider's dashboard for quota, billing or the next reset time.","timeout":"The request exceeded the time limit. Check upstream response time or the timeout settings.","transport":"The network connection to the upstream was interrupted. Check the outbound proxy and network.","concurrency_queue_full":"The request queue is full. Retry later or raise the concurrency and queue limits.","concurrency_queue_timeout":"The request timed out while queued. Retry later or raise the concurrency limit.","account_capacity_unavailable":"Available accounts are at full concurrency. Retry later or add accounts.","middleware_capacity_unavailable":"The gateway processing capacity is full. Retry later.","provider_infrastructure_unavailable":"The account service is temporarily unavailable. This is usually brief; retry later.","message_too_big":"The request exceeds the size the upstream accepts. Switching accounts will not help; reduce the request content.","cancelled":"The client cancelled the request before it completed.","invalid_request":"The upstream did not accept the request parameters. Check the request the client sent.","unsupported":"The upstream does not support a capability used by this request.","model_not_found":"The requested model or endpoint does not exist. Check the model name and mappings.","unavailable":"The upstream is temporarily unavailable. Retry later.","upstream_capacity_unavailable":"The upstream lacks capacity for this model. Retry later or use another model."}},
+      "errorId": "Error ID",
+      "upstreamStatus": "Upstream status",
+      "context": "Context",
+      "traceInfo": "Trace information",
+      "billingDetails": "Billing details",
+      "tokensAndCost": "Tokens and cost",
+      "mappedFrom": "{upstream} (mapped from {requested})",
+      "attemptDetails": "Attempt details",
+      "chain": "Request path",
+      "rawMessage": "Original message",
+      "percentileHint": "Percentiles are approximate and cover completed requests only",
+      "successRateHint": "Success covers HTTP and WebSocket; errors are classified by recorded 4xx / 5xx status codes",
+      "recordUnavailable": "The request record does not exist or is past the retention period",
       "refreshFailed": "Refresh failed; showing the last successful data",
       "title": "Request analytics",
       "description": "Analyze recorded requests, usage and costs by provider and time. Record filters affect the list below.",
@@ -2669,6 +2722,14 @@
       "successRate": "Service success rate",
       "completionRate": "Completion rate",
       "firstTokenP50": "First token · P50",
+      "firstTextP50": "First text · P50",
+      "firstTextP95": "First text P95",
+      "firstTextSamples": "{count} observed first-text samples from ended requests, including text returned before failure or cancellation",
+      "observedSamples": "Observed samples",
+      "throughputHint": "Output tokens divided by total request duration, including waiting and reasoning, for ended requests with positive output and duration",
+      "observedTokenSeries": "{label} · Observed total",
+      "nonReasoningOutput": "Output (excluding reasoning)",
+      "cacheWriteTtl": "Cache write · TTL {seconds}s",
       "cacheRequests": "Requests with cache hits",
       "observedTokens": "Only observed usage is summed. Missing values remain unknown. Input already includes cache tokens.",
       "billingHint": "Failed, cancelled and interrupted requests may incur costs. Totals include known amounts only, separated by currency.",
@@ -2676,8 +2737,8 @@
       "health": "Request trend",
       "healthHint": "Service success excludes caller errors and cancellations; interrupted requests are service failures. Completion measures normal delivery.",
       "cacheHint": "Only requests with positive input and a cache observation enter the denominator. Missing cache data is not a miss.",
-      "performance": "Latency and first token",
-      "performanceHint": "Performance distributions use fully delivered requests. First token and first text are separate observations.",
+      "performance": "Latency and first text",
+      "performanceHint": "First text uses actual text observed in ended requests, with missing history left unknown",
       "costTitle": "Cost and caching",
       "cacheSavings": "Matched cache savings",
       "hotspots": "Top by dimension",
@@ -2721,13 +2782,8 @@
       "attempts": "Upstream attempts · {count}",
       "attemptHint": "Attempts are recorded on a best-effort basis. Missing records do not imply no attempt or zero cost.",
       "detailTabs": {
-        "overview": "Overview",
-        "attempts": "Attempts",
-        "timing": "Timing",
-        "billing": "Billing",
-        "fields": "All fields"
+        "timing": "Timing"
       },
-      "showUnrecorded": "Show unrecorded",
       "detailNavigation": "Previous and next navigate within the current page.",
       "generated": "Aggregated at {time}",
       "analyticsLag": "Analytics lag: {seconds} seconds",
@@ -2749,7 +2805,7 @@
         "account": "Account",
         "plan": "Plan",
         "tokens": "Tokens",
-        "tableCache": "Cache",
+        "tableCache": "Cache hit rate",
         "cacheHitRate": "Cache hit rate",
         "firstToken": "First token",
         "firstText": "First text",
@@ -2801,6 +2857,7 @@
         "outputTokens": "Output (includes reasoning)",
         "cachedInputTokens": "Cache read",
         "cacheWriteInputTokens": "Cache write",
+        "ordinaryInputTokens": "Input (excluding cache)",
         "reasoningOutputTokens": "Reasoning output",
         "imageInputTokens": "Image input",
         "imageOutputTokens": "Image output",
@@ -2839,8 +2896,6 @@
       "fields": {
         "requestId": "Request ID",
         "clientApiKeyId": "Key ID",
-        "provider": "Provider",
-        "authenticationKind": "Authentication",
         "accountId": "Account ID",
         "accountName": "Account name",
         "accountEmail": "Account email",
@@ -2848,14 +2903,11 @@
         "protocol": "Protocol",
         "requestedModel": "Requested model",
         "upstreamModel": "Upstream model",
-        "serviceTier": "Service tier",
-        "clientTransport": "Client transport",
         "upstreamTransport": "Upstream transport",
         "clientIp": "Client IP",
         "userAgent": "User-Agent",
         "responseId": "Response ID",
         "upstreamRequestId": "Upstream request ID",
-        "routingScope": "Account pool at request time",
         "routingGroupNamesSnapshot": "Groups at request time"
       },
       "timings": {
@@ -2872,6 +2924,7 @@
         "upstreamHeadersMs": "Upstream response headers",
         "firstEventMs": "First event",
         "firstReasoningMs": "First reasoning",
+        "firstTokenLatencyMs": "First token",
         "firstTextMs": "First text",
         "upstreamResponseMs": "Upstream response",
         "upstreamApiOverheadMs": "Upstream API overhead",
@@ -2898,9 +2951,7 @@
         "notRecorded": "Not recorded for this request",
         "direct": "Direct to upstream",
         "outbound": "Outbound proxy",
-        "outboundLastAttempt": "Outbound proxy (last attempt)",
         "configRevision": "Pricing configuration revision",
-        "configRevisionHint": "Configuration in effect for this request, including price overrides; see billing details for the actual unit prices",
         "budgetSnapshot": "Limits and usage when the request started",
         "budgetHint": "Usage used for this request's admission decision, including pending charges. This request's charges are not included yet. Usage may be unrecorded when limits are unlimited.",
         "observedAt": "Recorded at",
@@ -2947,6 +2998,11 @@
       "longContextApplied": "Long-context pricing applied",
       "longContextNotApplied": "Long-context pricing not applied",
       "failureKinds": {
+        "quota_exhausted": "Account quota exhausted",
+        "transport": "Network connection failed",
+        "unavailable": "Upstream unavailable",
+        "upstream_capacity_unavailable": "Upstream capacity unavailable",
+        "permission_denied": "Upstream access denied",
         "invalid_request": "Invalid request",
         "unsupported": "Unsupported request capability",
         "unauthorized": "Authentication failed",
@@ -2958,7 +3014,7 @@
         "concurrency_queue_full": "Request queue full",
         "concurrency_queue_timeout": "Request queue timed out",
         "provider_infrastructure_unavailable": "Account service unavailable",
-        "rate_limited": "Upstream rate limited",
+        "rate_limited": "Request limited",
         "budget_exhausted": "Key limit reached",
         "upstream_unavailable": "Upstream unavailable",
         "message_too_big": "Request content too large",
@@ -2985,7 +3041,7 @@
       "v3c7a4fb356": "Confirm clearing",
       "v1c4539f99b": "Health trends appear after requests pass through the gateway",
       "v77f27a4fdc": "Hourly request health stacked bar chart",
-      "vf9ba1ee375": "Grouped by dimension; click a row to filter the requests below",
+      "vf9ba1ee375": "Requests grouped by dimension",
       "v4e939222df": "Grouping dimension",
       "v0108eb60ba": "No requests to aggregate",
       "v1559fce176": "No failed requests in this range",
@@ -3023,14 +3079,12 @@
       "v007dff8e57": "Standard price subtotal",
       "v2a98418476": "Long-context billing",
       "v7cc7c38ed1": "Billing multiplier",
-      "v3baa6c1086": "Context at request time",
       "vd33ef932fb": "This observation was not recorded for the request",
       "v081223e3fd": "All request facts",
       "v0a513e5b3a": "Stage observations",
       "v2c63320e1a": "Tokens and cost at request time",
       "v698ae0907a": "Cache read",
       "ved89959f22": "Billing and token details",
-      "veff520e0bf": "Error diagnostics",
       "v15f1b62708": "Copy ID",
       "vdd883ecf72": "Download diagnostics",
       "va99cd89883": "Service tier",
@@ -3044,22 +3098,20 @@
       "filterRecords": "Filter request records",
       "tokensCost": "Tokens & cost",
       "successRule": "Completed / (total − client cancelled); interrupted streams are not successful; running requests are not complete",
-      "completedOnly": "Completed requests only; percentiles are approximate",
+      "completedOnly": "Latency of completed requests",
       "costRule": "API-equivalent estimate at recorded prices, including observed usage from interrupted and cancelled requests. {partial} partially priced, {unknown} unknown.",
       "errorReasons": "Error reasons",
-      "errorReasonHint": "Grouped by origin and code; select a row to filter records",
+      "errorReasonHint": "Failed requests grouped by source and error code",
       "noErrors": "No failed requests",
       "noErrorsHint": "No failures or interrupted streams were recorded in this range",
       "errorSummary": "Failed {failed} · Interrupted {incomplete}",
-      "statusTimelineHint": "Successes include HTTP and WebSocket requests; errors use recorded 4xx / 5xx statuses",
+      "statusTimelineHint": "Request outcomes in the selected period",
       "statusTimelineBar": "{label} · Success {ok} · 4xx {client} · 5xx {server}; total failed {failed} · incomplete {incomplete} · cancelled {cancelled}; select to filter",
       "statusTimelineSegment": "{label} · {category}: {count} requests; select to filter",
       "errorCode": "Error code",
       "lastHourErrors": "Errors in the last hour",
       "lastHourErrorHint": "Grouped by origin and code; select a row to inspect request records",
-      "recordSelectionHint": "Select a row for details and attempts",
       "gatewayErrors": "Gateway errors",
-      "gatewayErrorsHint": "Errors without a request record: authentication and parsing failures, requests rejected before execution, and background task failures",
       "gatewayErrorsSearch": "Search error ID, request ID or error code",
       "gatewayErrorsEmpty": "No gateway errors in the selected range",
       "errorDetails": "Error details",
@@ -3074,6 +3126,7 @@
         "keys": "{count} keys"
       },
       "resources": {
+        "currentState": "Currently {state}",
         "goResource": "View resource",
         "currently": "Currently",
         "resourceDeleted": "Resource deleted",
@@ -3092,6 +3145,7 @@
       "tabs": {
         "requests": "Requests",
         "tokens": "Tokens",
+        "cache": "Cache",
         "latency": "Latency",
         "cost": "Cost"
       },
@@ -3118,11 +3172,11 @@
       "pool": "Account pool",
       "poolTotal": "Total accounts: {count}",
       "poolStates": {
-        "quotaLimited": "Quota limited",
-        "normal": "Normal",
-        "quotaPaused": "Quota paused",
+        "limited": "Limited",
+        "normal": "Available",
+        "quotaPaused": "Paused by quota limit",
         "quotaExhausted": "Quota exhausted",
-        "rateLimited": "Rate limited",
+        "rateLimited": "Rate-limit cooldown",
         "disabled": "Disabled",
         "error": "Error"
       },
@@ -3154,14 +3208,14 @@
         "1d": "Daily totals, with the unfinished interval shown as dashed",
         "15m": "15-minute totals, with the unfinished interval shown as dashed"
       },
-      "errorRange": "Uses the same time range and platform as the usage trend",
-      "timelineHint": "96 intervals ending at {at}, each {minutes} minutes, showing service availability",
-      "v79463267ac": "Top 5 by request count",
+      "errorRange": "Failed requests grouped by source and error code",
+      "timelineHint": "Service availability over the last {hours} hours",
+      "v79463267ac": "Top 5 models by requests",
       "vb407883fa1": "No requests yet",
       "vfa2ed4841e": "Data appears after requests are made",
       "ve9d317d523": "Member accounts have no configured prices",
       "ve9acff25b3": "Account status distribution",
-      "v75b4431f2b": "Status counts are per account",
+      "v75b4431f2b": "Accounts by status",
       "v442b15666c": "Available rate",
       "v84d9e3ac76": "Concurrency capacity and scheduling strategy",
       "v8f0dc69c65": "Current concurrency",
@@ -3176,14 +3230,11 @@
       "v7b4a01b186": "Trend metric",
       "v15abb90445": "No trend data yet",
       "v6b894a2551": "Trends appear after requests pass through the gateway",
-      "vd978a19b61": "Latest 8 requests. Click for details; see Request analytics for all records.",
-      "v4d47720c1e": "Recent request scope",
-      "v82f691a6b2": "No recent abnormal requests",
-      "v1a0ed9c12b": "Errors, interrupted streams and retried requests appear here",
+      "vd978a19b61": "The 10 most recent requests",
       "v5721d2db7d": "Point your client to the gateway to see requests here",
       "v75aaad1391": "accounts with errors",
-      "v33f581ba77": "quota-limited accounts",
-      "ve347045e93": "rate-limited accounts",
+      "v33f581ba77": "accounts with exhausted quota",
+      "ve347045e93": "accounts in rate-limit cooldown",
       "v0fe4534d3c": "Input (uncached)",
       "vb026d3dc75": "Total duration P50",
       "vb4c279dc8d": "5xx errors",

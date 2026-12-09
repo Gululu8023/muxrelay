@@ -29,47 +29,85 @@ pub struct TokenUsage {
     pub total_tokens: u64,
 }
 
+/// 保留字段是否可见的 token 观测；缺失或非法数字不能作为零用量展示
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ObservedTokenUsage {
+    /// 包含缓存读写的输入 token 数
+    pub input_tokens: Option<u64>,
+    /// 包含 reasoning 的输出 token 数
+    pub output_tokens: Option<u64>,
+    /// 命中缓存的输入 token 数
+    pub cached_input_tokens: Option<u64>,
+    /// 写入 prompt cache 的输入 token 数
+    pub cache_write_input_tokens: Option<u64>,
+    /// 输出 token 中的 reasoning token 数
+    pub reasoning_output_tokens: Option<u64>,
+    /// 图片工具输入 token 数
+    pub image_input_tokens: Option<u64>,
+    /// 图片工具输出 token 数
+    pub image_output_tokens: Option<u64>,
+    /// 主模型总 token 数；只有输入、输出都已知时才可推导
+    pub total_tokens: Option<u64>,
+}
+
 /// 从单个 JSON 响应体中提取用量
 ///
-/// 该函数同时支持 Codex usage 结构和 OpenAI usage 结构
+/// 该兼容结构为计价与协议投影保留零默认值；观测应使用 [`extract_observed_usage`]。
+/// 计价仍须通过 [`billable_usage_is_complete`] 校验原始事实。
 pub fn extract_usage(body: &Value) -> Option<TokenUsage> {
+    let observed = extract_observed_usage(body)?;
+    let input_tokens = observed.input_tokens.unwrap_or_default();
+    let output_tokens = observed.output_tokens.unwrap_or_default();
+    Some(TokenUsage {
+        input_tokens,
+        output_tokens,
+        cached_input_tokens: observed.cached_input_tokens.unwrap_or_default(),
+        cache_write_input_tokens: observed.cache_write_input_tokens.unwrap_or_default(),
+        reasoning_output_tokens: observed.reasoning_output_tokens.unwrap_or_default(),
+        image_input_tokens: observed.image_input_tokens.unwrap_or_default(),
+        image_output_tokens: observed.image_output_tokens.unwrap_or_default(),
+        total_tokens: observed
+            .total_tokens
+            .unwrap_or_else(|| input_tokens.saturating_add(output_tokens)),
+    })
+}
+
+/// 从 Codex/OpenAI usage 提取已知字段，保留未知值和明确的零值
+pub fn extract_observed_usage(body: &Value) -> Option<ObservedTokenUsage> {
     let usage = body.get("usage").unwrap_or(body);
     if !usage.is_object() {
         return None;
     }
 
-    let input_tokens = number_field(usage, "input_tokens")
-        .or_else(|| number_field(usage, "prompt_tokens"))
-        .unwrap_or_default();
-    let output_tokens = number_field(usage, "output_tokens")
-        .or_else(|| number_field(usage, "completion_tokens"))
-        .unwrap_or_default();
+    let input_tokens =
+        number_field(usage, "input_tokens").or_else(|| number_field(usage, "prompt_tokens"));
+    let output_tokens =
+        number_field(usage, "output_tokens").or_else(|| number_field(usage, "completion_tokens"));
     let cached_input_tokens =
         nested_number_field(usage, &["input_tokens_details", "cached_tokens"])
             .or_else(|| nested_number_field(usage, &["prompt_tokens_details", "cached_tokens"]))
-            .or_else(|| number_field(usage, "cached_tokens"))
-            .unwrap_or_default();
+            .or_else(|| number_field(usage, "cached_tokens"));
     let cache_write_input_tokens =
         nested_number_field(usage, &["input_tokens_details", "cache_write_tokens"])
             .or_else(|| {
                 nested_number_field(usage, &["prompt_tokens_details", "cache_write_tokens"])
             })
-            .or_else(|| number_field(usage, "cache_write_tokens"))
-            .unwrap_or_default();
+            .or_else(|| number_field(usage, "cache_write_tokens"));
     let reasoning_output_tokens =
         nested_number_field(usage, &["output_tokens_details", "reasoning_tokens"])
             .or_else(|| {
                 nested_number_field(usage, &["completion_tokens_details", "reasoning_tokens"])
             })
-            .or_else(|| number_field(usage, "reasoning_tokens"))
-            .unwrap_or_default();
+            .or_else(|| number_field(usage, "reasoning_tokens"));
     let image_input_tokens =
-        nested_number_field(body, &["tool_usage", "image_gen", "input_tokens"]).unwrap_or_default();
+        nested_number_field(body, &["tool_usage", "image_gen", "input_tokens"]);
     let image_output_tokens =
-        nested_number_field(body, &["tool_usage", "image_gen", "output_tokens"])
-            .unwrap_or_default();
-    let total_tokens = number_field(usage, "total_tokens")
-        .unwrap_or_else(|| input_tokens.saturating_add(output_tokens));
+        nested_number_field(body, &["tool_usage", "image_gen", "output_tokens"]);
+    let total_tokens = number_field(usage, "total_tokens").or_else(|| {
+        input_tokens
+            .zip(output_tokens)
+            .and_then(|(input, output)| input.checked_add(output))
+    });
 
     let has_usage = [
         "input_tokens",
@@ -87,10 +125,10 @@ pub fn extract_usage(body: &Value) -> Option<TokenUsage> {
         || usage.get("prompt_tokens_details").is_some()
         || usage.get("output_tokens_details").is_some()
         || usage.get("completion_tokens_details").is_some()
-        || image_input_tokens > 0
-        || image_output_tokens > 0;
+        || image_input_tokens.is_some()
+        || image_output_tokens.is_some();
 
-    has_usage.then_some(TokenUsage {
+    has_usage.then_some(ObservedTokenUsage {
         input_tokens,
         output_tokens,
         cached_input_tokens,

@@ -383,14 +383,14 @@ async fn rebuild_groups(
             // 请求构成计数也读取匹配集中的传输、推理和图像标记。
             let mut query = QueryBuilder::<Postgres>::new(
                 "with matching as materialized (select k.bucket_start as output_bucket,k.name,
-                    mr.started_at,mr.outcome,mr.client_status_code,mr.upstream_status_code,mr.attempt_count,
+                    mr.started_at,mr.completed_at,mr.outcome,mr.client_status_code,mr.upstream_status_code,mr.attempt_count,
                     mr.client_transport,mr.reasoning_effort,mr.thinking_mode,mr.speed,mr.reasoning_observed,mr.image_generation_requested,
                     mr.image_generation_succeeded,mr.error_kind,mr.ops_failure_count,mr.ops_rate_limited_count,
                     mr.ops_auth_failure_count,mr.ops_provider_5xx_count,mr.input_tokens,mr.output_tokens,
                     mr.cached_input_tokens,mr.cache_write_input_tokens,mr.reasoning_output_tokens,
                     mr.image_input_tokens,mr.image_output_tokens,mr.total_tokens,
                     mr.cost_source,mr.cost_currency,mr.cost_amount,mr.standard_cost_amount,mr.no_cache_cost_amount,mr.billing_comparison_ready,
-                    mr.first_token_ms,mr.latency_ms,mr.admission_decision_ms,mr.account_selection_wait_ms,
+                    mr.first_token_ms,mr.first_text_ms,mr.latency_ms,mr.admission_decision_ms,mr.account_selection_wait_ms,
                     mr.upstream_response_ms,mr.capacity_used_slots,mr.capacity_total_slots,coalesce((",
             );
             query.push(completed_usage_fact_predicate("mr"))

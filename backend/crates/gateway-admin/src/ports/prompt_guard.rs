@@ -69,6 +69,25 @@ pub struct RuleCandidate {
     pub last_seen_at: chrono::DateTime<chrono::Utc>,
 }
 
+/// 规则命中统计只按协议筛选，时间窗固定为最近 24 小时，与概览指标一致。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GuardRuleStatsQuery {
+    pub protocol: Option<String>,
+}
+impl GuardRuleStatsQuery {
+    pub fn validate(&self) -> Result<(), AdminError> {
+        if self
+            .protocol
+            .as_deref()
+            .is_some_and(|p| !matches!(p, "openai" | "anthropic"))
+        {
+            return Err(AdminError::invalid("Prompt 审查筛选条件无效"));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GuardListQuery {
@@ -163,8 +182,38 @@ pub struct CandidateMetadataUpdate {
     pub summary: String,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GuardDispositionTarget {
+    pub request_id: String,
+    pub revision: i64,
+    pub lock_id: Option<i64>,
+    pub lock_revision: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GuardDisposition {
+    pub targets: Vec<GuardDispositionTarget>,
+    pub action: String,
+    pub reason: String,
+}
+
 #[async_trait]
 pub trait PromptGuardStore: Send + Sync {
+    async fn dispose(
+        &self,
+        _context: &MutationContext,
+        _input: GuardDisposition,
+    ) -> Result<(), AdminError> {
+        Err(AdminError::internal("审查处置存储未装配"))
+    }
+    async fn disposition_history(
+        &self,
+        _request_id: &str,
+    ) -> Result<serde_json::Value, AdminError> {
+        Err(AdminError::internal("审查处置存储未装配"))
+    }
     async fn rules(&self) -> Result<RuleSnapshot, AdminError>;
     async fn is_locked(
         &self,
@@ -195,6 +244,13 @@ pub trait PromptGuardStore: Send + Sync {
         update: CandidateMetadataUpdate,
     ) -> Result<RuleCandidate, AdminError>;
     async fn profiles(&self, query: GuardListQuery) -> Result<serde_json::Value, AdminError>;
+    /// 按规则 ID 汇总最近 24 小时的命中、拦截与观察模式拟处置次数。
+    async fn rule_stats(
+        &self,
+        _query: GuardRuleStatsQuery,
+    ) -> Result<serde_json::Value, AdminError> {
+        Err(AdminError::internal("规则命中统计未装配"))
+    }
     async fn locks(&self, query: GuardListQuery) -> Result<serde_json::Value, AdminError>;
     async fn release_lock(
         &self,
@@ -207,6 +263,19 @@ pub trait PromptGuardStore: Send + Sync {
 /// API 依赖能力端口，规则编译、复审请求及隐私处理继续归 Host 所有。
 #[async_trait]
 pub trait PromptGuardControl: Send + Sync {
+    async fn dispose(
+        &self,
+        _context: &MutationContext,
+        _input: GuardDisposition,
+    ) -> Result<(), AdminError> {
+        Err(AdminError::internal("审查处置服务未装配"))
+    }
+    async fn disposition_history(
+        &self,
+        _request_id: &str,
+    ) -> Result<serde_json::Value, AdminError> {
+        Err(AdminError::internal("审查处置服务未装配"))
+    }
     async fn policy(&self) -> Result<serde_json::Value, AdminError>;
     async fn validate_config(&self, config: &PromptGuardConfig) -> Result<(), AdminError>;
     async fn evaluate(
@@ -232,6 +301,13 @@ pub trait PromptGuardControl: Send + Sync {
         update: CandidateMetadataUpdate,
     ) -> Result<RuleCandidate, AdminError>;
     async fn profiles(&self, query: GuardListQuery) -> Result<serde_json::Value, AdminError>;
+    /// 按规则 ID 汇总最近 24 小时的命中、拦截与观察模式拟处置次数。
+    async fn rule_stats(
+        &self,
+        _query: GuardRuleStatsQuery,
+    ) -> Result<serde_json::Value, AdminError> {
+        Err(AdminError::internal("规则命中统计未装配"))
+    }
     async fn locks(&self, query: GuardListQuery) -> Result<serde_json::Value, AdminError>;
     async fn release_lock(
         &self,

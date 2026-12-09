@@ -9,13 +9,13 @@ const windows = ['daily', 'weekly'] as const
 <template>
   <div v-if="admission?.budget" class="rb">
     <p class="faint">{{ t('console.requests.history.budgetHint') }}</p>
-    <div class="rb__row"><span>{{ t('console.requests.history.observedAt') }}</span><span>{{ formatDate(admission.observedAt) }}</span></div>
+    <div class="rb__row"><span>{{ t('console.requests.history.observedAt') }}</span><span class="mono">{{ formatDate(admission.observedAt) }}</span></div>
     <section v-for="window in windows" :key="window" class="rb__window">
       <b>{{ t('console.requests.history.' + window) }}</b>
       <div class="rb__row"><span>{{ t('console.requests.history.usedUsd') }}</span><span class="mono" :title="admission.budget[window].usedUsd == null ? t('console.requests.history.notRecorded') : undefined">{{ admission.budget[window].usedUsd == null ? '—' : formatUsd(admission.budget[window].usedUsd, 'exact') }}</span></div>
       <div class="rb__row"><span>{{ t('console.requests.history.limitUsd') }}</span><span class="mono">{{ admission.budget[window].limitUsd === '0' ? t('console.unlimited') : formatUsd(admission.budget[window].limitUsd, 'exact') }}</span></div>
-      <div class="rb__row"><span>{{ t('console.requests.history.windowStart') }}</span><span>{{ admission.budget[window].windowStart == null ? '—' : formatDate(admission.budget[window].windowStart) }}</span></div>
-      <div class="rb__row"><span>{{ t('console.requests.history.windowEnd') }}</span><span>{{ admission.budget[window].windowEnd == null ? '—' : formatDate(admission.budget[window].windowEnd) }}</span></div>
+      <div class="rb__row"><span>{{ t('console.requests.history.windowStart') }}</span><span class="mono">{{ admission.budget[window].windowStart == null ? '—' : formatDate(admission.budget[window].windowStart) }}</span></div>
+      <div class="rb__row"><span>{{ t('console.requests.history.windowEnd') }}</span><span class="mono">{{ admission.budget[window].windowEnd == null ? '—' : formatDate(admission.budget[window].windowEnd) }}</span></div>
     </section>
   </div>
   <p v-else class="faint">{{ t('console.requests.history.notRecorded') }}</p>

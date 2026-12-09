@@ -234,6 +234,9 @@ async fn dashboard_summary_should_keep_yesterday_comparison_separate_from_today_
             request_count: 7,
             input_tokens: 400,
             cached_input_tokens: 200,
+            cache_rate_input_tokens: 400,
+            cache_rate_cached_input_tokens: 200,
+            cache_rate_sample_count: 7,
             total_tokens: 500,
             ..Default::default()
         },
@@ -244,6 +247,9 @@ async fn dashboard_summary_should_keep_yesterday_comparison_separate_from_today_
             request_count: 42,
             input_tokens: 800,
             cached_input_tokens: 200,
+            cache_rate_input_tokens: 800,
+            cache_rate_cached_input_tokens: 200,
+            cache_rate_sample_count: 42,
             total_tokens: 840,
             billing_usd: None,
         },
@@ -559,6 +565,7 @@ async fn zero_attempt_failure_detail_omits_trace_and_keeps_missing_upstream_fact
     record.error_kind = Some("no_available_provider".to_owned());
     record.error_message = Some("no upstream account is available".to_owned());
     record.input_tokens = None;
+    record.ordinary_input_tokens = None;
     record.output_tokens = None;
     record.cached_input_tokens = None;
     record.cache_write_input_tokens = None;
@@ -725,6 +732,9 @@ async fn diagnostics_should_keep_stable_key_and_display_name_contract() {
             analytics: Default::default(),
             total_request_count: 4,
             items: vec![DiagnosticObservation {
+                average_first_text_ms: None,
+                first_text_count: 0,
+                first_text_p95_ms: None,
                 average_first_token_ms: None,
                 key: "acct_diag".to_owned(),
                 providers: Vec::new(),
@@ -850,9 +860,11 @@ pub(super) fn usage_record_with_account(
         error_message: None,
         retry_after_ms: None,
         input_tokens: Some(1),
+        ordinary_input_tokens: Some(1),
         output_tokens: Some(1),
         cached_input_tokens: Some(0),
         cache_write_input_tokens: Some(0),
+        cache_write_details: Vec::new(),
         reasoning_output_tokens: Some(0),
         image_input_tokens: Some(0),
         image_output_tokens: Some(0),
@@ -995,9 +1007,11 @@ async fn usage_route_projects_request_facts_and_billing() {
             upstream_transport: Some("http_sse".to_owned()),
             service_tier: Some("default".to_owned()),
             input_tokens: Some(1),
+            ordinary_input_tokens: Some(1),
             output_tokens: Some(1),
             cached_input_tokens: Some(0),
             cache_write_input_tokens: Some(0),
+            cache_write_details: Vec::new(),
             reasoning_output_tokens: Some(0),
             image_input_tokens: Some(31),
             image_output_tokens: Some(9),
@@ -1051,6 +1065,7 @@ async fn usage_route_projects_request_facts_and_billing() {
             subagent_kind: Some("worker".to_owned()),
             compact: true,
             started_at: Utc::now(),
+            completed_at: Some(Utc::now()),
         });
     {
         let mut records = fixture.usage_records.lock().expect("usage records");
@@ -1953,7 +1968,7 @@ async fn dashboard_summary_identifies_trend_metrics_and_account_usage_values() {
         ),
         (
             "latency",
-            ["firstTokenP95Ms", "latencyP95Ms", "outputThroughputP50"],
+            ["firstTextP95Ms", "latencyP95Ms", "outputThroughputP50"],
         ),
         ("errors", ["errors", "successRate", "requests"]),
     ] {

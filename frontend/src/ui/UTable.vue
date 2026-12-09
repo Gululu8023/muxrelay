@@ -117,7 +117,7 @@ function cellValue(row: T, key: string) {
               @update:model-value="emit('toggleAll')"
             />
           </th>
-          <th v-for="c in columns" :key="c.key" :style="{ textAlign: alignOf(c) }" :aria-sort="sortKey === c.key ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined">
+          <th v-for="c in columns" :key="c.key" :style="{ textAlign: alignOf(c) }" :title="c.hint" :aria-sort="sortKey === c.key ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined">
             <button v-if="c.sortable" type="button" class="u-table__sort" @click="emit('sort', c.key)">
               {{ c.label }}
               <ArrowUp v-if="sortKey === c.key && sortDir === 'asc'" :size="12" />

@@ -297,6 +297,7 @@ async fn records_keep_pagination_and_hide_admin_and_upstream_data() {
             &[
                 "id",
                 "createdAt",
+                "completedAt",
                 "model",
                 "provider",
                 "status",
@@ -307,6 +308,7 @@ async fn records_keep_pagination_and_hide_admin_and_upstream_data() {
                 "costCurrency",
                 "costSource",
                 "firstTokenLatencyMs",
+                "firstTextLatencyMs",
                 "latencyMs",
             ],
         );
@@ -327,6 +329,7 @@ async fn records_keep_pagination_and_hide_admin_and_upstream_data() {
             &[
                 "id",
                 "createdAt",
+                "completedAt",
                 "createdAtDisplay",
                 "model",
                 "provider",
@@ -338,6 +341,8 @@ async fn records_keep_pagination_and_hide_admin_and_upstream_data() {
                 "clientTransport",
                 "upstreamTransport",
                 "tokenDetails",
+                "ordinaryInputTokens",
+                "cacheWriteDetails",
                 "billing",
                 "costAmount",
                 "costCurrency",
@@ -433,6 +438,7 @@ async fn failed_records_without_usage_keep_token_and_billing_details_unknown() {
         record.outcome = RequestOutcome::Failed;
         record.client_status_code = Some(502);
         record.input_tokens = None;
+        record.ordinary_input_tokens = None;
         record.output_tokens = None;
         record.cached_input_tokens = None;
         record.cache_write_input_tokens = None;

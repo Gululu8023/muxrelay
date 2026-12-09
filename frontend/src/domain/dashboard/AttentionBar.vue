@@ -12,7 +12,8 @@ import type { Tone } from '@/ui'
  */
 export interface AttentionItem { key: string, label: string, count: number, tone: Tone, to: RouteLocationRaw }
 
-defineProps<{ items: AttentionItem[], loading?: boolean }>()
+/** title 缺省为「需要处理」；其他页面的同类提示条可传入自己的标题。 */
+defineProps<{ items: AttentionItem[], loading?: boolean, title?: string }>()
 </script>
 
 <template>
@@ -20,7 +21,7 @@ defineProps<{ items: AttentionItem[], loading?: boolean }>()
     <USkeleton v-if="loading" width="260px" height="18px" />
     <template v-else-if="items.length">
       <TriangleAlert :size="16" class="ab__icon" />
-      <b>{{ t('console.dashboard.attention') }}</b>
+      <b>{{ title ?? t('console.dashboard.attention') }}</b>
       <RouterLink v-for="it in items" :key="it.key" :to="it.to" class="ab__item" :class="`is-${it.tone}`">
         <span class="num">{{ it.count }}</span> {{ it.label }}
         <ArrowRight :size="13" />
@@ -32,9 +33,10 @@ defineProps<{ items: AttentionItem[], loading?: boolean }>()
 <style scoped>
 .ab {
   display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; min-height: 44px; padding: 0 var(--space-4);
-  background: var(--warn-soft); border: 1px solid color-mix(in srgb, var(--warn) 30%, transparent); border-radius: var(--radius-lg);
+  /* 与账号状态卡片同一色块浓度：页面级“需要处理”和状态汇总同属一类，不用正文提示的浅底 */
+  background: color-mix(in srgb, var(--warn-solid) var(--stat-mix), var(--surface)); border: 1px solid color-mix(in srgb, var(--warn-solid) var(--cmix-border), var(--surface)); border-radius: var(--radius-lg);
 }
-.ab.is-ok { background: var(--ok-soft); border-color: color-mix(in srgb, var(--ok) 30%, transparent); }
+.ab.is-ok { background: color-mix(in srgb, var(--ok-solid) var(--stat-mix), var(--surface)); border-color: color-mix(in srgb, var(--ok-solid) var(--cmix-border), var(--surface)); }
 .ab__icon { color: var(--warn); }
 .is-ok .ab__icon { color: var(--ok); }
 .ab__item {

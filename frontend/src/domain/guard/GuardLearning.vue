@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { UButton, UEmpty, UNotice, UPagination, USelect, UTable } from '@/ui'
+import { useRoute, useRouter } from 'vue-router'
+import { UButton, UEmpty, UNotice, UPagination, USelect, UTable, UTag } from '@/ui'
 import type { TableColumn } from '@/ui'
 import { getGuardCandidates } from '@/api/modules/guard'
 import { useRemoteData } from '@/composables/useRemoteData'
@@ -15,9 +16,14 @@ import ListToolbar from '@/patterns/ListToolbar.vue'
 import GuardCandidateDialog from './GuardCandidateDialog.vue'
 const state = useGuardState(), status = usePageState('guard.learning.status', 'pending'), page = usePageState('guard.learning.page', 1), pageSize = usePageState('guard.learning.size', 20), selected = ref<number | null>(null), position = ref(0), pendingPosition = ref<number | null>(null)
 const savedSelection = ref<number | null>(null), total = ref(0)
-usePageScope('guard.learning', () => state.scope.value, page)
-watch([status, pageSize, () => state.scope.value], () => { page.value = 1; selected.value = null; pendingPosition.value = null; savedSelection.value = null })
-const { data, loading, error, refresh } = useRemoteData(signal => { void state.asOf.value; return getGuardCandidates({ page: page.value, pageSize: pageSize.value, protocol: state.query.value.protocol, status: status.value || undefined }, { signal, silent: true }) }, { cache: 'guard.learning', key: () => JSON.stringify([state.scope.value, status.value, page.value, pageSize.value]) })
+const route = useRoute(), router = useRouter(), ruleId = computed(() => typeof route.query.ruleId === 'string' ? route.query.ruleId : undefined)
+// 规则跨平台共享；从历史命中定位撤回候选时，不受证据来源协议或上次待审核筛选限制。
+const protocol = computed(() => ruleId.value ? undefined : state.query.value.protocol)
+watch(ruleId, value => { if (value) { status.value = ''; page.value = 1 } }, { immediate: true, flush: 'sync' })
+usePageScope('guard.learning', () => JSON.stringify([protocol.value, ruleId.value]), page)
+watch([status, pageSize, () => state.scope.value, ruleId], () => { page.value = 1; selected.value = null; pendingPosition.value = null; savedSelection.value = null })
+const { data, loading, error, refresh } = useRemoteData(signal => { void state.asOf.value; return getGuardCandidates({ page: page.value, pageSize: pageSize.value, protocol: protocol.value, ruleId: ruleId.value, status: status.value || undefined }, { signal, silent: true }) }, { cache: 'guard.learning', key: () => JSON.stringify([protocol.value, ruleId.value, status.value, page.value, pageSize.value]) })
+function clearRule() { void router.replace({ query: { ...route.query, ruleId: undefined } }) }
 const rows = computed(() => data.value?.items.map(item => ({ ...item, candidateId: item.id, id: String(item.id) })) ?? [])
 const columns = computed<TableColumn[]>(() => [
   { key: 'status', label: t('console.guard.candidateColumns.status'), width: '96px' },
@@ -59,9 +65,10 @@ watch(data, value => {
 }, { immediate: true })
 </script>
 <template>
+  <UNotice tone="info">{{ t('console.guard.candidateEvidenceHint') }}</UNotice>
   <UNotice v-if="error" tone="danger">{{ error }} <UButton @click="refresh">{{ t('console.retry') }}</UButton></UNotice>
   <ListPanel>
-    <template #toolbar><ListToolbar><template #filters><USelect v-model="status" :options="['', 'pending', 'published', 'dismissed', 'disabled'].map(value => ({ value, label: t(value ? 'console.guard.candidateState.' + value : 'console.guard.allStates') }))" :aria-label="t('console.guard.candidateColumns.status')" /></template></ListToolbar></template>
+    <template #toolbar><ListToolbar><template #filters><USelect v-model="status" :options="['', 'pending', 'published', 'dismissed', 'disabled'].map(value => ({ value, label: t(value ? 'console.guard.candidateState.' + value : 'console.guard.allStates') }))" :aria-label="t('console.guard.candidateColumns.status')" /></template><template v-if="ruleId" #actions><UTag :label="t('console.guard.candidateColumns.rule')" :value="ruleId" @remove="clearRule" /></template></ListToolbar></template>
     <UTable :columns="columns" :rows="rows" :loading="loading" row-tier="double" :interactive="false">
       <template #cell-status="{ row }"><StatusText :tone="row.status === 'published' ? 'ok' : row.status === 'pending' ? 'warn' : 'neutral'">{{ t('console.guard.candidateState.' + row.status) }}</StatusText></template>
       <template #cell-rule="{ row }"><div class="gl__rule"><b>{{ row.rule?.name || row.rule?.id || t('console.guard.evidenceOnly') }}</b><span class="faint">{{ row.rule?.category ?? '—' }} {{ t('console.guard.vabab465b2a') }} {{ row.rule?.weight ?? '—' }}</span></div></template>

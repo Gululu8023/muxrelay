@@ -17,7 +17,7 @@ const dim=(index:number)=>!!props.selected&&props.selected.hour!=null&&props.sel
 const isSel=(index:number,cls:HourPick['cls'])=>props.selected?.hour===index&&props.selected.cls===cls
 const summary = computed<SummaryItem[]>(() => [
   ...(['success', '4xx', '5xx'] as const).map((cls, i) => ({ key: cls, label: cls === 'success' ? t('console.requests.results.success') : cls, color: ['var(--ok-solid)', 'var(--warn-solid)', 'var(--danger-solid)'][i], value: props.data ? fmtCompact(cls === 'success' ? props.data.successRequests : props.data.featureCounts[cls === '4xx' ? 'clientError' : 'serverError'] ?? 0) : null, clickable: !!props.data, active: props.selected?.hour === null && props.selected.cls === cls })),
-  { key: 'rate', label: t('common.v47d2ca1352'), value: props.data?.successRate == null ? null : fmtPercent(props.data.successRate * 100) },
+  { key: 'rate', label: t('common.v47d2ca1352'), value: props.data?.successRate == null ? null : fmtPercent(props.data.successRate * 100), hint: t('console.requests.successRateHint') },
 ])
 function pickSummary(key: string) { if (key !== 'rate') emit('pick', { hour: null, cls: key as HourPick['cls'] }) }
 function segmentTitle(index: number, cls: Exclude<HourPick['cls'], 'all'>) {

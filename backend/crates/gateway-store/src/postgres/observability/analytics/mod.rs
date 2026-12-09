@@ -24,7 +24,7 @@ pub(crate) use metrics::MetricState;
 
 pub(crate) const AGGREGATE_COLLECTION: &str = "usage_contribution";
 
-const SCHEMA_VERSION: i32 = 2;
+const SCHEMA_VERSION: i32 = 3;
 const HISTOGRAM_VERSION: i32 = histogram::HISTOGRAM_VERSION;
 
 /// 业务备份只消费已发布小时汇总，重建中的前缀不能作为完整历史导出

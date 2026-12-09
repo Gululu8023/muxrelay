@@ -5,9 +5,9 @@ import { fmtMs, fmtPercent } from '@/utils/format'
 
 export const DEFAULT_REQUEST_COLUMNS = ['time', 'result', 'model', 'transport', 'key', 'platform', 'account', 'plan', 'tokens', 'cacheHitRate', 'latency', 'cost']
 export function requestColumns(): TableColumn[] {
-  const widths: Record<string, string> = { time: '172px', result: '112px', endpoint: '170px', transport: '104px', key: '130px', platform: '84px', plan: '96px', ip: '120px', ua: '180px', id: '110px', tokens: '136px', cacheHitRate: '76px', latency: '128px', cost: '96px' }
+  const widths: Record<string, string> = { time: '172px', result: '112px', endpoint: '170px', transport: '104px', key: '130px', platform: '84px', plan: '96px', ip: '120px', ua: '180px', id: '110px', tokens: '136px', cacheHitRate: '100px', latency: '128px', cost: '96px' }
   return ['time', 'result', 'error', 'model', 'endpoint', 'transport', 'key', 'platform', 'account', 'plan', 'ip', 'ua', 'id', 'tokens', 'cacheHitRate', 'firstToken', 'firstText', 'latency', 'cost', 'attempts'].map(key => ({
-    key, label: t(key === 'cacheHitRate' ? 'console.requests.columns.tableCache' : key === 'latency' ? 'console.dashboard.tabs.latency' : 'console.requests.columns.' + key), sortable: ['time', 'tokens', 'cacheHitRate', 'firstToken', 'firstText', 'latency', 'cost'].includes(key),
+    key, label: t(key === 'latency' ? 'console.dashboard.tabs.latency' : 'console.requests.columns.' + key), sortable: ['time', 'tokens', 'cacheHitRate', 'firstToken', 'firstText', 'latency', 'cost'].includes(key),
     kind: ['tokens', 'cacheHitRate', 'firstToken', 'firstText', 'latency', 'cost', 'attempts'].includes(key) ? 'number' : key === 'time' ? 'time' : ['transport','platform','plan'].includes(key) ? 'tag' : 'text',
     width: widths[key], minWidth: key === 'model' ? '240px' : key === 'account' ? '220px' : key === 'error' ? '280px' : undefined,
   }))
@@ -42,18 +42,19 @@ export function outboundLabel(outbound: UsageOutboundContext | null | undefined)
   return outbound == null ? t('console.requests.history.notRecorded') : outbound.kind === 'direct' ? t('console.requests.history.direct') : outbound.endpoint
 }
 
-export function requestTimingRows(record: Pick<UsageRecord, 'latencyDetails' | 'attemptCount'>, context?: UsageExecutionContext) {
+export function requestTimingRows(record: Pick<UsageRecord, 'latencyDetails' | 'firstTokenLatencyMs' | 'attemptCount'>, context?: UsageExecutionContext) {
   const attempt = context?.attempts[record.attemptCount]
   // 既有选号计时累计各次尝试；新队列观测只匹配末次，不用部分采集的和冒充全量。
   // 排队是所属阶段的子集；各观测起点不同，不相加构造总耗时。
   const values = {
     ...record.latencyDetails,
+    firstTokenLatencyMs: record.firstTokenLatencyMs,
     gatewayPreparationMs: context?.admission?.gatewayPreparationMs,
     keyQueueWaitMs: context?.admission?.keyQueueWaitMs,
     lastAccountSelectionMs: attempt?.accountSelectionMs,
     lastAccountQueueWaitMs: attempt?.accountQueueWaitMs,
   }
-  const keys = ['gatewayPreparationMs', 'keyQueueWaitMs', 'admissionDecisionMs', 'accountSelectionWaitMs', 'lastAccountSelectionMs', 'lastAccountQueueWaitMs', 'transportDecisionWaitMs', 'wsConnectMs', 'upstreamHeadersMs', 'firstEventMs', 'firstReasoningMs', 'firstTextMs', 'upstreamResponseMs', 'upstreamApiOverheadMs', 'upstreamEngineMs', 'openaiProcessingMs'] as const
+  const keys = ['gatewayPreparationMs', 'keyQueueWaitMs', 'admissionDecisionMs', 'accountSelectionWaitMs', 'lastAccountSelectionMs', 'lastAccountQueueWaitMs', 'transportDecisionWaitMs', 'wsConnectMs', 'upstreamHeadersMs', 'firstEventMs', 'firstReasoningMs', 'firstTokenLatencyMs', 'firstTextMs', 'upstreamResponseMs', 'upstreamApiOverheadMs', 'upstreamEngineMs', 'openaiProcessingMs'] as const
   return keys.map(key => ({ key, label: t('console.requests.timings.' + key), value: values[key] }))
 }
 

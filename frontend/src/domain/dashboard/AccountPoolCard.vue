@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { CircleCheck, RefreshCw, ShieldAlert, TriangleAlert } from '@lucide/vue'
+import { CircleCheck, Clock, PowerOff, ShieldAlert } from '@lucide/vue'
 import { computed } from 'vue'
 import { UEmpty, UIconTile, UProgress, UValue } from '@/ui'
 import type { Tone } from '@/ui'
@@ -9,11 +9,18 @@ import { fmtCompact, fmtPercent } from '@/utils/format'
 import { formatUsd, t } from '@/i18n'
 import AccountPoolGrid from './AccountPoolGrid.vue'
 const props = defineProps<{ pool?: DashboardPoolSummary, capacity?: DashboardCapacityInfo, strategy?: string, models: DashboardModelRank[], accounts: DashboardPoolAccount[], loading?: boolean }>()
+// 四类互斥且相加等于账号总数，与账号管理页同一口径：受限包含限流冷却（短时自动恢复）与额度受限（上游耗尽或本地限额暂停），分项在卡内列出。
+// 受限分项只在有受限账号时显示：全为 0 的“限流冷却 0 · 额度受限 0”没有信息量。
+const limitedDetail = computed(() => {
+  const pool = props.pool
+  const quota = pool ? pool.quotaPaused + pool.quotaExhausted : 0
+  return pool && pool.rateLimited + quota > 0 ? t('console.account.overview.limitedHint', { rate: pool.rateLimited, quota }) : null
+})
 const rows = computed(() => [
   { key:'normal', label:t('console.dashboard.poolStates.normal'), icon:CircleCheck, tone:'ok' as Tone, n:props.pool?.normal ?? null },
-  { key:'quota', label:t('console.dashboard.poolStates.quotaLimited'), icon:TriangleAlert, tone:'warn' as Tone, n:props.pool ? props.pool.quotaPaused + props.pool.quotaExhausted : null },
-  { key:'limited', label:t('console.dashboard.poolStates.rateLimited'), icon:RefreshCw, tone:'info' as Tone, n:props.pool?.rateLimited ?? null },
+  { key:'limited', label:t('console.dashboard.poolStates.limited'), icon:Clock, tone:'warn' as Tone, n:props.pool ? props.pool.rateLimited + props.pool.quotaPaused + props.pool.quotaExhausted : null, detail:limitedDetail.value },
   { key:'error', label:t('console.dashboard.poolStates.error'), icon:ShieldAlert, tone:'danger' as Tone, n:props.pool?.error ?? null },
+  { key:'disabled', label:t('console.dashboard.poolStates.disabled'), icon:PowerOff, tone:'neutral' as Tone, n:props.pool?.disabled ?? null },
 ])
 const shown = computed(() => props.accounts)
 const rate = computed(() => props.pool?.total ? props.pool.normal / props.pool.total * 100 : null)
@@ -50,7 +57,7 @@ const full = computed(() => pct.value !== null && pct.value >= 100)
         <div class="pc__rate"><b class="mono" :class="{ warn: (rate ?? 100) < 90 }"><UValue :value="rate" :format="v => fmtPercent(v, 1)" /></b><small>{{ t('console.dashboard.v442b15666c') }}</small></div>
       </header>
       <div class="pc__counts">
-        <div v-for="r in rows" :key="r.key" :class="`is-${r.tone}`"><UIconTile :icon="r.icon" :tone="r.tone" size="sm" /><span class="pc__cl">{{ r.label }}</span><b class="mono"><UValue :value="r.n" /></b></div>
+        <div v-for="r in rows" :key="r.key" :class="`is-${r.tone}`"><UIconTile :icon="r.icon" :tone="r.tone" size="sm" /><span class="pc__cl">{{ r.label }}<small v-if="r.detail" class="pc__cd" :title="r.detail">{{ r.detail }}</small></span><b class="mono"><UValue :value="r.n" /></b></div>
       </div>
       <AccountPoolGrid :accounts="shown" />
     </div>
@@ -105,6 +112,9 @@ const full = computed(() => pct.value !== null && pct.value >= 100)
 .pc__counts > div.is-warn { --c: var(--warn-solid); }
 .pc__counts > div.is-info { --c: var(--info-solid); }
 .pc__counts > div.is-danger { --c: var(--danger-solid); }
+/* 分项与标签同一行、单行省略，避免只有一张卡变高 */
+.pc__cl { display: flex; align-items: baseline; gap: var(--space-2); min-width: 0; }
+.pc__cd { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-xs); color: var(--text-2); }
 .pc__counts :deep(.u-tile) { background: var(--surface); }
 .pc__cl { font-size: var(--text-sm); font-weight: 500; color: var(--text); }
 .pc__counts > div > b { font-size: 20px; font-weight: 650; line-height: 1.1; color: color-mix(in oklab, var(--c) 85%, black); }

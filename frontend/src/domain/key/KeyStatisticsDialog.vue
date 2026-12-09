@@ -7,7 +7,7 @@ import { keyBudgetWindows } from './budgetWindows'
 import { getKeyStatistics, getKeyModelTotals } from '@/api/modules/keys'
 import type { ApiKey, KeyStatisticsPeriod, KeyUsageMetric } from '@/api/modules/keys'
 import { useRemoteData } from '@/composables/useRemoteData'
-import { formatDate, formatNumber, formatUsd, i18n, t } from '@/i18n'
+import { formatDate, formatNumber, formatUsd, t } from '@/i18n'
 
 const props = defineProps<{ keyItem: ApiKey | null }>()
 defineEmits<{ close: [] }>()
@@ -51,8 +51,6 @@ const columns = computed<TableColumn[]>(() => [
 ])
 function refresh() { anchor.value = Date.now() }
 const limits = computed(() => data.value ? keyBudgetWindows(data.value.budget) : [])
-// 纵轴用紧凑记数（1.5M、20K），避免完整千分位数字被绘图区左侧截断。
-const compact = (value: number) => new Intl.NumberFormat(i18n.global.locale.value, { notation: 'compact', maximumFractionDigits: 1 }).format(value)
 </script>
 <template>
   <!--
@@ -75,7 +73,7 @@ const compact = (value: number) => new Intl.NumberFormat(i18n.global.locale.valu
             <div><dt>Token</dt><dd class="mono"><UValue :value="data.totals.tokens" :format="formatNumber" /></dd></div>
             <div><dt>{{ t('console.portal.cost') }}</dt><dd class="mono" :title="data.totals.hasMissingCost ? t('console.portal.partialCost') : undefined">{{ data.totals.hasEstimatedCost ? '≈ ' : '' }}{{ formatUsd(data.totals.costUsd) }}<sup v-if="data.totals.hasMissingCost" class="ks__mark">†</sup></dd></div>
           </dl>
-          <UAreaChart v-if="chart.length" :series="chart" :labels="data.dates" :height="200" :format-point="pointValue" :format-value="compact" :aria-label="t('console.key.statistics.trend')" />
+          <UAreaChart v-if="chart.length" :series="chart" :labels="data.dates" :height="200" :format-point="pointValue" :aria-label="t('console.key.statistics.trend')" />
           <UEmpty v-else :title="t('console.none')" />
           <p v-if="data.totals.hasEstimatedCost || data.totals.hasMissingCost" class="ks__note faint">{{ data.totals.hasMissingCost ? '† ' + t('console.portal.partialCost') : t('console.key.statistics.estimated') }}</p>
         </section>

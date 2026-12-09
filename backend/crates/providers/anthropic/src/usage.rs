@@ -99,9 +99,11 @@ impl UsageCapture {
             .get("cache_creation_input_tokens")
             .and_then(Value::as_u64);
         let output = self.fields.get("output_tokens").and_then(Value::as_u64);
+        // Anthropic 的普通输入不含缓存读写；任一分项未知时不能把部分和当成总输入。
         let input = ordinary
-            .and_then(|input| input.checked_add(read.unwrap_or(0)))
-            .and_then(|input| input.checked_add(write.unwrap_or(0)));
+            .zip(read)
+            .zip(write)
+            .and_then(|((input, read), write)| input.checked_add(read)?.checked_add(write));
         let usage = Usage {
             input_tokens: input,
             total_tokens: input
@@ -128,8 +130,10 @@ impl UsageCapture {
         } else {
             200_000
         };
-        let long_context = usage
-            .input_tokens
+        // 缓存分项未知不改变既有计价分档；已知输入下界仍可确认长上下文。
+        let long_context = ordinary
+            .and_then(|input| input.checked_add(read.unwrap_or(0)))
+            .and_then(|input| input.checked_add(write.unwrap_or(0)))
             .is_some_and(|input| input > long_threshold);
         let select_band = |normal, long| {
             if long_context

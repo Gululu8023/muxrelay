@@ -33,6 +33,45 @@ fn digest(parts: &[&str]) -> String {
 }
 
 impl HostPromptGuard {
+    pub(super) async fn record_local_incident(
+        &self,
+        context: &PromptGuardContext<'_>,
+        feedback: &Feedback,
+        locked: bool,
+    ) -> Result<(), &'static str> {
+        let scopes: Vec<_> = feedback
+            .lock_scopes
+            .iter()
+            .filter(|scope| locked || scope.starts_with("session:"))
+            .cloned()
+            .collect();
+        if scopes.is_empty() || !locked && feedback.lock_hours.is_none() {
+            return Ok(());
+        }
+        let incident = GuardIncident {
+            request_id: context.request_id.into(),
+            client_key_id: context.client_key_id.into(),
+            protocol: feedback.protocol.clone(),
+            model: feedback.model.clone(),
+            fingerprint: feedback.fingerprint.clone(),
+            lock_scopes: scopes,
+            evidence: None,
+            evidence_quality: "disabled".into(),
+            learning_enabled: false,
+            code: if locked {
+                "conversation_locked"
+            } else {
+                "local_policy"
+            }
+            .into(),
+        };
+        self.store
+            .as_ref()
+            .ok_or("prompt_guard_store_unavailable")?
+            .record_incident(incident, if locked { None } else { feedback.lock_hours })
+            .await
+            .map_err(|_| "prompt_guard_store_unavailable")
+    }
     pub(super) fn prepare_feedback(
         &self,
         operation: &Operation,

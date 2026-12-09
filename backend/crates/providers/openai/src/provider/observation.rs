@@ -33,6 +33,7 @@ pub(super) struct OpenAiResponseObservationState {
     stream: bool,
     requested_service_tier: Option<String>,
     upstream_service_tier: Option<String>,
+    raw_usage: Map<String, Value>,
     rate_limit_headers: Vec<(String, String)>,
     timings: ProviderResponseTimings,
     terminal: Option<OpenAiResponseTerminal>,
@@ -79,6 +80,7 @@ impl OpenAiResponseObservationState {
             stream: request.stream(),
             requested_service_tier: normalize_service_tier(request.service_tier()),
             upstream_service_tier: None,
+            raw_usage: Map::new(),
             rate_limit_headers: selected_observation_headers(&response.rate_limit_headers),
             timings: openai_response_timings(
                 &response.transport_metrics,
@@ -137,7 +139,7 @@ impl OpenAiResponseObservationState {
         started_at: Instant,
     ) -> bool {
         let mut changed = false;
-        // 首字采用首响应载荷边界，真实推理与正文仍分别计时
+        // 首响应载荷沿用既有边界，真实推理与正文分别计时。
         if signals.response_data {
             changed |= insert_first_timing(&mut self.timings.first_token_ms, started_at);
         }
@@ -158,6 +160,14 @@ impl OpenAiResponseObservationState {
             return false;
         }
         self.upstream_service_tier = Some(service_tier);
+        true
+    }
+
+    pub(super) fn observe_raw_usage(&mut self, usage: &Map<String, Value>) -> bool {
+        if self.raw_usage == *usage {
+            return false;
+        }
+        self.raw_usage = usage.clone();
         true
     }
 
@@ -270,6 +280,9 @@ impl OpenAiResponseObservationState {
             )),
         );
         metadata.insert("requestSummary".to_owned(), self.request_summary.clone());
+        if !self.raw_usage.is_empty() {
+            metadata.insert("rawUsage".to_owned(), Value::Object(self.raw_usage.clone()));
+        }
         if let Some(service_tier) = &self.requested_service_tier {
             metadata.insert(
                 "requestedServiceTier".to_owned(),

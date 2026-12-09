@@ -137,7 +137,7 @@ fn push_fact_statistics_by_currency(
 }
 
 // 事实聚合与汇总读取共用指标清单，防止新增计数只在其中一条路径生效。
-// 用量和费用按已知账本值累计，与交付结果独立；完成条件仅用于交付与性能指标。
+// 用量和费用按已知账本值累计，与交付结果独立；交付时延与首字/速率各自使用对应样本边界。
 fn counter_expressions() -> Vec<(String, String)> {
     let mut counters = vec![
         ("request_count".to_owned(), "count(*)".to_owned()),
@@ -150,6 +150,9 @@ fn counter_expressions() -> Vec<(String, String)> {
         ("window_total_tokens".to_owned(), "coalesce(sum(coalesce(total_tokens,coalesce(input_tokens,0)::numeric+coalesce(output_tokens,0))),0)".to_owned()),
         ("cache_eligible_request_count".to_owned(), "count(*) filter(where input_tokens>0 and cached_input_tokens is not null)".to_owned()),
         ("cache_hit_request_count".to_owned(), "count(*) filter(where input_tokens>0 and cached_input_tokens>0)".to_owned()),
+        ("cache_rate_input_tokens".to_owned(), "coalesce(sum(input_tokens) filter(where input_tokens>0 and cached_input_tokens is not null),0)".to_owned()),
+        ("cache_rate_cached_input_tokens".to_owned(), "coalesce(sum(cached_input_tokens) filter(where input_tokens>0 and cached_input_tokens is not null),0)".to_owned()),
+        ("cache_rate_sample_count".to_owned(), "count(*) filter(where input_tokens>0 and cached_input_tokens is not null)".to_owned()),
         ("image_request_count".to_owned(), "count(*) filter(where is_completed_usage and image_generation_succeeded)".to_owned()),
         ("image_request_failed_count".to_owned(), "count(*) filter(where is_completed_usage and not image_generation_succeeded)".to_owned()),
     ];
@@ -243,6 +246,10 @@ fn counter_expressions() -> Vec<(String, String)> {
             format!("coalesce(sum({name}) filter(where is_completed_usage),0)"),
         ));
     }
+    counters.push((
+        "first_text_ms_sum".to_owned(),
+        "coalesce(sum(first_text_ms) filter(where outcome<>'running' and completed_at is not null),0)".to_owned(),
+    ));
     for (name, column) in [
         ("standard_usd", "standard_cost_amount"),
         ("no_cache_usd", "no_cache_cost_amount"),
@@ -299,7 +306,7 @@ fn push_distribution_statistics(
     query.push(") as exact_percentiles");
 }
 
-fn sample_expressions() -> [(&'static str, &'static str); 6] {
+fn sample_expressions() -> [(&'static str, &'static str); 7] {
     [
         (
             "admission_decision_ms",
@@ -322,8 +329,13 @@ fn sample_expressions() -> [(&'static str, &'static str); 6] {
             "case when is_completed_usage then first_token_ms::double precision end",
         ),
         (
+            "first_text_ms",
+            "case when outcome<>'running' and completed_at is not null then first_text_ms::double precision end",
+        ),
+        // 与内存增量路径一致：只取终态实际观测，分母包含完整请求等待与思考时间。
+        (
             "throughput",
-            "case when is_completed_usage and output_tokens>0 and upstream_response_ms>0 then output_tokens::double precision*1000.0/upstream_response_ms::double precision end",
+            "case when outcome<>'running' and completed_at is not null and output_tokens>0 and latency_ms>0 then output_tokens::double precision*1000.0/latency_ms::double precision end",
         ),
     ]
 }

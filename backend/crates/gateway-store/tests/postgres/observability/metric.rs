@@ -85,6 +85,10 @@ fn assert_selected_metrics(
             actual.first_token_latency_percentiles,
             expected.first_token_latency_percentiles
         ),
+        Metric::FirstText => assert_eq!(
+            actual.first_text_latency_percentiles,
+            expected.first_text_latency_percentiles
+        ),
         Metric::Throughput => assert_eq!(
             (
                 actual.output_throughput_p10,
@@ -129,6 +133,9 @@ fn assert_selected_metrics(
     }
     if metric != Metric::FirstToken {
         assert_eq!(actual.first_token_latency_percentiles, Default::default());
+    }
+    if metric != Metric::FirstText {
+        assert_eq!(actual.first_text_latency_percentiles, Default::default());
     }
     if metric != Metric::Throughput {
         assert_eq!(actual.output_throughput_p50, None);

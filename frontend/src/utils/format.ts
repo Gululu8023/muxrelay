@@ -29,6 +29,14 @@ export function fmtDateTime(ts: number | null | undefined): string | null {
   return deploymentDateTime(ts)
 }
 
+/** 较长的等待时间换算为人能读的单位：不足 1 分钟按秒，不足 1 小时按分钟，其余为“约 H 小时 M 分”。 */
+export function fmtDurationLong(ms: number): string {
+  if (ms < 60_000) return t('console.durations.seconds', { n: Math.max(1, Math.ceil(ms / 1000)) })
+  const minutes = Math.round(ms / 60_000)
+  if (minutes < 60) return t('console.durations.minutes', { n: minutes })
+  return minutes % 60 ? t('console.durations.hoursMinutes', { h: Math.floor(minutes / 60), m: minutes % 60 }) : t('console.durations.hours', { h: minutes / 60 })
+}
+
 export function fmtRelative(ts: number | null, now = Date.now()): string | null {
   if (ts == null) return null
   const seconds = Math.round((ts - now) / 1000), magnitude = Math.abs(seconds)
