@@ -17,6 +17,20 @@ const loading = ref(false), busy = ref(false), error = ref(''), blocked = ref(fa
 let preview: PricingSyncPreview | undefined, controller: AbortController | undefined
 const toast = useToast(), count = computed(() => Object.keys(selected.value).length)
 const selectable = computed(() => data.value?.selectable ?? [])
+const skippedModels = computed(() => {
+  const source = data.value?.preview
+  if (!source) return []
+  const models = new Map<string, string>(), search = query.value.trim().toLowerCase()
+  // skipped 包含档位诊断；只列整模型无来源价格的项，完整 ID 的后缀和冒号保持原样。
+  for (const diagnostic of source.skipped) {
+    const key = diagnostic.split(': ', 1)[0]!, separator = key.indexOf('/')
+    const provider = key.slice(0, separator), model = key.slice(separator + 1)
+    if ((props.provider && provider !== props.provider) || !model.toLowerCase().includes(search)) continue
+    if (Object.keys(source.prices[provider]?.[model]?.bands ?? {}).length) continue
+    models.set(key, model)
+  }
+  return [...models.values()]
+})
 const allSelected = computed(() => selectable.value.length > 0 && selectable.value.every(row => !!selected.value[row.id]))
 const someSelected = computed(() => selectable.value.some(row => !!selected.value[row.id]) && !allSelected.value)
 function selectAll(value: boolean) {
@@ -78,12 +92,12 @@ async function apply() {
     <p v-if="selectable.length > 10000" class="faint">{{ t('console.pricing.selectionLimit') }}</p>
     <p v-if="loading" class="faint">{{ t('console.loading') }}</p><UEmpty v-else-if="!data?.items.length" :title="t('console.pricing.noDifferences')" />
     <ul class="pr__diff"><li v-for="row in data?.items ?? []" :key="row.id" :class="{ 'is-keep': row.hasOverride }">
-      <UCheckbox :model-value="!!selected[row.id]" :label="row.model" :disabled="loading || busy || blocked || row.hasOverride" @update:model-value="value => pick(row.id, row.provider, row.model, value)" />
+      <UCheckbox :model-value="!!selected[row.id]" :label="row.model" :disabled="loading || busy || blocked" @update:model-value="value => pick(row.id, row.provider, row.model, value)" />
       <span class="mono" :title="row.provider + ' / ' + row.model">{{ row.model }}<small class="faint pr__kind">{{ t('console.pricing.syncKinds.' + (!row.before ? 'add' : !row.after ? 'remove' : 'update')) }}</small></span><span class="faint">{{ t('console.pricing.prices.input') }}</span><span class="mono">{{ row.before ? formatUsd(row.before.bands.standard?.input ?? null, 'exact') : t('console.pricing.notSynced') }} → {{ row.after ? formatUsd(row.after.bands.standard?.input ?? null, 'exact') : t('console.pricing.removeSource') }}</span><UBadge v-if="row.hasOverride" tone="accent">{{ t('console.pricing.keepOverride') }}</UBadge>
       <details class="pr__details"><summary>{{ t('console.pricing.allBands') }}</summary><ConfigComparison kind="pricing" :before="row.before" :after="row.after" :before-label="t('console.comparison.current')" :after-label="t('console.comparison.incoming')" /></details>
     </li></ul>
     <UPagination v-model:page="page" v-model:page-size="pageSize" :total="data?.total ?? 0" :disabled="loading || busy" />
-    <details v-if="data?.preview.skipped.length"><summary>{{ t('console.pricing.skippedModels', { count: data.preview.skipped.length }) }}</summary><pre>{{ data.preview.skipped.join('\n') }}</pre></details>
+    <details v-if="skippedModels.length"><summary>{{ t('console.pricing.skippedModels', { count: skippedModels.length }) }}</summary><pre>{{ skippedModels.join('\n') }}</pre></details>
     <template #footer><UButton :disabled="busy" @click="close">{{ t('console.cancel') }}</UButton><UButton variant="primary" :loading="busy" :disabled="!count || loading || blocked" @click="apply">{{ t('console.pricing.applySync', { count }) }}</UButton></template>
   </UDialog>
 </template>

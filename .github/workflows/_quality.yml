@@ -290,6 +290,8 @@ jobs:
       - name: Check workflow script syntax
         run: |
           bash -n release/publish
+          bash -n deploy/install.sh
+          bash -n deploy/test-install.sh
           sh -n scripts/prepare-veil.sh
           shopt -s globstar nullglob
           for script in .github/**/*.sh; do bash -n "$script"; done
@@ -297,3 +299,6 @@ jobs:
           ruby .github/scripts/toolchains.rb
           ruby -r './.github/scripts/release-metadata' -e 'ReleaseMetadata.platforms'
           ruby -rjson -e 'ARGV.each { |path| JSON.parse(File.read(path)) }' .github/rulesets/*.json
+
+      - name: Check installer configuration and repeat runs
+        run: bash deploy/test-install.sh

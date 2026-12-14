@@ -133,19 +133,38 @@ flowchart LR
 curl -fsSL https://raw.githubusercontent.com/Gululu8023/muxrelay/main/deploy/install.sh -o install.sh && bash install.sh
 ```
 
-脚本会在当前目录下创建 `muxrelay/`，下载部署文件、生成密码并启动服务。结束时会显示访问地址和管理员密码，请记下来。
+脚本会询问安装目录、应用访问端口和绑定 IP、管理员用户名和初始密码、IANA 时区、安装版本。密码输入不回显，留空随机生成；其他项目回车采用默认值。PostgreSQL 和 Redis 默认只在容器网络内访问，需要从宿主机连接时可输入映射端口，且只绑定 `127.0.0.1`。新装前会检查端口格式、占用和映射之间的冲突，需要宿主机提供 `ss`（iproute2）和时区数据（tzdata）。结束时会显示访问地址和管理员密码，请记下来。
+
+环境变量预设的项目不再询问。无控制终端时使用预设和默认值，也可用 `bash install.sh --non-interactive` 跳过全部交互。交互只读取 `/dev/tty`，支持管道方式运行脚本。
 
 | 环境变量 | 用途 | 默认值 |
 | --- | --- | --- |
 | `INSTALL_DIR` | 安装目录，建议写绝对路径 | 当前目录下的 `muxrelay/` |
-| `MUXRELAY_RELEASE_TAG` | 安装指定 Release 版本 | 跟随 `main` 分支 |
+| `APP_PORT` | 应用宿主机访问端口，1–65535 | `8080` |
+| `APP_BIND_ADDRESS` | 应用绑定的 IPv4 或 IPv6 地址；`0.0.0.0` 允许外部 IPv4 访问 | `127.0.0.1` |
+| `ADMIN_USERNAME` | 管理员初始用户名，不能为空或含控制字符、`$` | `muxadmin` |
 | `ADMIN_PASSWORD` | 管理员初始密码，至少 12 位，不能包含 `$`，也不能是常见弱口令 | 随机生成 |
+| `MUXRELAY_TIMEZONE` | IANA 时区 | `Asia/Shanghai` |
+| `MUXRELAY_RELEASE_TAG` | `main` / `latest`，或指定 Release 的 `v版本号` | 跟随 `main` 分支 |
+| `POSTGRES_HOST_PORT` | PostgreSQL 宿主机回环映射端口；`0` 不映射 | `0` |
+| `REDIS_HOST_PORT` | Redis 宿主机回环映射端口；`0` 不映射 | `0` |
+| `CLIENT_KEYS_FILE` | 可选的 UTF-8 CSV 文件路径，每条仅有名称、原 Key 两列，无表头，不限制文件后缀；启用时需要 `python3` | 不导入 |
+| `IMPORT_ADMIN_USERNAME` / `IMPORT_ADMIN_PASSWORD` | 已有部署导入时使用的当前管理员登录凭据；密码支持隐藏交互输入 | 用户名 `muxadmin`，密码必填 |
 
 ```bash
-INSTALL_DIR="$HOME/services/muxrelay" bash install.sh
+INSTALL_DIR="$HOME/services/muxrelay" APP_PORT=18080 MUXRELAY_TIMEZONE=UTC bash install.sh --non-interactive
 ```
 
-在已有安装目录里再次运行脚本，不会改动现有配置，也不会升级版本。想自己一步步部署请看[手动安装](deploy/README.md#手动安装)，不用 Docker 请看 [Linux 二进制部署](deploy/README.md#linux-二进制部署)。
+选择已有安装目录再次运行时，只沿用现有配置、密码、端口、容器和本地镜像，不会升级版本；新传入的初始化选项不会覆盖已有部署文件，缺失镜像按现有文件补拉。选择结果保存在 `deploy/compose.yaml` 和 `deploy/config.yaml`，不需要 `.env`。想自己一步步部署请看[手动安装](deploy/README.md#手动安装)，不用 Docker 请看 [Linux 二进制部署](deploy/README.md#linux-二进制部署)。
+
+迁移旧网关的客户端 Key 时，可在交互中填写文件路径，或预设 `CLIENT_KEYS_FILE`。文件按标准 CSV 解析；名称中有逗号时用双引号包裹，双引号写成两个双引号，例如：
+
+```csv
+我的客户端,sk-existing-key-a
+"团队, A",sk-existing-key-b
+```
+
+脚本先完整校验文件（UTF-8、两列、非空名称、可见 ASCII Key、无重复名称或 Key），服务健康后通过管理 API 创建客户端 Key，保留原 Key；分组、限流、预算和身份覆盖使用管理端新建时的默认值，之后可在后台调整。重跑只有明确选择文件才导入；已有部署需提供当前登录密码，初始化密码不会重置账户。已存在的名称或 Key 会保留现状并单独报告冲突；部分失败按条目和源文件行号报告，网络错误的结果可能未知，请先在后台核对，脚本不会自动重放。文件含明文 Key，请自行妥善保管。
 
 ### 升级
 

@@ -464,7 +464,8 @@ where
     }
     let total = rows.len();
     // 从完整差异集合生成跨页选择名单，不能将当前页或来源全目录当作可同步集合。
-    let selectable: Vec<_> = rows.iter().filter(|row| row["hasOverride"] == false).map(|row|
+    // 同步只更新来源价目；人工覆盖仍按档位优先，不能因此屏蔽同模型的其他来源档位。
+    let selectable: Vec<_> = rows.iter().map(|row|
         serde_json::json!({ "id": row["id"], "provider": row["provider"], "model": row["model"] })).collect();
     let items: Vec<_> = rows
         .into_iter()

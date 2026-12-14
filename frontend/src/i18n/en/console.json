@@ -284,8 +284,9 @@
       "fastLabel": "Fast mode",
       "fast": {
         "default": "Follow default",
-        "enabled": "Force on",
-        "disabled": "Force off"
+        "enabled": "Enable Fast (supported models)",
+        "ultrafast": "Enable Ultrafast (supported models)",
+        "disabled": "Disable all acceleration tiers"
       },
       "image": "Image generation",
       "subagents": "Subagents",
@@ -784,6 +785,8 @@
       "startedAt": "Started",
       "downloadCatalog": "Download model catalog",
       "subscription": "Subscription",
+      "subscriptionExpiresAt": "Subscription expires",
+      "subscriptionObservedAt": "Last successful observation: {time}",
       "forecastHint": "Forecasts are calculated by the server from observed quota windows; they do not guarantee upstream availability",
       "weekly": "Weekly",
       "monthly": "Monthly",
@@ -2376,7 +2379,7 @@
       "removeSource": "Remove synced price; use built-in price or unknown",
       "allBands": "View all band differences",
       "noDifferences": "No matching pricing differences",
-      "skippedModels": "{count} source entries were not adopted",
+      "skippedModels": "Models without syncable source prices ({count})",
       "applySync": "Sync {count} selected items",
       "syncConfirmed": "Prices synchronized",
       "syncRecheck": "Sync was not confirmed. Reload and review the current differences before submitting again; no automatic retry is performed.",
@@ -2563,6 +2566,7 @@
         "fast_mode": {
           "default": "Default",
           "enabled": "Enabled",
+          "ultrafast": "Ultrafast",
           "disabled": "Disabled"
         },
         "model_access_mode": {

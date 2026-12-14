@@ -613,6 +613,7 @@ pub(super) struct FakeAccountStore {
     automations: Mutex<
         BTreeMap<String, gateway_admin::model::reset_credit_automation::ResetCreditAutomation>,
     >,
+    subscriptions: Mutex<BTreeMap<String, (AccountRecord, ProviderSubscription)>>,
 }
 
 impl FakeAccountStore {
@@ -634,6 +635,7 @@ impl FakeAccountStore {
             quota_forecast_history: Mutex::new(QuotaForecastHistory::default()),
             update_commands: Mutex::new(Vec::new()),
             automations: Mutex::default(),
+            subscriptions: Mutex::default(),
         })
     }
 
@@ -723,6 +725,47 @@ impl FakeAccountStore {
 
 #[async_trait]
 impl AccountStore for FakeAccountStore {
+    async fn load_subscription_observations(
+        &self,
+        accounts: &[&AccountRecord],
+    ) -> AdminStoreResult<BTreeMap<String, ProviderSubscription>> {
+        let current = self.accounts.lock().unwrap();
+        let saved = self.subscriptions.lock().unwrap();
+        Ok(accounts
+            .iter()
+            .filter_map(|account| {
+                let (owner, observation) = saved.get(&account.id)?;
+                let current = current.iter().find(|item| item.id == account.id)?;
+                (subscription_identity_matches(owner, account)
+                    && subscription_identity_matches(owner, current))
+                .then(|| (account.id.clone(), observation.clone()))
+            })
+            .collect())
+    }
+
+    async fn save_subscription_observation(
+        &self,
+        account: &AccountRecord,
+        subscription: &ProviderSubscription,
+    ) -> AdminStoreResult<bool> {
+        let current = self.accounts.lock().unwrap();
+        if !current.iter().any(|item| {
+            item.credential_revision == account.credential_revision
+                && subscription_identity_matches(item, account)
+        }) {
+            return Ok(false);
+        }
+        let mut saved = self.subscriptions.lock().unwrap();
+        if saved.get(&account.id).is_some_and(|(owner, previous)| {
+            subscription_identity_matches(owner, account)
+                && previous.observed_at > subscription.observed_at
+        }) {
+            return Ok(false);
+        }
+        saved.insert(account.id.clone(), (account.clone(), subscription.clone()));
+        Ok(true)
+    }
+
     async fn load_quota_query_accounts(
         &self,
         provider: Option<&gateway_core::routing::ProviderKind>,
@@ -3227,6 +3270,14 @@ fn empty_profile_statistics() -> ProviderProfileStatistics {
     }
 }
 
+fn subscription_identity_matches(left: &AccountRecord, right: &AccountRecord) -> bool {
+    left.id == right.id
+        && left.provider_kind == right.provider_kind
+        && left.authentication_kind == right.authentication_kind
+        && left.upstream_user_id == right.upstream_user_id
+        && left.upstream_account_id == right.upstream_account_id
+}
+
 fn personal_info_subscription() -> ProviderSubscription {
     ProviderSubscription {
         created_at: None,
@@ -3380,6 +3431,7 @@ async fn personal_info_should_discard_results_when_account_changes_during_query(
             capabilities.subscription = true;
         }
         let barrier = Arc::new(tokio::sync::Barrier::new(3));
+        *provider.subscription_result.lock().unwrap() = Ok(Some(personal_info_subscription()));
         *provider.personal_info_barrier.lock().unwrap() = Some(barrier.clone());
         let store = FakeAccountStore::new("openai", events());
         let services = accounts_service(provider, store.clone()).await;
@@ -3408,7 +3460,99 @@ async fn personal_info_should_discard_results_when_account_changes_during_query(
             gateway_admin::model::AdminErrorKind::Conflict
         };
         assert_eq!(result.unwrap_err().kind(), expected);
+        assert!(store.subscriptions.lock().unwrap().is_empty());
     }
+}
+
+#[tokio::test]
+async fn subscription_observations_survive_failures_and_refresh_after_renewal() {
+    let provider = FakeProviderAdmin::new("openai", events());
+    provider.capabilities.lock().unwrap().subscription = true;
+    let mut first = personal_info_subscription();
+    first.expires_at = Some(Utc::now() - TimeDelta::days(1));
+    *provider.subscription_result.lock().unwrap() = Ok(Some(first.clone()));
+    let store = FakeAccountStore::new("openai", events());
+    let services = accounts_service(provider.clone(), store.clone()).await;
+    let id = ProviderAccountId::new("acct_test").unwrap();
+    let info = services.accounts().personal_info(&id).await.unwrap();
+    assert_eq!(info.subscription, Some(first.clone()));
+    assert_eq!(store.subscriptions.lock().unwrap()[id.as_str()].1, first);
+
+    *provider.subscription_result.lock().unwrap() = Err(ProviderAdminErrorKind::BadGateway);
+    let info = services.accounts().personal_info(&id).await.unwrap();
+    assert_eq!(info.subscription, Some(first.clone()));
+    assert!(info.subscription_error.is_some());
+    assert!(
+        services
+            .accounts()
+            .refresh_subscription_observations()
+            .await
+            .is_err()
+    );
+    assert_eq!(store.subscriptions.lock().unwrap()[id.as_str()].1, first);
+
+    let mut renewed = first.clone();
+    renewed.expires_at = Some(Utc::now() + TimeDelta::days(30));
+    renewed.observed_at = first.observed_at + TimeDelta::hours(1);
+    *provider.subscription_result.lock().unwrap() = Ok(Some(renewed.clone()));
+    services
+        .accounts()
+        .refresh_subscription_observations()
+        .await
+        .unwrap();
+    let info = services.accounts().personal_info(&id).await.unwrap();
+    assert_eq!(info.subscription, Some(renewed.clone()));
+    assert!(info.subscription_error.is_none());
+    assert_eq!(store.subscriptions.lock().unwrap()[id.as_str()].1, renewed);
+    assert!(
+        store.accounts.lock().unwrap()[0].enabled,
+        "expiry must not disable the account"
+    );
+}
+
+#[tokio::test]
+async fn subscription_observations_follow_identity_but_survive_token_rotation() {
+    for rebound in [false, true] {
+        let provider = FakeProviderAdmin::new("openai", events());
+        provider.capabilities.lock().unwrap().subscription = true;
+        let observation = personal_info_subscription();
+        *provider.subscription_result.lock().unwrap() = Ok(Some(observation.clone()));
+        let store = FakeAccountStore::new("openai", events());
+        let services = accounts_service(provider.clone(), store.clone()).await;
+        let id = ProviderAccountId::new("acct_test").unwrap();
+        services.accounts().personal_info(&id).await.unwrap();
+        {
+            let mut accounts = store.accounts.lock().unwrap();
+            accounts[0].credential_revision = revision(2);
+            if rebound {
+                accounts[0].upstream_account_id = Some("new-upstream-account".to_owned());
+            }
+        }
+        *provider.subscription_result.lock().unwrap() = Err(ProviderAdminErrorKind::Unavailable);
+        let info = services.accounts().personal_info(&id).await.unwrap();
+        assert_eq!(info.subscription, (!rebound).then_some(observation));
+        assert!(info.subscription_error.is_some());
+    }
+}
+
+#[tokio::test]
+async fn subscription_success_does_not_invent_unknown_expiry_or_replace_newer_observations() {
+    let provider = FakeProviderAdmin::new("openai", events());
+    provider.capabilities.lock().unwrap().subscription = true;
+    let mut newest = personal_info_subscription();
+    newest.expires_at = None;
+    *provider.subscription_result.lock().unwrap() = Ok(Some(newest.clone()));
+    let store = FakeAccountStore::new("openai", events());
+    let services = accounts_service(provider.clone(), store.clone()).await;
+    let id = ProviderAccountId::new("acct_test").unwrap();
+    let info = services.accounts().personal_info(&id).await.unwrap();
+    assert_eq!(info.subscription.as_ref().unwrap().expires_at, None);
+    let mut older = newest.clone();
+    older.observed_at -= TimeDelta::hours(1);
+    older.expires_at = Some(Utc::now());
+    *provider.subscription_result.lock().unwrap() = Ok(Some(older));
+    let info = services.accounts().personal_info(&id).await.unwrap();
+    assert_eq!(info.subscription, Some(newest));
 }
 
 async fn accounts_service(

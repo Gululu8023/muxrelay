@@ -39,6 +39,95 @@ fn tool(id: &str, call_id: &str, name: &str, arguments: &str) -> Value {
 }
 
 #[tokio::test]
+async fn native_server_auxiliary_outputs_preserve_chat_text_and_usage() {
+    for kind in [
+        "reasoning_deadline",
+        "current_time_reminder",
+        "clock_call",
+        "clock_call_output",
+        "video_read_call",
+        "video_read_call_output",
+        "video_metadata_call_output",
+    ] {
+        for stream in [false, true] {
+            let item = json!({"type":kind,"id":"native_server_item","execution":"server"});
+            let fixture = Fixture::new(Session::new(vec![
+                created(),
+                wire(
+                    "response.output_item.done",
+                    json!({"output_index":0,"item":item}),
+                ),
+                completed(json!([item, message("answer")])),
+            ]))
+            .await;
+            let mut request = chat_request(stream);
+            if stream {
+                request["stream_options"] = json!({"include_usage":true});
+            }
+            let response = fixture.post(request).await;
+            assert_eq!(response.status(), StatusCode::OK, "{kind}");
+            if stream {
+                let (_, chunks) = sse_body(response).await;
+                assert_eq!(combined(&chunks, "content"), "answer", "{kind}");
+                assert!(
+                    !chunks.iter().any(|chunk| chunk.get("error").is_some()),
+                    "{kind}"
+                );
+                assert!(
+                    chunks
+                        .iter()
+                        .any(|chunk| chunk["choices"][0]["finish_reason"] == "stop")
+                );
+                let usage = chunks
+                    .iter()
+                    .find(|chunk| chunk["choices"] == json!([]))
+                    .expect("terminal usage chunk");
+                assert_eq!(usage["usage"]["total_tokens"], 18, "{kind}");
+            } else {
+                let body = json_body(response).await;
+                assert_eq!(body["choices"][0]["message"]["content"], "answer", "{kind}");
+                assert_eq!(body["usage"]["total_tokens"], 18);
+                assert!(body["choices"][0]["message"].get("tool_calls").is_none());
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn native_client_video_and_clock_actions_cannot_be_swallowed_as_success() {
+    for kind in ["video_read_call", "clock_call"] {
+        for stream in [false, true] {
+            let item = json!({"type":kind,"id":"native_client_item","execution":"client"});
+            let fixture = Fixture::new(Session::new(vec![
+                created(),
+                wire(
+                    "response.output_item.done",
+                    json!({"output_index":0,"item":item}),
+                ),
+                completed(json!([item, message("must not report success")])),
+            ]))
+            .await;
+            let response = fixture.post(chat_request(stream)).await;
+            if stream {
+                let (_, chunks) = sse_body(response).await;
+                assert!(
+                    chunks.iter().any(|chunk| chunk.get("error").is_some()),
+                    "{kind}"
+                );
+                assert!(
+                    !chunks
+                        .iter()
+                        .any(|chunk| chunk["choices"][0]["finish_reason"] == "stop")
+                );
+            } else {
+                assert_eq!(response.status(), StatusCode::BAD_GATEWAY, "{kind}");
+                assert!(json_body(response).await.get("error").is_some());
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn json_projects_public_identity_text_and_actual_usage() {
     let fixture = Fixture::new(Session::new(vec![completed(json!([message("你好 🌍")]))])).await;
     let response = fixture.post(chat_request(false)).await;

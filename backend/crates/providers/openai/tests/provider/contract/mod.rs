@@ -7203,8 +7203,8 @@ async fn responses_should_observe_and_bill_the_outbound_service_tier_on_both_tra
                 false,
                 Some(json!("ultrafast")),
                 None,
-                Some("ultrafast"),
-                None,
+                Some("default"),
+                Some(3_437_500),
             ),
             (
                 FastMode::Enabled,
@@ -7465,6 +7465,170 @@ async fn responses_should_observe_and_bill_the_outbound_service_tier_on_both_tra
                 assert_eq!(raw_response, response_frames.as_bytes());
             }
         }
+    }
+}
+
+#[tokio::test]
+async fn ultrafast_policy_is_model_bound_and_preserves_explicit_client_choices() {
+    for (model, policy, tiers, requested, expected, expected_cost) in [
+        (
+            "gpt-6.2-astra",
+            FastMode::Ultrafast,
+            vec!["ultrafast"],
+            "default",
+            "ultrafast",
+            Some(30_300_000),
+        ),
+        (
+            "gpt-6.2-sol",
+            FastMode::Ultrafast,
+            vec!["ultrafast"],
+            "priority",
+            "ultrafast",
+            Some(7_575_000),
+        ),
+        (
+            "gpt-6.3-astra",
+            FastMode::Ultrafast,
+            vec!["ultrafast", "priority"],
+            "default",
+            "default",
+            Some(10_100_000),
+        ),
+        (
+            "gpt-6.2-astra",
+            FastMode::Ultrafast,
+            vec![],
+            "default",
+            "default",
+            Some(10_100_000),
+        ),
+        (
+            "gpt-6.2-astra",
+            FastMode::Default,
+            vec![],
+            "ultrafast",
+            "ultrafast",
+            Some(30_300_000),
+        ),
+        (
+            "gpt-6.3-astra",
+            FastMode::Ultrafast,
+            vec![],
+            "ultrafast",
+            "ultrafast",
+            None,
+        ),
+        (
+            "gpt-6.2-astra",
+            FastMode::Enabled,
+            vec!["priority"],
+            "ultrafast",
+            "ultrafast",
+            Some(30_300_000),
+        ),
+        (
+            "gpt-6.2-astra",
+            FastMode::Disabled,
+            vec![],
+            "ultrafast",
+            "default",
+            Some(10_100_000),
+        ),
+        (
+            "gpt-6.3-astra",
+            FastMode::Enabled,
+            vec!["fast"],
+            "default",
+            "priority",
+            Some(20_200_000),
+        ),
+        (
+            "gpt-6.2-astra",
+            FastMode::Ultrafast,
+            vec!["ultrafast"],
+            "flex",
+            "flex",
+            None,
+        ),
+    ] {
+        let store = Arc::new(MemoryAccountStore::default());
+        create_account(&store, "acct_provider_contract").await;
+        let upstream = MockServer::start().await;
+        let created =
+            json!({"type":"response.created","response":{"id":"resp_ultrafast","model":model}});
+        let completed = json!({"type":"response.completed","response":{
+            "id":"resp_ultrafast","model":model,"status":"completed","output":[],
+            "usage":{"input_tokens":100,"output_tokens":10,"input_tokens_details":{"cached_tokens":25},"total_tokens":110}
+        }});
+        Mock::given(method("POST"))
+            .and(path("/codex/responses"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                format!("data: {created}\n\ndata: {completed}\n\n"),
+                "text/event-stream",
+            ))
+            .expect(1)
+            .mount(&upstream)
+            .await;
+        let operation = Operation::Generate(GenerateRequest::from_protocol_payload(
+            ProtocolPayload::json_object(
+                "openai",
+                json!({
+                    "model":model,"input":"hello","service_tier":requested,
+                    "reasoning":{"effort":"high"},"client_metadata":{"service_tier":"untouched"}
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            )
+            .unwrap()
+            .with_context(Map::from_iter([("use_websocket".to_owned(), json!(false))])),
+        ));
+        let presentation = gateway_core::routing::ModelPresentation::new(None, None)
+            .with_service_tiers(
+                tiers
+                    .into_iter()
+                    .map(|tier| gateway_core::routing::ModelServiceTier::new(tier, tier, tier))
+                    .collect(),
+            );
+        let mut stream = provider_with_base_url(&store, upstream.uri())
+            .execute(
+                planned_request_with_presentation("openai", operation, model, Some(presentation)),
+                context_with_fast_policy("req_ultrafast_policy", CancellationToken::new(), policy),
+            )
+            .await
+            .unwrap();
+        let mut costs = Vec::new();
+        let mut observed = None;
+        while let Some(event) = stream.next().await {
+            let event = event.unwrap();
+            if let Some(tier) = event
+                .response_observation()
+                .and_then(|observation| observation.service_tier())
+            {
+                observed = Some(tier.to_owned());
+            }
+            for fact in event.canonical_facts() {
+                if let GatewayEvent::CalculatedCost(cost) = fact {
+                    costs.push(cost.total().amount().scaled());
+                }
+            }
+        }
+        let requests = upstream.received_requests().await.unwrap();
+        let outbound = captured_request_body(&requests[0]);
+        assert_eq!(
+            outbound["service_tier"], expected,
+            "{model} {policy:?} {requested}"
+        );
+        assert_eq!(outbound["reasoning"]["effort"], "high");
+        assert_eq!(outbound["client_metadata"]["service_tier"], "untouched");
+        assert_eq!(observed.as_deref(), Some(expected));
+        assert_eq!(
+            costs,
+            expected_cost.into_iter().collect::<Vec<_>>(),
+            "{model} {policy:?}"
+        );
+        upstream.verify().await;
     }
 }
 

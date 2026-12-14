@@ -34,7 +34,7 @@ async function action(kind: 'refreshModels' | 'catalog') {
 }
 </script>
 <template>
-  <AccountProfileDialog v-if="kind === 'profile'" :account="account" @close="emit('close')" />
+  <AccountProfileDialog v-if="kind === 'profile'" :account="account" @close="emit('changed'); emit('close')" />
   <AccountQuotaDialog v-else-if="kind === 'forecast' || kind === 'credits'" :account="account" :kind="kind" @close="emit('close')" @changed="emit('changed')" />
   <UDialog v-else :open="!!account" :title="t(kind === 'concurrency' ? 'console.account.liveRequests' : 'console.account.' + kind)" size="lg" @close="!busy && emit('close')">
     <UNotice v-if="error || modelError || concurrencyError" tone="danger">{{ error || modelError || concurrencyError }}</UNotice>

@@ -510,8 +510,13 @@ impl gateway_admin::ports::pricing::PricingSource for StaticPricingSource {
     {
         Ok(gateway_admin::model::pricing::PricingSyncPreview {
             prices: serde_json::from_value(serde_json::json!({"openai":{"gpt-5.4":{
-                "multiplierBps":10000,"bands":{"standard":{"input":"2.5","output":"15","cacheRead":"0.25","cacheWrite":"0"}}
-            }}})).expect("prices"), skipped: vec![],
+                "multiplierBps":10000,"bands":{
+                    "standard":{"input":"2.5","output":"15","cacheRead":"0.25","cacheWrite":"0"},
+                    "fast":{"input":"5","output":"30","cacheRead":"0.5","cacheWrite":"0"}
+                }
+            }}}))
+            .expect("prices"),
+            skipped: vec![],
         })
     }
 }
@@ -1266,6 +1271,26 @@ impl ClientKeyVerifier for UnusedClientKeyVerifier {
 
 #[async_trait]
 impl AccountStore for UnusedStore {
+    async fn load_subscription_observations(
+        &self,
+        _: &[&gateway_admin::model::accounts::AccountRecord],
+    ) -> AdminStoreResult<
+        std::collections::BTreeMap<
+            String,
+            gateway_admin::model::provider_credentials::ProviderSubscription,
+        >,
+    > {
+        Ok(Default::default())
+    }
+
+    async fn save_subscription_observation(
+        &self,
+        _: &gateway_admin::model::accounts::AccountRecord,
+        _: &gateway_admin::model::provider_credentials::ProviderSubscription,
+    ) -> AdminStoreResult<bool> {
+        Err(unavailable("account subscriptions"))
+    }
+
     async fn load_quota_query_accounts(
         &self,
         provider: Option<&gateway_core::routing::ProviderKind>,

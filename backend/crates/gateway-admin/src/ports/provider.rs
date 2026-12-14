@@ -379,8 +379,7 @@ pub trait ProviderAdmin: Send + Sync {
         None
     }
 
-    /// 查询 Provider 官方个人资料统计；不支持该能力的 Provider 使用默认拒绝
-    /// 只由个人信息显式查询，不在额度刷新或后台任务中预取
+    /// 查询官方订阅观测，供个人信息与订阅监督任务复用；不更新额度或账号可用性。
     async fn subscription(
         &self,
         _account_id: &ProviderAccountId,

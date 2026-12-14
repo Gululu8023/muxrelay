@@ -284,8 +284,9 @@
       "fastLabel": "快速模式",
       "fast": {
         "default": "跟随默认",
-        "enabled": "强制开启",
-        "disabled": "强制关闭"
+        "enabled": "开启 Fast（支持的模型）",
+        "ultrafast": "开启 Ultrafast（支持的模型）",
+        "disabled": "关闭所有加速档位"
       },
       "image": "图片生成",
       "subagents": "子代理",
@@ -784,6 +785,8 @@
       "startedAt": "开始时间",
       "downloadCatalog": "下载模型目录",
       "subscription": "订阅",
+      "subscriptionExpiresAt": "订阅到期时间",
+      "subscriptionObservedAt": "最近成功观测：{time}",
       "forecastHint": "预测由服务端基于真实窗口观测推算，不代表上游承诺的可用额度",
       "weekly": "每周",
       "monthly": "每月",
@@ -2376,7 +2379,7 @@
       "removeSource": "移除同步价，回退到内置价或未知",
       "allBands": "查看全部档位差异",
       "noDifferences": "没有符合条件的价目差异",
-      "skippedModels": "来源中有 {count} 项未采用",
+      "skippedModels": "来源未提供可同步价格的模型（{count}）",
       "applySync": "同步选中的 {count} 项",
       "syncConfirmed": "价目已同步",
       "syncRecheck": "同步未确认。重新预览并核对当前差异后再提交，不自动重试。",
@@ -2563,6 +2566,7 @@
         "fast_mode": {
           "default": "默认",
           "enabled": "启用",
+          "ultrafast": "Ultrafast",
           "disabled": "停用"
         },
         "model_access_mode": {

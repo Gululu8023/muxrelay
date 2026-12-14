@@ -165,11 +165,12 @@ pub async fn initialize(
         }
         .into_worker()?,
         crate::warmup_worker::ClaudeWarmupTask {
-            accounts,
+            accounts: accounts.clone(),
             settings: store.settings(),
             timezone,
         }
         .into_worker()?,
+        crate::subscription_worker::AccountSubscriptionTask { accounts }.into_worker()?,
     ];
     Ok(AdminBundle {
         services,

@@ -76,6 +76,7 @@ pub(super) fn account_view(
 ) -> AccountView {
     let AccountDirectoryItem {
         account,
+        subscription,
         recent,
         capacity,
         capabilities,
@@ -131,6 +132,8 @@ pub(super) fn account_view(
         label: None,
         plan_type: account.plan_type,
         plan_type_display: plan_type_display.unwrap_or_else(|| "未知套餐".to_owned()),
+        subscription: subscription
+            .map(|subscription| AccountSubscriptionData::from((subscription, time))),
         authentication_kind: account.authentication_kind,
         has_refresh_token: account.has_refresh_token,
         status,

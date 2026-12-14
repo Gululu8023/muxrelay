@@ -89,6 +89,7 @@ const allColumns = computed<TableColumn[]>(() => [
   { key: 'name', label: t('console.account.name'), minWidth: '240px', sortable: true },
   { key: 'status', label: t('console.account.state'), width: '150px' },
   { key: 'planType', label: t('console.account.subscription'), width: '96px', kind: 'tag' },
+  { key: 'subscriptionExpiresAt', label: t('console.account.subscriptionExpiresAt'), width: '176px', nowrap: true, kind: 'time' },
   { key: 'quota', label: t('console.account.quota'), width: '300px', sortable: true },
   { key: 'recentSuccessRate', label: t('console.account.recent'), width: '128px', kind: 'number', sortable: true },
   { key: 'groups', label: t('console.account.groups'), width: '120px', kind: 'tag' },
@@ -97,7 +98,7 @@ const allColumns = computed<TableColumn[]>(() => [
   { key: 'createdAt', label: t('console.account.addedAt'), width: '176px', nowrap: true, kind: 'time', sortable: true },
   { key: 'actions', label: '', width: '150px', kind: 'actions' },
 ])
-const { columns, options: columnOptions, toggle: toggleColumn, reset: resetColumns } = useColumnVisibility('accounts', () => allColumns.value, ['name', 'status', 'planType', 'quota', 'recentSuccessRate', 'groups', 'lastUsedAt', 'actions'], ['name'])
+const { columns, options: columnOptions, toggle: toggleColumn, reset: resetColumns } = useColumnVisibility('accounts', () => allColumns.value, ['name', 'status', 'planType', 'subscriptionExpiresAt', 'quota', 'recentSuccessRate', 'groups', 'lastUsedAt', 'actions'], ['name'])
 const exhausting = computed(() => {
   const summary = data.value?.summary
   if (!summary) return '—'
@@ -150,6 +151,7 @@ watch(linked, value => { if (value) editing.value = value.account })
         <template #cell-name="{ row }"><div class="acc__row"><AccountAvatar :provider="row.provider" :auth="row.authenticationKind" /><div class="acc__id"><b v-if="displayName(row)">{{ displayName(row) }}</b><span class="mono faint">{{ row.email || row.accountId || row.id }}</span></div></div></template>
         <template #cell-status="{ row }"><AccountStatusBadge :status="row.status" :reason="row.errorMessage" :error-code="row.errorReason" :recover-at="row.quota.rateLimitedUntil" /></template>
         <template #cell-planType="{ row }"><PlanTag v-if="row.planType" :plan="row.planTypeDisplay" /><PlanTag v-else-if="row.authenticationKind === 'api_key'" plan="API" tint="info" strong /><UValue v-else :value="null" :unknown-hint="t('console.account.prototype.noSubscription')" /></template>
+        <template #cell-subscriptionExpiresAt="{ row }"><span class="mono" :title="row.subscription ? t('console.account.subscriptionObservedAt', { time: formatDate(row.subscription.observedAt) }) : undefined"><UValue :value="row.subscription?.expiresAt ? formatDate(row.subscription.expiresAt) : null" /></span></template>
         <template #cell-quota="{ row }"><QuotaUsageCell :tokens="row.usage.totalTokens" :billing="row.authenticationKind === 'api_key' && !row.quota.windows.length ? 'metered' : 'quota'" :token-label="t('console.account.usageWindows.' + row.usage.windowKind)" :windows="row.quota.windows.slice(0, 2).map(window => ({ label: quotaWindowLabel(window), usedPercent: window.usedPercent, resetText: formatDate(window.resetAt) }))" :concurrency="{ used: row.capacity.usedSlots, max: row.capacity.totalSlots }" /></template>
         <template #cell-recentSuccessRate="{ row }"><span v-if="row.recent?.successRate == null" class="u-unknown" :title="t(row.status === 'disabled' ? 'console.account.prototype.disabledHint' : 'console.account.prototype.noRecent')">—</span><span v-else class="acc__recent" :title="formatDate(row.recent.asOf)"><b :class="row.recent.successRate < 90 ? 'is-danger' : row.recent.successRate < 98 ? 'is-warn' : 'is-ok'">{{ formatNumber(row.recent.successRate) }}%</b><span class="faint">{{ t('console.account.requestCount', { count: formatNumber(row.recent.requests) }) }}</span></span></template>
         <template #cell-groups="{ row }"><GroupSwatches :groups="row.groups" /></template>

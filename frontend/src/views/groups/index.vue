@@ -72,7 +72,7 @@ type PolicyState = 'on' | 'default' | 'off' | 'limited'
 function policySlots(group: AccountGroup) {
   const state = (allowed: boolean): PolicyState => allowed ? 'on' : 'off'
   const onOff = (allowed: boolean) => t(allowed ? 'console.enabled' : 'console.disabled')
-  const fast: PolicyState = group.fastMode === 'enabled' ? 'on' : group.fastMode === 'disabled' ? 'off' : 'default'
+  const fast: PolicyState = group.fastMode === 'enabled' || group.fastMode === 'ultrafast' ? 'on' : group.fastMode === 'disabled' ? 'off' : 'default'
   const models: PolicyState = group.modelAccess.mode === 'all' ? 'on' : 'limited'
   return [
     { key: 'fast', state: fast, icon: fast === 'off' ? ZapOff : Zap, label: t('console.group.fastLabel') + ': ' + t('console.group.fast.' + group.fastMode) },

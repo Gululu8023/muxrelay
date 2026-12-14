@@ -33,7 +33,7 @@ watch(() => props.open, open => {
   if (!open) return
   fill(props.group); error.value = ''; conflict.value = false; unknown.value = false; latest.value = null
 }, { immediate: true })
-const fastOptions = computed(() => ['default', 'enabled', 'disabled'].map(value => ({ value, label: t('console.group.fast.' + value) })))
+const fastOptions = computed(() => ['default', 'enabled', 'ultrafast', 'disabled'].map(value => ({ value, label: t('console.group.fast.' + value) })))
 const accessOptions = computed(() => ['all', 'allowlist', 'denylist'].map(value => ({ value, label: t('console.group.access.' + value) })))
 function close() { if (!saving.value) emit('close') }
 async function checkLatest() {

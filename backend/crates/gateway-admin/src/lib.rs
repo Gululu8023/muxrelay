@@ -16,6 +16,7 @@ mod bootstrap;
 pub mod model;
 pub mod ports;
 mod reset_credit_worker;
+mod subscription_worker;
 mod use_case;
 mod warmup_worker;
 

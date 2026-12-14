@@ -8,6 +8,32 @@ mod selection;
 mod selection_diagnostics;
 mod smart_scheduling;
 
+#[test]
+fn acceleration_policy_round_trips_and_merges_without_replacing_disable() {
+    use gateway_core::account::FastMode;
+    for (value, mode) in [
+        ("default", FastMode::Default),
+        ("enabled", FastMode::Enabled),
+        ("ultrafast", FastMode::Ultrafast),
+        ("disabled", FastMode::Disabled),
+    ] {
+        assert_eq!(FastMode::parse(value), Some(mode));
+        assert_eq!(mode.as_str(), value);
+        assert_eq!(
+            serde_json::from_value::<FastMode>(serde_json::json!(value)).unwrap(),
+            mode
+        );
+    }
+    for (left, right, expected) in [
+        (FastMode::Default, FastMode::Ultrafast, FastMode::Ultrafast),
+        (FastMode::Enabled, FastMode::Ultrafast, FastMode::Ultrafast),
+        (FastMode::Ultrafast, FastMode::Disabled, FastMode::Disabled),
+    ] {
+        assert_eq!(left.merge(right), expected);
+        assert_eq!(right.merge(left), expected);
+    }
+}
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::sync::Arc;

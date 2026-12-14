@@ -617,9 +617,26 @@ impl Provider for CodexProvider {
                 model
                     .service_tiers()
                     .iter()
-                    .any(|tier| tier.id() == "priority")
+                    .any(|tier| matches!(tier.id(), "priority" | "fast"))
             });
-            if request.apply_fast_policy(context.fast_mode(), supports_priority) {
+            // 目录证据与已核验型号同时成立才由管理员策略升档；客户端显式档位仍原样交上游判断。
+            // GPT-6.3 Astra 没有 Ultrafast，不能借用其他 Astra 型号的能力。
+            let supports_ultrafast = matches!(
+                upstream_model.as_str(),
+                "gpt-6.2-astra" | "gpt-6.2-sol" | "gpt-6-astra" | "gpt-6.1-sol"
+            ) && candidate.model_presentation().is_some_and(|model| {
+                model
+                    .service_tiers()
+                    .iter()
+                    .any(|tier| tier.id() == "ultrafast")
+            });
+            let supports_acceleration =
+                if context.fast_mode() == gateway_core::account::FastMode::Ultrafast {
+                    supports_ultrafast
+                } else {
+                    supports_priority
+                };
+            if request.apply_fast_policy(context.fast_mode(), supports_acceleration) {
                 let body = serde_json::to_vec(request.body()).map_err(|_| {
                     provider_error(
                         ProviderErrorKind::InvalidRequest,

@@ -15,7 +15,7 @@
 /.runtime/
 *.log
 
-# Only reviewed distribution files are versioned from deploy/.
+# Only reviewed distribution files and installer checks are versioned from deploy/.
 # Instance configuration and private deployment experiments stay local.
 /deploy/*
 !/deploy/Dockerfile
@@ -24,6 +24,7 @@
 !/deploy/compose.yaml
 !/deploy/config.example.yaml
 !/deploy/install.sh
+!/deploy/test-install.sh
 
 # Build support scripts are reviewed source, not a home for local experiments.
 /scripts/*

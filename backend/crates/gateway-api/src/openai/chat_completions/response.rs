@@ -92,7 +92,7 @@ pub(in crate::openai) fn project_response(
                     images.push(image);
                 }
             }
-            kind if is_auxiliary_output(kind) => {}
+            kind if is_auxiliary_output(kind, item) => {}
             _ => return Err(invalid_response()),
         }
     }
@@ -600,7 +600,7 @@ impl ChatStreamEncoder {
                         .count(),
                     fingerprint: None,
                 },
-                kind if is_auxiliary_output(kind) => Output::Auxiliary(kind.to_owned()),
+                kind if is_auxiliary_output(kind, snapshot) => Output::Auxiliary(kind.to_owned()),
                 "function_call" | "custom_tool_call" => {
                     let kind = ToolKind::from_item(snapshot)?;
                     let (call_id, name, _) = tool_fields(snapshot, kind)?;
@@ -681,7 +681,8 @@ impl ChatStreamEncoder {
                     }
                 }
             }
-            (Output::Auxiliary(previous), kind) if previous == kind => {}
+            (Output::Auxiliary(previous), kind)
+                if previous == kind && is_auxiliary_output(kind, snapshot) => {}
             _ => return Err(invalid_response()),
         }
         Ok(())
@@ -876,7 +877,16 @@ fn append_url_citations(
     Ok(())
 }
 
-fn is_auxiliary_output(kind: &str) -> bool {
+fn is_auxiliary_output(kind: &str, item: &Value) -> bool {
+    // 原生客户端执行的视频/时钟回合无法投影为 Chat 函数调用，不能吞掉后伪报完成。
+    if matches!(kind, "video_read_call" | "clock_call") {
+        let execution = item.get("execution").and_then(Value::as_str);
+        return if kind == "video_read_call" {
+            execution == Some("server")
+        } else {
+            execution != Some("client")
+        };
+    }
     // 服务端工具记录和压缩密文不要求 Chat 客户端执行动作，也不投影为可读内容
     matches!(
         kind,
@@ -885,6 +895,12 @@ fn is_auxiliary_output(kind: &str) -> bool {
             | "code_interpreter_call"
             | "mcp_call"
             | "mcp_list_tools"
+            // Persistent reasoning 的时钟/期限记录由上游执行，不是 Chat 客户端函数调用。
+            | "reasoning_deadline"
+            | "current_time_reminder"
+            | "clock_call_output"
+            | "video_read_call_output"
+            | "video_metadata_call_output"
             | "compaction"
             | "compaction_summary"
             | "context_compaction"

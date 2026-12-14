@@ -57,6 +57,9 @@ const CONNECTION_TEST_INPUT: &str = "Reply with exactly OK.";
 /// 统一账号页消费的服务
 #[async_trait]
 pub trait AccountsService: Send + Sync {
+    /// 监督任务刷新支持订阅查询的账号，不刷新凭据或修改账号可用性。
+    async fn refresh_subscription_observations(&self) -> Result<(), AdminError>;
+
     async fn pending_reset_credit_redemption(
         &self,
         _account_id: ProviderAccountId,
@@ -487,7 +490,14 @@ impl DefaultAccountsService {
                     .usage_window()
                     .and_then(|(window, _)| window.local_usage.clone())
             });
+        let subscription = self
+            .accounts
+            .load_subscription_observations(&[&stored.account])
+            .await
+            .map_err(|error| map_store_error(error, "account subscription"))?
+            .remove(&stored.account.id);
         Ok(AccountDirectoryItem {
+            subscription,
             recent: stored.recent,
             capacity: stored.capacity,
             capabilities: provider
@@ -507,6 +517,48 @@ impl DefaultAccountsService {
 
 #[async_trait]
 impl AccountsService for DefaultAccountsService {
+    async fn refresh_subscription_observations(&self) -> Result<(), AdminError> {
+        let accounts = self
+            .accounts
+            .load_quota_query_accounts(None)
+            .await
+            .map_err(|error| map_store_error(error, "subscription accounts"))?;
+        let mut failed = 0_u64;
+        for account in accounts.into_iter().filter(|account| account.enabled) {
+            let id = ProviderAccountId::new(account.id.clone()).expect("stored account identity");
+            let provider = self
+                .providers
+                .require(&account.provider_kind)
+                .map_err(|error| map_provider_error(error, "subscription provider"))?;
+            if !provider
+                .account_capabilities(&id, &account.authentication_kind)
+                .subscription
+            {
+                continue;
+            }
+            match provider.subscription(&id).await {
+                Ok(Some(subscription)) => {
+                    self.accounts
+                        .save_subscription_observation(&account, &subscription)
+                        .await
+                        .map_err(|error| map_store_error(error, "account subscription"))?;
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    // 单账号查询失败保留上次成功观测，不阻止其他账号续费后的观测更新。
+                    tracing::warn!(account_id = %id, error_kind = ?error.kind(), "account subscription refresh failed");
+                    failed += 1;
+                }
+            }
+        }
+        if failed > 0 {
+            return Err(AdminError::bad_gateway(format!(
+                "{failed} 个账号的订阅刷新失败，保留最近成功观测"
+            )));
+        }
+        Ok(())
+    }
+
     async fn pending_reset_credit_redemption(
         &self,
         account_id: ProviderAccountId,
@@ -678,6 +730,17 @@ impl AccountsService for DefaultAccountsService {
         self.attach_quota_local_usage(&page.items, &mut quotas)
             .await?;
         let mut api_key_usage = self.load_api_key_usage(&page.items).await?;
+        let mut subscriptions = self
+            .accounts
+            .load_subscription_observations(
+                &page
+                    .items
+                    .iter()
+                    .map(|item| &item.account)
+                    .collect::<Vec<_>>(),
+            )
+            .await
+            .map_err(|error| map_store_error(error, "account subscriptions"))?;
         let items = page
             .items
             .into_iter()
@@ -697,6 +760,7 @@ impl AccountsService for DefaultAccountsService {
                         .and_then(|(window, _)| window.local_usage.clone())
                 });
                 Ok(AccountDirectoryItem {
+                    subscription: subscriptions.remove(&item.account.id),
                     recent: item.recent,
                     capacity: crate::model::accounts::AccountCapacity {
                         used_slots: in_flight
@@ -1178,7 +1242,7 @@ impl AccountsService for DefaultAccountsService {
                 }
             },
         );
-        let (subscription, subscription_error) = match subscription {
+        let (mut subscription, subscription_error) = match subscription {
             Ok(subscription) => (subscription, None),
             Err(error) => (None, Some(error)),
         };
@@ -1192,6 +1256,19 @@ impl AccountsService for DefaultAccountsService {
         {
             return Err(AdminError::conflict("账号身份已变化，请刷新信息后重试"));
         }
+        if let Some(observation) = &subscription {
+            self.accounts
+                .save_subscription_observation(&initial.account, observation)
+                .await
+                .map_err(|error| map_store_error(error, "account subscription"))?;
+        }
+        // 查询失败或上游未给出新观测时保留最近成功数据，绝不从额度、凭据有效期推导账期。
+        subscription = self
+            .accounts
+            .load_subscription_observations(&[&current.account])
+            .await
+            .map_err(|error| map_store_error(error, "account subscription"))?
+            .remove(account_id.as_str());
         Ok(AccountPersonalInfo {
             basic_profile: capabilities.basic_profile.then_some(AccountBasicProfile {
                 name: current.account.name,

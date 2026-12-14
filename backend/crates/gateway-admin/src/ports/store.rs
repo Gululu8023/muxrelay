@@ -120,6 +120,24 @@ pub type BatchClientKeyProfileMerger = Box<
 pub trait AccountStore:
     super::reset_credit_automation::ResetCreditAutomationStore + Send + Sync
 {
+    /// 仅返回与给定账号及当前数据库身份相符的成功订阅观测；凭据正文不参与查询。
+    async fn load_subscription_observations(
+        &self,
+        accounts: &[&crate::model::accounts::AccountRecord],
+    ) -> AdminStoreResult<
+        std::collections::BTreeMap<
+            String,
+            crate::model::provider_credentials::ProviderSubscription,
+        >,
+    >;
+
+    /// 写入时锁定并核对凭据版本与身份，迟到的旧身份查询不得覆盖新账号。
+    async fn save_subscription_observation(
+        &self,
+        account: &crate::model::accounts::AccountRecord,
+        subscription: &crate::model::provider_credentials::ProviderSubscription,
+    ) -> AdminStoreResult<bool>;
+
     /// 读取平台范围内的公共账号事实供 Provider 批量解释额度；不读取凭据正文。
     async fn load_quota_query_accounts(
         &self,

@@ -320,6 +320,7 @@ pub struct AccountView {
     pub plan_type: Option<String>,
     /// 后端生成的套餐展示名称；缺失套餐时为“未知套餐”
     pub plan_type_display: String,
+    pub subscription: Option<AccountSubscriptionData>,
     pub authentication_kind: String,
     pub has_refresh_token: bool,
     pub status: String,

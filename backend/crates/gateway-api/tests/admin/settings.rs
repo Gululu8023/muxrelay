@@ -859,6 +859,20 @@ async fn pricing_routes_keep_manual_overrides_during_sync_and_reset_to_source() 
     )
     .await;
     let approved = preview["data"]["preview"].clone();
+    assert!(
+        preview["data"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["model"] == "gpt-5.4" && item["hasOverride"] == true)
+    );
+    assert!(
+        preview["data"]["selectable"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["provider"] == "openai" && item["model"] == "gpt-5.4")
+    );
     let response = app
         .clone()
         .oneshot(request(
@@ -881,6 +895,9 @@ async fn pricing_routes_keep_manual_overrides_during_sync_and_reset_to_source() 
     )
     .await;
     assert_eq!(result["data"]["override"], custom_pricing());
+    assert_eq!(result["data"]["pricing"]["bands"]["standard"]["input"], "3");
+    assert_eq!(result["data"]["pricing"]["bands"]["fast"]["input"], "5");
+    assert_eq!(result["data"]["pricing"]["multiplierBps"], 12500);
     assert_eq!(
         result["data"]["sourcePricing"]["bands"]["standard"]["input"],
         "2.5"

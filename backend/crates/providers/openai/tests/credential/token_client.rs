@@ -539,9 +539,8 @@ async fn unauthorized_with_a_recognized_refresh_code_should_be_terminal() {
         "refresh_token_reused",
         "refresh_token_invalidated",
     ] {
-        let body = format!(
-            r#"{{"error":{{"code":"{code}","message":"Refresh token is invalid."}}}}"#
-        );
+        let body =
+            format!(r#"{{"error":{{"code":"{code}","message":"Refresh token is invalid."}}}}"#);
         let failure = refresh_failure(401, &body).await;
 
         let RefreshFailure::InvalidGrant { message, upstream } = failure else {

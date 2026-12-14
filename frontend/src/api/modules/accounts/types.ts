@@ -1,5 +1,6 @@
 import type { RelativeTimeView } from '../../types/time'
 import type { AccountGroupRef } from '../groups'
+import type { AccountSubscription } from './personal-info'
 
 export type AccountStatus
   = 'normal' | 'quota_paused' | 'quota_exhausted' | 'rate_limited' | 'disabled' | 'error'
@@ -136,6 +137,7 @@ export interface AccountModelAccess {
 }
 
 export interface Account {
+  subscription: AccountSubscription | null
   recent: { asOf: string, requests: number, successRequests: number, failedRequests: number, cancelledRequests: number, incompleteRequests: number, callerErrorRequests: number, successRate: number | null } | null
   quotaLimits: Record<string, number>
   autoUseQuotaCredits: boolean

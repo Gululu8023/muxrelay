@@ -245,32 +245,43 @@ struct PricingRule {
 }
 
 // 价格来源：https://developers.openai.com/api/docs/pricing
-// 只登记已核验的常规价格及服务档位；临时优惠不写入内置价目
+// 只登记已核验的价格及服务档位；限时优惠的有效期在对应条目注明
 // 原有规则于 2026-09-09 核验，GPT-6.1 Sol 于 2026-09-29 核验，其余新增型号见对应条目
 // Astra 与 GPT-6.1 Sol 的 Ultrafast 档位于 2026-10-12 对照官方价目表核验
 // 已按 https://developers.openai.com/api/docs/deprecations 核验至 2026-09-13，
 // 移除已关闭的型号；仅宣布弃用但尚未到关闭日期的型号继续保留
 const PRICING_RULES: &[PricingRule] = &[
-    // MuxRelay 的 GPT-6.2 Ultrafast 内置价固定为标准价的 6 倍，不跟随临时优惠。
+    // https://developers.openai.com/api/docs/models/gpt-6.3-astra（2026-12-14）。
+    // Fast 为对应 Standard 的 2 倍；音频 input_tokens 已含上游的音频折算，不能再乘 2。
+    PricingRule {
+        model: "gpt-6.3-astra",
+        pricing: ModelPricing::new(80_000, 400_000, 4_000)
+            .with_cache_write(125)
+            .with_fast(160_000, 800_000, 8_000)
+            .with_long(160_000, 600_000, 8_000)
+            .with_long_fast(320_000, 1_200_000, 16_000),
+    },
+    // GPT-6.2 Ultrafast 当前官方优惠为标准价 3 倍，截至 2027-02-28；
+    // 优惠结束后应同步来源价目或更新内置表，不由网关按本地时间改写历史价格。
     PricingRule {
         model: "gpt-6.2-astra",
         pricing: ModelPricing::new(80_000, 400_000, 4_000)
             .with_cache_write(125)
             .with_fast(160_000, 800_000, 8_000)
-            .with_ultrafast(480_000, 2_400_000, 24_000)
+            .with_ultrafast(240_000, 1_200_000, 12_000)
             .with_long(160_000, 600_000, 8_000)
             .with_long_fast(320_000, 1_200_000, 16_000)
-            .with_long_ultrafast(960_000, 3_600_000, 48_000),
+            .with_long_ultrafast(480_000, 1_800_000, 24_000),
     },
     PricingRule {
         model: "gpt-6.2-sol",
         pricing: ModelPricing::new(20_000, 100_000, 1_000)
             .with_cache_write(125)
             .with_fast(40_000, 200_000, 2_000)
-            .with_ultrafast(120_000, 600_000, 6_000)
+            .with_ultrafast(60_000, 300_000, 3_000)
             .with_long(40_000, 150_000, 2_000)
             .with_long_fast(80_000, 300_000, 4_000)
-            .with_long_ultrafast(240_000, 900_000, 12_000),
+            .with_long_ultrafast(120_000, 450_000, 6_000),
     },
     // Astra：https://developers.openai.com/api/docs/models/gpt-6-astra
     // 已于 2026-09-09 对照官方价目表核验
@@ -666,7 +677,9 @@ fn effective_rates(
     };
     let uses_long = long_context
         && (default.is_some_and(|p| p.long_standard.is_configured() || p.unpriced_long_context)
-            || custom.is_some_and(|p| p.bands.contains_key(long_band)));
+            || custom.is_some_and(|p| {
+                p.bands.contains_key("long_standard") || p.bands.contains_key(long_band)
+            }));
     let band = match (tier, uses_long) {
         (PricingTier::Standard, false) => "standard",
         (PricingTier::Fast, false) => "fast",
@@ -938,7 +951,8 @@ fn reasoning_model(model: &str) -> bool {
     model.starts_with("gpt-5")
         || matches!(
             model,
-            "gpt-6.2-astra"
+            "gpt-6.3-astra"
+                | "gpt-6.2-astra"
                 | "gpt-6.2-sol"
                 | "gpt-6-astra"
                 | "gpt-6.1-sol"

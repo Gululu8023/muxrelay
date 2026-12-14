@@ -1261,6 +1261,14 @@ fn billable_tool_calls(response: &Value) -> Option<(u64, u64)> {
             | "mcp_call"
             | "mcp_list_tools"
             | "mcp_approval_request"
+            | "reasoning_deadline"
+            | "current_time_reminder"
+            | "clock_call"
+            | "clock_call_output"
+            // video_read 的帧/音轨已计入模型输入，没有独立按次调用费。
+            | "video_read_call"
+            | "video_read_call_output"
+            | "video_metadata_call_output"
             | "compaction" => {}
             // 容器会话、生图及未知工具需要额外计费事实，不能把 token 小计
             // 当作完整费用

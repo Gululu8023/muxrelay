@@ -775,22 +775,39 @@ impl CodexResponsesRequest {
     }
 
     /// 只改写顶层档位；开启需要目录证据，其他显式档位保留客户端选择
-    pub(crate) fn apply_fast_policy(&mut self, mode: FastMode, supports_priority: bool) -> bool {
+    pub(crate) fn apply_fast_policy(
+        &mut self,
+        mode: FastMode,
+        supports_acceleration: bool,
+    ) -> bool {
         let tier = self.service_tier().map(str::trim);
         let target = match mode {
             FastMode::Disabled
                 if tier.is_some_and(|tier| {
-                    tier.eq_ignore_ascii_case("priority") || tier.eq_ignore_ascii_case("fast")
+                    tier.eq_ignore_ascii_case("priority")
+                        || tier.eq_ignore_ascii_case("fast")
+                        || tier.eq_ignore_ascii_case("ultrafast")
                 }) =>
             {
                 "default"
             }
             FastMode::Enabled
-                if supports_priority
+                if supports_acceleration
                     && (matches!(self.body.get("service_tier"), None | Some(Value::Null))
                         || tier.is_some_and(|tier| tier.eq_ignore_ascii_case("default"))) =>
             {
                 "priority"
+            }
+            FastMode::Ultrafast
+                if supports_acceleration
+                    && (matches!(self.body.get("service_tier"), None | Some(Value::Null))
+                        || tier.is_some_and(|tier| {
+                            ["default", "priority", "fast"]
+                                .iter()
+                                .any(|value| tier.eq_ignore_ascii_case(value))
+                        })) =>
+            {
+                "ultrafast"
             }
             _ => return false,
         };

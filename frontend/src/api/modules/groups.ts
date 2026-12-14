@@ -6,7 +6,7 @@ export interface AccountModelAccess {
   models: string[]
 }
 
-export type FastMode = 'default' | 'enabled' | 'disabled'
+export type FastMode = 'default' | 'enabled' | 'ultrafast' | 'disabled'
 
 export interface AccountGroupRef {
   id: string

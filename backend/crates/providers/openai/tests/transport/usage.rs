@@ -190,6 +190,109 @@ fn ultrafast_billing_uses_published_prices_across_the_context_boundary() {
 }
 
 #[test]
+fn astra_6_3_prices_cover_fast_long_context_and_already_billable_audio_tokens() {
+    for (tier, input, expected) in [
+        (None, 272_000, ["8", "40", "0.4", "10"]),
+        (None, 272_001, ["16", "60", "0.8", "20"]),
+        (Some("fast"), 272_000, ["16", "80", "0.8", "20"]),
+        (Some("priority"), 272_001, ["32", "120", "1.6", "40"]),
+    ] {
+        let result =
+            openai_billing_breakdown("gpt-6.3-astra", billing_usage(input, 5, 20, 10), tier)
+                .unwrap();
+        assert_eq!(
+            [
+                result.input_price_per_million(),
+                result.output_price_per_million(),
+                result.cache_read_price_per_million(),
+                result.cache_write_price_per_million(),
+            ]
+            .map(|price| price.amount().canonical()),
+            expected
+        );
+        assert_eq!(result.long_context_billing_applied(), input > 272_000);
+    }
+    for tier in ["ultrafast", "pro", "flex"] {
+        assert!(
+            openai_billing_breakdown("gpt-6.3-astra", billing_usage(1200, 0, 0, 0), Some(tier))
+                .is_none()
+        );
+    }
+    for (tier, expected) in [(None, "0.0096"), (Some("priority"), "0.0192")] {
+        let result =
+            openai_billing_breakdown("gpt-6.3-astra", billing_usage(1200, 0, 0, 0), tier).unwrap();
+        assert_eq!(
+            result.total_amount().amount().canonical(),
+            expected,
+            "audio input is already billable usage"
+        );
+    }
+}
+
+#[test]
+fn gpt_6_2_ultrafast_uses_current_promotion_in_each_context_band() {
+    for (model, input, expected) in [
+        ("gpt-6.2-astra", 272_000, ["24", "120", "1.2", "30"]),
+        ("gpt-6.2-astra", 272_001, ["48", "180", "2.4", "60"]),
+        ("gpt-6.2-sol", 272_000, ["6", "30", "0.3", "7.5"]),
+        ("gpt-6.2-sol", 272_001, ["12", "45", "0.6", "15"]),
+    ] {
+        let result =
+            openai_billing_breakdown(model, billing_usage(input, 5, 20, 10), Some("ultrafast"))
+                .unwrap();
+        assert_eq!(
+            [
+                result.input_price_per_million(),
+                result.output_price_per_million(),
+                result.cache_read_price_per_million(),
+                result.cache_write_price_per_million(),
+            ]
+            .map(|price| price.amount().canonical()),
+            expected
+        );
+        assert_eq!(result.multiplier_percent(), 300);
+        assert_eq!(result.long_context_billing_applied(), input > 272_000);
+    }
+}
+
+#[test]
+fn missing_custom_long_fast_rate_cannot_reuse_short_context_fast_price() {
+    let pricing = serde_json::from_value(serde_json::json!({"multiplierBps":10000,"bands":{
+        "standard":{"input":"2","output":"10","cacheRead":"0.2","cacheWrite":"2.5"},
+        "fast":{"input":"4","output":"20","cacheRead":"0.4","cacheWrite":"5"},
+        "long_standard":{"input":"4","output":"15","cacheRead":"0.4","cacheWrite":"5"}
+    }}))
+    .unwrap();
+    assert!(
+        openai_billing_breakdown_with_override(
+            "custom-model",
+            billing_usage(272_000, 5, 20, 10),
+            Some("priority"),
+            Some(&pricing)
+        )
+        .is_some()
+    );
+    assert!(
+        openai_billing_breakdown_with_override(
+            "custom-model",
+            billing_usage(272_001, 5, 20, 10),
+            Some("priority"),
+            Some(&pricing)
+        )
+        .is_none()
+    );
+    let long = openai_billing_breakdown_with_override(
+        "custom-model",
+        billing_usage(272_001, 5, 20, 10),
+        None,
+        Some(&pricing),
+    )
+    .unwrap();
+    assert_eq!(long.input_price_per_million().amount().canonical(), "4");
+    assert!(long.long_context_billing_applied());
+}
+
+#[test]
 fn billing_breakdown_should_preserve_input_output_and_cache_components() {
     let breakdown = openai_billing_breakdown("gpt-5.6-sol", billing_usage(100, 5, 20, 10), None)
         .expect("known model pricing");

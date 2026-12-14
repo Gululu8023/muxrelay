@@ -502,6 +502,46 @@ fn decoder_should_emit_calculated_cost_for_complete_known_model_usage() {
 }
 
 #[test]
+fn persistent_and_video_outputs_preserve_wire_and_do_not_invent_tool_fees() {
+    for kind in [
+        "reasoning_deadline",
+        "current_time_reminder",
+        "clock_call",
+        "clock_call_output",
+        "video_read_call",
+        "video_read_call_output",
+        "video_metadata_call_output",
+    ] {
+        let created = json!({"type":"response.created","response":{"id":"resp_native","model":"gpt-6.3-astra"}});
+        let completed = json!({"type":"response.completed","response":{
+            "id":"resp_native","model":"gpt-6.3-astra","status":"completed",
+            "output":[{"type":kind,"id":"native_item","execution":"server"}],
+            "usage":{"input_tokens":100,"output_tokens":10,"input_tokens_details":{"cached_tokens":25},"total_tokens":110}
+        }});
+        let body = format!("data: {created}\n\ndata: {completed}\n\n");
+        let events = CodexCanonicalDecoder::new("gpt-6.3-astra")
+            .with_raw_sse_passthrough()
+            .push(body.as_bytes())
+            .expect("native output");
+        let amounts = canonical_facts(&events)
+            .into_iter()
+            .filter_map(|event| match event {
+                GatewayEvent::CalculatedCost(cost) => Some(cost.total().amount().scaled()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(amounts, [10_100_000], "{kind}");
+        let raw = events
+            .iter()
+            .filter_map(|event| event.wire_event().and_then(|wire| wire.raw_sse_frame()))
+            .flatten()
+            .copied()
+            .collect::<Vec<_>>();
+        assert_eq!(raw, body.as_bytes(), "{kind}");
+    }
+}
+
+#[test]
 fn decoder_should_bill_requested_service_tier_despite_default_response() {
     let body = concat!(
         "event: response.created\n",

@@ -873,8 +873,8 @@ pub(crate) fn explicit_plan_type(value: Option<&str>) -> Option<&str> {
     })
 }
 
-/// 按需查询的订阅信息，不参与额度或账号可用性判断；未知账期不能由凭据或额度期限补齐。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 最近成功观测的订阅信息，不参与额度或账号可用性判断；未知账期不能由凭据或额度期限补齐。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProviderSubscription {
     /// 订阅开通时间，与当前账期的 starts_at 不同。
     pub created_at: Option<DateTime<Utc>>,
@@ -1233,6 +1233,7 @@ impl fmt::Debug for ProviderExport {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AccountDirectoryItem {
     pub account: AccountRecord,
+    pub subscription: Option<ProviderSubscription>,
     pub recent: Option<super::accounts::AccountRecentUsage>,
     pub capacity: super::accounts::AccountCapacity,
     pub capabilities: super::accounts::ProviderAccountCapabilities,

@@ -97,7 +97,7 @@ const stats = computed(() => {
 
       <UCard :title="t('console.account.vd583f522f9')">
         <UNotice v-if="response?.subscriptionError" tone="danger">{{ response.subscriptionError }}</UNotice>
-        <dl v-else-if="data.subscription" class="ap__kv ap__kv--5">
+        <dl v-if="data.subscription" class="ap__kv ap__kv--5">
           <div v-for="b in data.subscription" :key="b.label"><dt>{{ b.label }}</dt><dd><UValue :value="b.value" /></dd></div>
         </dl>
         <p v-else class="faint">{{ t(account.authenticationKind === 'api_key' ? 'console.account.prototype.noSubscription' : 'console.account.prototype.subscriptionUnavailable') }}</p>

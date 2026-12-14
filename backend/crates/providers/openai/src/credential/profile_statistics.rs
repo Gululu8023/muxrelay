@@ -150,7 +150,7 @@ impl CodexCredentialProfileService {
         .with_request_profile(profile))
     }
 
-    /// 订阅只按需读取；不缓存、不刷新凭据，也不更新额度状态
+    /// 查询订阅；成功观测由管理层保存，不刷新凭据或更新额度状态。
     pub async fn subscription(
         &self,
         account_id: &ProviderAccountId,

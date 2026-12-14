@@ -226,6 +226,103 @@ impl PgAdminAccountStore {
 
 #[async_trait]
 impl AccountStore for PgAdminAccountStore {
+    async fn load_subscription_observations(
+        &self,
+        accounts: &[&AccountRecord],
+    ) -> AdminStoreResult<
+        BTreeMap<String, gateway_admin::model::provider_credentials::ProviderSubscription>,
+    > {
+        let ids = accounts
+            .iter()
+            .map(|account| account.id.as_str())
+            .collect::<Vec<_>>();
+        let rows = sqlx::query(
+            "select s.* from account_subscription_observations s join provider_accounts a on a.id = s.account_id
+             where s.account_id = any($1) and s.provider_kind = a.provider_kind
+               and s.authentication_kind = a.authentication_kind
+               and s.upstream_user_id is not distinct from a.upstream_user_id
+               and s.upstream_account_id is not distinct from a.upstream_account_id",
+        )
+        .bind(&ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|source| admin_store_error(ENTITY, postgres_unavailable("load subscription observations", source)))?;
+        let mut result = BTreeMap::new();
+        for row in rows {
+            let id: String = row.get("account_id");
+            // 目录读取与观测读取之间也可能换绑；不能把新身份的观测混入旧账号投影。
+            if !accounts.iter().any(|account| {
+                account.id == id
+                    && account.provider_kind.as_str() == row.get::<String, _>("provider_kind")
+                    && account.authentication_kind == row.get::<String, _>("authentication_kind")
+                    && account.upstream_user_id == row.get::<Option<String>, _>("upstream_user_id")
+                    && account.upstream_account_id
+                        == row.get::<Option<String>, _>("upstream_account_id")
+            }) {
+                continue;
+            }
+            let subscription =
+                serde_json::from_value(row.get("observation")).map_err(|source| {
+                    AdminStoreError::new(
+                        AdminStoreErrorKind::Invalid,
+                        ENTITY,
+                        "invalid subscription observation",
+                    )
+                    .with_source(source)
+                })?;
+            result.insert(id, subscription);
+        }
+        Ok(result)
+    }
+
+    async fn save_subscription_observation(
+        &self,
+        account: &AccountRecord,
+        subscription: &gateway_admin::model::provider_credentials::ProviderSubscription,
+    ) -> AdminStoreResult<bool> {
+        let observation = serde_json::to_value(subscription).map_err(|source| {
+            AdminStoreError::new(
+                AdminStoreErrorKind::Invalid,
+                ENTITY,
+                "invalid subscription observation",
+            )
+            .with_source(source)
+        })?;
+        // 先锁账号再核对版本；仅在查询后重新读取身份仍不够，授权可能在检查和写入间提交。
+        let result = sqlx::query(
+            "with identity as (
+                select id, provider_kind, authentication_kind, upstream_user_id, upstream_account_id
+                from provider_accounts where id = $1 and credential_revision = $2
+                  and provider_kind = $3 and authentication_kind = $4
+                  and upstream_user_id is not distinct from $5
+                  and upstream_account_id is not distinct from $6 for update
+             ) insert into account_subscription_observations
+                (account_id, provider_kind, authentication_kind, upstream_user_id, upstream_account_id, observation, observed_at)
+             select id, provider_kind, authentication_kind, upstream_user_id, upstream_account_id, $7, $8 from identity
+             on conflict (account_id) do update set provider_kind = excluded.provider_kind,
+                authentication_kind = excluded.authentication_kind, upstream_user_id = excluded.upstream_user_id,
+                upstream_account_id = excluded.upstream_account_id, observation = excluded.observation,
+                observed_at = excluded.observed_at
+             where account_subscription_observations.observed_at <= excluded.observed_at
+                or account_subscription_observations.provider_kind is distinct from excluded.provider_kind
+                or account_subscription_observations.authentication_kind is distinct from excluded.authentication_kind
+                or account_subscription_observations.upstream_user_id is distinct from excluded.upstream_user_id
+                or account_subscription_observations.upstream_account_id is distinct from excluded.upstream_account_id",
+        )
+        .bind(&account.id)
+        .bind(to_i64(account.credential_revision.get()).map_err(|error| admin_store_error(ENTITY, error))?)
+        .bind(account.provider_kind.as_str())
+        .bind(&account.authentication_kind)
+        .bind(&account.upstream_user_id)
+        .bind(&account.upstream_account_id)
+        .bind(observation)
+        .bind(subscription.observed_at)
+        .execute(&self.pool)
+        .await
+        .map_err(|source| admin_store_error(ENTITY, postgres_unavailable("save subscription observation", source)))?;
+        Ok(result.rows_affected() > 0)
+    }
+
     async fn reset_credit_redemption(
         &self,
         account_id: &str,

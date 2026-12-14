@@ -327,6 +327,10 @@ OpenAI 是此入口的兼容目标，混合分组沿用账号范围内的选路�
 公开的推理摘要和推理文本投影到 `message.reasoning_content` / `delta.reasoning_content`；
 推理和上下文压缩的 `encrypted_content` 不作为可读内容返回，密文回放应使用原生 Responses。实际推理用量与上游 Token 明细保留
 
+Persistent reasoning 的 `reasoning_deadline`、`current_time_reminder`、上游执行的 `clock_call` / `clock_call_output`，
+以及 `execution: "server"` 的 `video_read_call` 与视频结果项沿用 hosted 工具辅助记录，不阻断 Chat 的普通文本与用量投影。
+需要客户端执行的时钟或视频原生回合仍明确失败，不能吞掉动作后返回空成功；完整原生事件应使用 Responses。
+
 原生 `image_generation` 工具的图片结果通过网关扩展 `message.images` / `delta.images` 返回，
 每项为 `type: "image_url"` 和包含 data URL 的 `image_url` 对象；流中带图片 `index`，预览与最终结果可能更新同一项。
 这是 Chat 扩展，需要客户端支持；音频输出和需要客户端执行的其他未映射动作不受支持
@@ -618,6 +622,9 @@ OpenAI 路径保留客户端 Responses wire 语义：除[正文兼容](#正文�
 response ID 按 opaque 值处理而不假设 UUID 或固定长度；除客户端错误兼容与原生续写额度恢复外，
 OpenAI 上游错误 envelope 和允许下发的 opaque header 值也不由 canonical 观测结果重写。
 `reasoning.effort` 的数字和未知扩展值保留给上游判断，本地观测不限制参数形态。
+GPT-6.3 Astra 的音频理解输入、`video_read` 工具与 persistent reasoning 配置同样沿用原生透传。
+Persistent reasoning beta 使用 `reasoning.experimental.persistent.deadline: "24h"` 和 `clock` 工具，effort 省略或为 null；
+上游支持范围与限制仍由上游判断。HTTP/SSE 与 WebSocket 保留新期限、时钟和视频事件及客户端控制帧，网关不接管持久任务编排或新增音视频权限开关。
 `response.metadata` 的业务内容继续交付，仅其中的响应头沿用凭据、账号身份和逐跳头隔离规则。
 WebSocket 文本不依赖 JSON 旁路解析成功；原始 SSE 心跳和无法提取事实的内容不构成协议失败。
 Images 固定使用 OpenAI Provider，不重建正文或映射模型字段；Provider 从原始 JSON 旁路提取图片模型，
@@ -1632,7 +1639,7 @@ OpenAI 查询沿用上述 404 路由回退；Claude 只读取官方订阅元数�
 | `basicProfile` | object 或 null | 支持基础资料的账号返回已保存的名称、邮箱、用户 ID、账号或组织 ID 和套餐 |
 | `profile` | object 或 null | 官方个人资料、累计统计与活动洞察；不支持或查询失败为 null |
 | `profileError` | string 或 null | 支持资料统计但查询失败时的安全错误提示；成功或不支持为 null |
-| `subscription` | object 或 null | 当前绑定账号的官方订阅信息；无可用信息或查询失败为 null |
+| `subscription` | object 或 null | 当前绑定账号最近成功的官方订阅观测；尚无成功观测时为 null，查询失败保留之前的数据 |
 | `subscriptionError` | string 或 null | 支持订阅查询但查询失败时的安全错误提示；成功、无可用订阅或不支持为 null |
 
 两部分的查询结果独立：资料失败时仍返回可用订阅，订阅失败时仍返回资料；错误在对应区块展示，不把查询失败当作没有订阅。账号不存在、查询参数不合法或
@@ -1669,11 +1676,12 @@ OpenAI 使用当前凭据、绑定的上游账号 ID 和账号出站代理访问
 | `willRenew` | boolean 或 null | 自动续费状态；未知不推断为 false |
 | `billingPeriod` | string 或 null | 上游计费周期标识 |
 | `billingCurrency` | string 或 null | 上游计费币种 |
-| `observedAt` | RFC 3339 字符串 | 本次查询时间 |
+| `observedAt` | RFC 3339 字符串 | 最近成功观测时间 |
 
-订阅不写入额度快照或数据库，不参与账号状态或调度；OpenAI 查询含 404 回退共用最多 5 秒预算，响应最多 64 KiB。
-上游失败或未提供字段时保持未知，不从 Token 到期时间或额度重置时间推算账期，也不据此标记免费、过期或禁用；请求期间账号身份或 credential
-revision 变化时丢弃结果
+订阅成功观测独立持久化，不写入额度快照，不参与账号状态或调度；管理端个人信息查询与每 6 小时的监督任务复用同一 Provider 查询。启用账号续费后由新成功观测更新账期，失败保留上次成功结果及其 `observedAt`。
+账号列表与详情返回同结构 `subscription`，列表默认显示独立的订阅到期时间列；没有上游日期时保持未知，不从 Token 到期时间或额度重置时间推算账期，也不据此标记免费、过期或禁用。
+保存时在账号行锁内核对 credential revision、Provider、认证类型与上游身份；读取也核对当前身份，换绑或删除后的旧观测不能混入新账号。
+OpenAI 查询含 404 回退共用最多 5 秒预算，响应最多 64 KiB；个人资料统计继续按需读取，不随订阅监督任务预取。
 
 ### 主动额度重置卡
 
@@ -1751,16 +1759,18 @@ GET 和 POST 均返回 `enabled`、`leadMinutes`、`weeklyTriggerRemainingPercen
 ## 6. 账号分组
 
 分组是 Provider-neutral 的账号集合；一个组可包含任意 Provider 账号，一个账号也可属于多个组。
-分组详情和列表返回 `fastMode`，取值为 `default`（默认）、`enabled`（开启）、`disabled`（关闭）。
+分组详情和列表返回 `fastMode`，取值为 `default`（默认）、`enabled`（Fast）、`ultrafast`（Ultrafast）、`disabled`（关闭加速）。
 创建时省略默认为 `default`，更新时省略或 `null` 保留现值。
-策略取自 Client Key 绑定的分组，包括已禁用分组；多分组冲突时关闭优先，其次开启，最后默认。
+策略取自 Client Key 绑定的分组，包括已禁用分组；多分组冲突时关闭优先，其次 Ultrafast、Fast，最后默认。
 未绑定分组的 Key 跟随客户端，不按最终所选账号的分组判断
 
 - 默认：保留客户端的 `service_tier`
-- 开启：所选上游模型的目录声明 `priority` 时，将缺失、`null` 或显式 `default` 改为 `priority`；目录未声明则保留原值
-- 关闭：将 `priority`（含 `fast` 别名）改为显式 `default`，继续处理请求
+- Fast：所选上游模型的目录声明 `priority` 或 `fast` 时，将缺失、`null` 或显式 `default` 改为 `priority`；保留客户端显式 Ultrafast
+- Ultrafast：所选型号为 `gpt-6.2-astra`、`gpt-6.2-sol`、`gpt-6-astra` 或 `gpt-6.1-sol`，且目录声明 `ultrafast` 时，将默认档、`priority` 或 `fast` 升为 `ultrafast`
+- 关闭：管理员明确将 `priority`、`fast`、`ultrafast` 改为 `default`，继续处理请求
 
-策略只作用于 OpenAI Responses 的顶层 `service_tier`，不改变 `flex`、`ultrafast` 等其他显式档位、嵌套字段或其他 Provider。
+升档缺少支持证据时保留客户端原值，不回退成其他加速档；客户端显式请求交上游判断。GPT-6.3 Astra 支持 Fast，不支持 Ultrafast 或 Pro。
+策略只作用于 OpenAI Responses 的顶层 `service_tier`，不改变 `flex`、其他未知显式档位、嵌套 reasoning effort 或其他 Provider。
 Provider 在编码后的出站请求上应用策略，以最终实际发送的档位生成观测与本地费用。
 HTTP 和每个 WebSocket `response.create` 均使用请求开始时的分组策略，同一请求重试保持该策略；
 HTTP 请求头及新建 WS 的握手提示按当时的最终出站档位构造；复用 WS 时不重发握手头，
@@ -2370,7 +2380,7 @@ Token，范围 0～1000000、最多四位小数。`"0"` 表示免费，缺少整
 
 `bands` 可用键为 `standard`、`fast`、`ultrafast`、`flex`、`long_standard`、`long_fast`、`long_ultrafast`、`long_flex`、`image`。
 OpenAI 长上下文为输入超过 272000 Token，Anthropic 已知 Sonnet 模型为输入超过 200000 Token；仍按 Provider 支持的
-模型与服务档位判断是否能估算。OpenAI 内置 Ultrafast 价目覆盖 `gpt-6-astra` 与 `gpt-6.1-sol`。
+模型与服务档位判断是否能估算。OpenAI 内置 Ultrafast 价目覆盖 `gpt-6.2-astra`、`gpt-6.2-sol`、`gpt-6-astra` 与 `gpt-6.1-sol`。
 Anthropic 不接受 `flex`、`long_flex`、`ultrafast`、`long_ultrafast`、`image`。图像端点的 `standard`
 用于文本输入，`image` 用于图像 Token；不能用文本输出单价替代图像输出单价。用量无法完整拆分时不估算
 
@@ -2392,7 +2402,9 @@ Fast 为 16 / 80 / 0.40 USD / 百万 Token；5 分钟 / 1 小时缓存写入分�
 列表及详情只展示请求当时保存的费用与价格；历史记录缺少新增字段时显示未知，不按最新目录重算。
 
 GPT-6.2 Astra / Sol 的内置目录包含标准、Fast、Ultrafast 及各自长上下文档位。
-MuxRelay 的 Ultrafast 内置价固定为对应标准价的 6 倍，长上下文同样按长上下文标准价的 6 倍；临时优惠不修改内置表。
+GPT-6.2 Ultrafast 按截至 2027-02-28 的当前官方优惠，短、长上下文均为对应标准价的 3 倍；优惠结束后应同步来源价目或更新内置表，没有自动按日期切价。
+GPT-6.3 Astra 内置标准输入 / 输出 / 缓存读取为 8 / 40 / 0.4，超过 272000 输入 Token 后整次请求使用 16 / 60 / 0.8；对应 Fast 均为 2 倍，缓存写入为对应输入价的 1.25 倍。
+音频理解使用上游已折算的输入用量，不按音频时长再次乘 2；`video_read` 的帧和音轨计入模型输入，没有额外按次调用费。缺少完整 usage 时保持费用未知。
 现有人工覆盖与同步价目仍按上述优先级生效。此处只决定本地估算，不改写出站请求或上游实际计价策略。
 内置价目不声明账号有权使用该模型，模型可用性仍由实际目录和权限决定。
 
@@ -2409,11 +2421,12 @@ MuxRelay 的 Ultrafast 内置价固定为对应标准价的 6 倍，长上下文
 
 所有写入均在配置行锁下核对 `configRevision`，过期返回 409。一批更新原子提交并写审计，不覆盖未选中的模型。新前端批量操作逐项提交并沿返回版本推进，明确展示成功、失败、未知和未执行；遇到版本冲突或结果未知后停止后续项。未知字段、错误类型和非法价格字符串等 JSON 合同错误
 返回 422；Provider、模型 ID、批量数量、倍率上限和不支持的档位等业务校验错误返回 400。
-同步预览可携带首次返回的 `preview` 翻页，服务端对全量差异筛选再分页；列表差异包含原／新来源价格及是否已有人工覆盖。`selectable` 使用同一筛选集合生成并排除人工覆盖项，支持跨页全选；提交上限仍为 10000 项。差异中的 null 来源表示尚未同步或将移除来源价，不表示模型当前有效价格未知。该预览不是可信写入凭证，提交时仍重新获取来源并比较。
+同步预览可携带首次返回的 `preview` 翻页，服务端对全量差异筛选再分页；列表差异包含原／新来源价格及是否已有人工覆盖。`selectable` 使用同一筛选集合生成，已有人工覆盖的模型也可同步其他档位，人工单价和倍率保持优先；支持跨页全选，提交上限仍为 10000 项。差异中的 null 来源表示尚未同步或将移除来源价，不表示模型当前有效价格未知。该预览不是可信写入凭证，提交时仍重新获取来源并比较。
 
 列表 `cacheWritePrices` 展示当前标准档未乘倍率的实际写入单价：统一价用 `unified`，按 TTL 计价用 `fiveMinutes/oneHour`，不适用字段为 null。Provider 与实际计费共用规则，不按价格来源标签推算；倍率覆盖本身不会把 Anthropic 的 TTL 价变成统一写入价。
-models.dev 同步只导入可表示为当前文本 Token 计价的 OpenAI/Anthropic 模型；不完整价格、其他输出模态及
-不匹配的上下文梯度在 `skipped` 中返回 `provider/model`。确认会重新抓取价目；若与预览不同返回 400，
+models.dev 同步按档位导入可表示的 OpenAI/Anthropic Token 价格和对应上下文梯度；实验模式中的 Fast/Ultrafast/Flex 仅解析已核验的 OpenAI 合同，不把 Anthropic Priority 容量档当作 Fast 速度。
+音频输入价与普通输入价相同、reasoning 价与输出价相同时可复用上游聚合用量，不因字段出现拒绝整个模型；异价且无法拆分、缺失价格或额外输出模态在 `skipped` 中返回 `provider/model: 具体原因`，同时保留可表示的其他档位。不能表示的上下文阈值拒绝对应计价范围，不能仅导入短上下文价格后用于全范围请求。
+图像模型缺少独立文本输入、图像输入与图像输出费率时明确说明缺价，沿用既有人工/内置图像价格，不把聚合 `cost.output` 猜作图像价或补零。价格同步不控制模型可用性。确认会重新抓取价目；若与预览不同返回 400，
 需重新预览。来源不可用返回 502，已有价目保持不变。`preview` 必须原样提交，`models` 按 Provider
 指定 1～10000 个待同步模型；空选择或未登记的模型返回 400。同步只更新选中模型的来源层，未选中模型
 及所有人工单价与倍率保持不变。选中的已同步模型若不再出现在来源价目中，则移除其来源层，恢复内置价格；

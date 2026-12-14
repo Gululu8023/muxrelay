@@ -477,6 +477,26 @@ impl AccountGroupStore for UnavailableAccountGroupStore {
 
 #[async_trait]
 impl AccountStore for UnavailableStore {
+    async fn load_subscription_observations(
+        &self,
+        _: &[&gateway_admin::model::accounts::AccountRecord],
+    ) -> AdminStoreResult<
+        std::collections::BTreeMap<
+            String,
+            gateway_admin::model::provider_credentials::ProviderSubscription,
+        >,
+    > {
+        Err(unavailable("account subscriptions"))
+    }
+
+    async fn save_subscription_observation(
+        &self,
+        _: &gateway_admin::model::accounts::AccountRecord,
+        _: &gateway_admin::model::provider_credentials::ProviderSubscription,
+    ) -> AdminStoreResult<bool> {
+        Err(unavailable("account subscriptions"))
+    }
+
     async fn load_quota_query_accounts(
         &self,
         provider: Option<&gateway_core::routing::ProviderKind>,

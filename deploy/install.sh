@@ -8,6 +8,12 @@ umask 0077
 # 已存在 deploy/config.yaml 时保留部署文件、容器和本地镜像，只补拉缺失镜像。
 
 REPO="Gululu8023/muxrelay"
+declare -A PRESET_OPTIONS=()
+for option in INSTALL_DIR MUXRELAY_RELEASE_TAG APP_PORT APP_BIND_ADDRESS ADMIN_USERNAME ADMIN_PASSWORD MUXRELAY_TIMEZONE POSTGRES_HOST_PORT REDIS_HOST_PORT CLIENT_KEYS_FILE IMPORT_ADMIN_USERNAME IMPORT_ADMIN_PASSWORD; do
+  if [[ -v "$option" ]]; then
+    PRESET_OPTIONS["$option"]=1
+  fi
+done
 MUXRELAY_RELEASE_TAG="${MUXRELAY_RELEASE_TAG:-}"
 INSTALL_DIR="${INSTALL_DIR:-$PWD/muxrelay}"
 DEPLOY_DIR="${INSTALL_DIR}/deploy"
@@ -18,6 +24,10 @@ CONFIG_FILE="${DEPLOY_DIR}/config.yaml"
 COMPOSE_FILE="${DEPLOY_DIR}/compose.yaml"
 
 ADMIN_PASSWORD="${ADMIN_PASSWORD:-}"
+INTERACTIVE=0
+TTY_FD=''
+CLIENT_KEYS_FILE="${CLIENT_KEYS_FILE:-}"
+CLIENT_KEYS_JSON=''
 
 GREEN='\033[1;32m'
 YELLOW='\033[1;33m'
@@ -46,7 +56,7 @@ on_error() {
   local code=$?
 
   printf '\n' >&2
-  warn "部署失败，退出码：${code}"
+  warn "安装或导入未完全完成，退出码：${code}"
   warn "安装目录已保留：${INSTALL_DIR}"
   if [[ -f "$COMPOSE_FILE" ]]; then
     warn "可执行以下命令查看状态："
@@ -76,6 +86,325 @@ prepare_install_dir() {
     run_root install -d -m 0750 -o "$(id -u)" -g "$(id -g)" -- "$INSTALL_DIR"
   fi
   mkdir -p -- "$DEPLOY_DIR"
+}
+
+prompt_setting() {
+  local name="$1" label="$2" default="$3" secret="${4:-0}"
+  local value="${!name:-$default}" answer
+
+  if (( INTERACTIVE )) && [[ -z "${PRESET_OPTIONS[$name]:-}" ]]; then
+    if (( secret )); then
+      if (( secret == 1 )); then
+        printf '%s（留空随机生成）：' "$label" >&"$TTY_FD"
+      else
+        printf '%s：' "$label" >&"$TTY_FD"
+      fi
+      IFS= read -r -s answer <&"$TTY_FD" || die "读取终端输入失败。"
+      printf '\n' >&"$TTY_FD"
+    else
+      printf '%s [%s]：' "$label" "$default" >&"$TTY_FD"
+      IFS= read -r answer <&"$TTY_FD" || die "读取终端输入失败。"
+    fi
+    value="${answer:-$default}"
+  fi
+  printf -v "$name" '%s' "$value"
+}
+
+normalize_ip() {
+  local address="$1" part left right missing
+  local -a parts=() tail=()
+  if [[ "$address" == *:* ]]; then
+    [[ "$address" =~ ^[0-9A-Fa-f:]+$ && "$address" != *:::* ]] || return 1
+    [[ ( "$address" != :* || "$address" == ::* ) && ( "$address" != *: || "$address" == *:: ) ]] || return 1
+    if [[ "$address" == *::* ]]; then
+      left="${address%%::*}"
+      right="${address#*::}"
+      [[ "$right" != *::* ]] || return 1
+      [[ -z "$left" ]] || IFS=: read -r -a parts <<< "$left"
+      [[ -z "$right" ]] || IFS=: read -r -a tail <<< "$right"
+      missing=$((8 - ${#parts[@]} - ${#tail[@]}))
+      (( missing > 0 )) || return 1
+      while (( missing-- > 0 )); do parts+=(0); done
+      parts+=("${tail[@]}")
+    else
+      [[ "$address" != :* && "$address" != *: ]] || return 1
+      IFS=: read -r -a parts <<< "$address"
+    fi
+    (( ${#parts[@]} == 8 )) || return 1
+    for part in "${parts[@]}"; do
+      [[ "$part" =~ ^[0-9A-Fa-f]{1,4}$ ]] || return 1
+      printf '%04x' "$((16#$part))"
+    done
+  else
+    [[ "$address" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+    IFS=. read -r -a parts <<< "$address"
+    for part in "${parts[@]}"; do
+      [[ ${#part} -le 3 && ( "$part" == 0 || "$part" != 0* ) ]] && (( 10#$part <= 255 )) || return 1
+      printf '%d.' "$((10#$part))"
+    done
+  fi
+}
+
+bindings_overlap() {
+  local first="$1" second="$2" first_ip second_ip
+  [[ "$first" != '*' && "$second" != '*' ]] || return 0
+  first_ip="$(normalize_ip "$first")" || die "无法识别监听地址：${first}"
+  second_ip="$(normalize_ip "$second")" || die "无法识别监听地址：${second}"
+  [[ "$first_ip" == "$second_ip" ]] && return 0
+  # IPv6 通配监听可能同时接收 IPv4；明确的不同 IP 则可以复用端口。
+  [[ "$first_ip" == 00000000000000000000000000000000 || "$second_ip" == 00000000000000000000000000000000 ]] && return 0
+  [[ "$first" == *:* || "$second" == *:* ]] && return 1
+  [[ "$first_ip" == 0.0.0.0. || "$second_ip" == 0.0.0.0. ]]
+}
+
+validate_port() {
+  local name="$1" value="${!1}" allow_disabled="${2:-0}"
+  [[ "$value" =~ ^[0-9]{1,5}$ ]] || die "${name} 必须是 1–65535 的整数（可选映射用 0 关闭）。"
+  value="$((10#$value))"
+  (( value >= 1 && value <= 65535 || allow_disabled && value == 0 )) \
+    || die "${name} 超出有效端口范围。"
+  printf -v "$name" '%s' "$value"
+}
+
+collect_install_options() {
+  local non_interactive="$1"
+  # curl | bash 的标准输入仍是脚本；交互只读取控制终端，无终端时直接采用预设和默认值。
+  if (( ! non_interactive )) && { exec {TTY_FD}<>/dev/tty; } 2>/dev/null; then
+    INTERACTIVE=1
+  fi
+  prompt_setting INSTALL_DIR '安装目录' "$PWD/muxrelay"
+  [[ "$INSTALL_DIR" != *$'\n'* && ! "$INSTALL_DIR" =~ [[:cntrl:]] ]] || die "安装目录不能包含控制字符。"
+  [[ "$INSTALL_DIR" == /* ]] || INSTALL_DIR="$PWD/$INSTALL_DIR"
+  DEPLOY_DIR="${INSTALL_DIR}/deploy"
+  RUNTIME_DIR="${INSTALL_DIR}/.runtime"
+  CONFIG_EXAMPLE="${DEPLOY_DIR}/config.example.yaml"
+  CONFIG_FILE="${DEPLOY_DIR}/config.yaml"
+  COMPOSE_FILE="${DEPLOY_DIR}/compose.yaml"
+  if [[ -e "$CONFIG_FILE" ]]; then
+    collect_client_key_import 1
+    if (( INTERACTIVE )); then exec {TTY_FD}>&-; INTERACTIVE=0; fi
+    return 0
+  fi
+
+  prompt_setting APP_PORT '应用宿主机访问端口' 8080
+  prompt_setting APP_BIND_ADDRESS '应用绑定 IP（0.0.0.0 为所有 IPv4 地址）' 127.0.0.1
+  prompt_setting ADMIN_USERNAME '管理员用户名' muxadmin
+  prompt_setting ADMIN_PASSWORD '管理员初始密码' '' 1
+  prompt_setting MUXRELAY_TIMEZONE 'IANA 时区' Asia/Shanghai
+  prompt_setting MUXRELAY_RELEASE_TAG '安装版本（main/latest 或 v版本号）' main
+  prompt_setting POSTGRES_HOST_PORT 'PostgreSQL 宿主机端口（0 不映射；仅本机访问）' 0
+  prompt_setting REDIS_HOST_PORT 'Redis 宿主机端口（0 不映射；仅本机访问）' 0
+  collect_client_key_import 0
+  if (( INTERACTIVE )); then
+    exec {TTY_FD}>&-
+    INTERACTIVE=0
+  fi
+
+  validate_port APP_PORT
+  validate_port POSTGRES_HOST_PORT 1
+  validate_port REDIS_HOST_PORT 1
+  normalize_ip "$APP_BIND_ADDRESS" >/dev/null || die "APP_BIND_ADDRESS 必须是有效的 IPv4 或 IPv6 地址。"
+  [[ "$ADMIN_USERNAME" =~ [^[:space:]] && ! "$ADMIN_USERNAME" =~ [[:cntrl:]] && "$ADMIN_USERNAME" != *'$'* ]] \
+    || die 'ADMIN_USERNAME 不能为空、包含控制字符或 $。'
+  [[ "$MUXRELAY_TIMEZONE" =~ ^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$ && -f "/usr/share/zoneinfo/$MUXRELAY_TIMEZONE" \
+    && "$MUXRELAY_TIMEZONE" != posix/* && "$MUXRELAY_TIMEZONE" != right/* && "$MUXRELAY_TIMEZONE" != localtime && "$MUXRELAY_TIMEZONE" != posixrules ]] \
+    || die "MUXRELAY_TIMEZONE 必须是有效的 IANA 时区；请确认宿主机已安装 tzdata。"
+  case "$MUXRELAY_RELEASE_TAG" in
+    ''|main|latest) MUXRELAY_RELEASE_TAG='' ;;
+    *) resolve_release_tag ;;
+  esac
+  if [[ -z "$ADMIN_PASSWORD" ]]; then
+    ADMIN_PASSWORD="$(openssl rand -hex 16)"
+  fi
+  validate_admin_password "$ADMIN_PASSWORD"
+}
+
+collect_client_key_import() {
+  prompt_setting CLIENT_KEYS_FILE '客户端 API Key CSV 文件路径（无表头，名称,key；留空跳过）' ''
+  [[ -n "$CLIENT_KEYS_FILE" ]] || return 0
+  need_cmd python3
+  # 整份 CSV 校验后保留内存快照，避免启动期间源文件变化造成部分导入；不按后缀判断格式。
+  CLIENT_KEYS_JSON="$(python3 - "$CLIENT_KEYS_FILE" <<'PY'
+import csv
+import json
+import sys
+
+records = []
+names = set()
+keys = set()
+try:
+    with open(sys.argv[1], encoding="utf-8-sig", newline="") as source:
+        reader = csv.reader(source, strict=True)
+        for index, row in enumerate(reader, 1):
+            line = reader.line_num
+            if len(row) != 2 or not row[0].strip() or not row[1] or any(not "!" <= char <= "~" for char in row[1]):
+                print(f"CSV 第 {index} 条（第 {line} 行）无效：需要非空名称和不含空白的可见 ASCII Key，且仅有两列。", file=sys.stderr)
+                sys.exit(1)
+            name, key = row
+            # 存储按 trim/lower 判重；预检使用同一语义，避免导入一部分后才遇到名称冲突。
+            normalized_name = name.strip().lower()
+            if normalized_name in names or key in keys:
+                print(f"CSV 第 {index} 条（第 {line} 行）的名称或 Key 重复；未执行导入。", file=sys.stderr)
+                sys.exit(1)
+            names.add(normalized_name)
+            keys.add(key)
+            records.append({"name": name, "key": key, "line": line})
+except (OSError, UnicodeError, csv.Error):
+    print("无法读取 UTF-8 CSV，或双引号/列结构无效；未执行导入。", file=sys.stderr)
+    sys.exit(1)
+print(json.dumps(records, ensure_ascii=False))
+PY
+)" || die "客户端 API Key CSV 校验失败。"
+  if (( $1 )); then
+    # 初始化选项不会重置已有账户；导入已有部署必须明确提供当前登录凭据。
+    prompt_setting IMPORT_ADMIN_USERNAME '现有管理员用户名（仅供本次导入登录）' muxadmin
+    prompt_setting IMPORT_ADMIN_PASSWORD '现有管理员密码（仅供本次导入登录，必填）' '' 2
+    [[ -n "$IMPORT_ADMIN_USERNAME" && -n "$IMPORT_ADMIN_PASSWORD" ]] \
+      || die "已有部署导入需要 IMPORT_ADMIN_USERNAME 和 IMPORT_ADMIN_PASSWORD。"
+  fi
+}
+
+import_client_keys() {
+  local access_url="$1" existing_config="$2" username password
+  if (( existing_config )); then
+    username="$IMPORT_ADMIN_USERNAME"; password="$IMPORT_ADMIN_PASSWORD"
+  else
+    username="$ADMIN_USERNAME"; password="$ADMIN_PASSWORD"
+  fi
+  # 凭据和 Key 只通过管道进入 Python；Cookie 留在内存，不写临时文件或进程参数。
+  python3 - "$access_url" 3< <(printf '%s\0%s\0%s' "$username" "$password" "$CLIENT_KEYS_JSON") <<'PY'
+import http.client
+import http.cookiejar
+import ipaddress
+import json
+import os
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+access_url = sys.argv[1]
+# Cookie 的 HTTP 判定要求规范 Origin：默认端口省略，IPv6 使用压缩形式并保留方括号。
+address = urllib.parse.urlsplit(access_url)
+host = address.hostname
+if ":" in host:
+    host = f"[{ipaddress.IPv6Address(host).compressed}]"
+origin = f"{address.scheme}://{host}"
+if address.port is not None and address.port != {"http": 80, "https": 443}[address.scheme]:
+    origin += f":{address.port}"
+with os.fdopen(3) as source:
+    username, password, snapshot = source.read().split("\0", 2)
+records = json.loads(snapshot)
+if not records:
+    print("客户端 API Key 导入：文件为空，未创建任何 Key。")
+    sys.exit(0)
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+# 管理 API 只访问本机发布地址，不继承宿主机代理，也不跟随重定向传送凭据。
+opener = urllib.request.build_opener(
+    urllib.request.ProxyHandler({}), NoRedirect(),
+    urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
+)
+
+def post(path, payload):
+    request = urllib.request.Request(
+        access_url + path, json.dumps(payload).encode("utf-8"),
+        {"Content-Type": "application/json", "Origin": origin}, method="POST",
+    )
+    try:
+        response = opener.open(request, timeout=30)
+    except urllib.error.HTTPError as error:
+        response = error
+    except (urllib.error.URLError, OSError, http.client.HTTPException):
+        return None, {}
+    with response:
+        status = response.code
+        try:
+            body = json.load(response)
+        except (ValueError, UnicodeError, OSError, http.client.HTTPException):
+            body = {}
+    return status, body if isinstance(body, dict) else {}
+
+status, body = post("/api/auth/login", {"mode": "admin", "username": username, "password": password})
+if status != 200 or body.get("code") != 200 or not isinstance(body.get("data"), dict) or body["data"].get("role") != "admin":
+    print(f"客户端 API Key 导入登录失败；0/{len(records)} 条已创建，部署配置未改动。", file=sys.stderr)
+    sys.exit(1)
+
+created = conflicts = failed = unknown = 0
+try:
+    for index, row in enumerate(records, 1):
+        # 与管理端新建表单一致：全部账号、无额外限流/预算、无客户端身份覆盖。
+        status, body = post("/api/admin/client-keys/create", {
+            "name": row["name"], "customKey": row["key"], "label": None, "groupIds": [],
+            "maxConcurrency": 0, "requestsPerMinute": 0, "dailyLimitUsd": "0", "weeklyLimitUsd": "0",
+            "providerRequestProfileOverrides": {},
+        })
+        if status == 201 and body.get("code") == 200:
+            created += 1
+        elif status == 409 and body.get("code") == 40901:
+            conflicts += 1
+            print(f"第 {index} 条（CSV 第 {row['line']} 行）名称或 Key 冲突；保留现有配置。", file=sys.stderr)
+        else:
+            # 超时/5xx 可能发生在提交之后；不重放请求，也不把结果未知记为失败未创建。
+            if status is None or status >= 500 or 200 <= status < 300 or status == 408:
+                unknown += 1
+                reason = "结果未知，请在管理端核对后再重试"
+            else:
+                failed += 1
+                reason = f"请求失败（HTTP {status}）"
+            print(f"第 {index} 条（CSV 第 {row['line']} 行）{reason}；已停止后续导入。", file=sys.stderr)
+            break
+finally:
+    status, body = post("/api/auth/logout", {})
+    if status != 200 or body.get("code") != 200:
+        print("导入会话退出失败，请在管理端检查现有会话。", file=sys.stderr)
+remaining = len(records) - created - conflicts - failed - unknown
+print(f"客户端 API Key 导入：已创建 {created}，冲突保留 {conflicts}，失败 {failed}，结果未知 {unknown}，未处理 {remaining}。")
+sys.exit(1 if conflicts or failed or unknown or remaining else 0)
+PY
+}
+
+check_port_bindings() {
+  local listeners published container_ids state recv send local_address peer rest
+  local protocol address port index other
+  local -a ids=() addresses=("$APP_BIND_ADDRESS") ports=("$APP_PORT")
+  if (( POSTGRES_HOST_PORT )); then addresses+=(127.0.0.1); ports+=("$POSTGRES_HOST_PORT"); fi
+  if (( REDIS_HOST_PORT )); then addresses+=(127.0.0.1); ports+=("$REDIS_HOST_PORT"); fi
+  need_cmd ss
+  listeners="$(ss -H -ltn)"
+  container_ids="$(docker ps -q)"
+  published=''
+  if [[ -n "$container_ids" ]]; then
+    mapfile -t ids <<< "$container_ids"
+    # 同时检查 Docker 发布，覆盖关闭 userland-proxy、ss 看不到监听套接字的情况。
+    published="$(docker inspect --format '{{range $port, $bindings := .NetworkSettings.Ports}}{{range $bindings}}{{printf "%s %s %s\n" $port .HostIp .HostPort}}{{end}}{{end}}' "${ids[@]}")"
+  fi
+  for index in "${!ports[@]}"; do
+    address="${addresses[$index]}"; port="${ports[$index]}"
+    for ((other=0; other<index; other++)); do
+      if [[ "$port" == "${ports[$other]}" ]] && bindings_overlap "$address" "${addresses[$other]}"; then
+        die "所选宿主机端口冲突：${address}:${port}。"
+      fi
+    done
+    while read -r state recv send local_address peer rest; do
+      [[ "$local_address" == *":$port" ]] || continue
+      local_address="${local_address%:*}"
+      local_address="${local_address#[}"; local_address="${local_address%]}"
+      local_address="${local_address%%%*}"
+      if bindings_overlap "$address" "$local_address"; then
+        die "宿主机端口已占用：${address}:${port}；请选择其他端口。"
+      fi
+    done <<< "$listeners"
+    while read -r protocol local_address other; do
+      [[ "$protocol" == */tcp && "$other" == "$port" ]] || continue
+      if bindings_overlap "$address" "$local_address"; then
+        die "Docker 已发布宿主机端口：${address}:${port}；请选择其他端口。"
+      fi
+    done <<< "$published"
+  done
 }
 
 resolve_release_tag() {
@@ -158,10 +487,13 @@ yaml_single_quote() {
 patch_config() {
   local postgres_password redis_password admin_password
   local postgres_count=0 redis_count=0 admin_count=0
+  local username_count=0 timezone_count=0
   local line rendered=''
   local postgres_pattern="^([[:blank:]]*password:[[:blank:]]*&postgres_password[[:blank:]]*)''[[:blank:]]*$"
   local redis_pattern="^([[:blank:]]*password:[[:blank:]]*&redis_password[[:blank:]]*)''[[:blank:]]*$"
   local admin_pattern="^([[:blank:]]*default_password:[[:blank:]]*)''[[:blank:]]*$"
+  local username_pattern="^([[:blank:]]*default_username:[[:blank:]]*)'muxadmin'[[:blank:]]*$"
+  local timezone_pattern="^([[:blank:]]*timezone:[[:blank:]]*)'Asia/Shanghai'[[:blank:]]*$"
 
   postgres_password="$(yaml_single_quote "$1")"
   redis_password="$(yaml_single_quote "$2")"
@@ -178,14 +510,51 @@ patch_config() {
     elif [[ "$line" =~ $admin_pattern ]]; then
       line="${BASH_REMATCH[1]}${admin_password}"
       admin_count=$((admin_count + 1))
+    elif [[ "$line" =~ $username_pattern ]]; then
+      line="${BASH_REMATCH[1]}$(yaml_single_quote "$ADMIN_USERNAME")"
+      username_count=$((username_count + 1))
+    elif [[ "$line" =~ $timezone_pattern ]]; then
+      line="${BASH_REMATCH[1]}$(yaml_single_quote "$MUXRELAY_TIMEZONE")"
+      timezone_count=$((timezone_count + 1))
     fi
     rendered+="$line"$'\n'
   done < "$CONFIG_EXAMPLE"
 
-  if (( postgres_count != 1 || redis_count != 1 || admin_count != 1 )); then
+  if (( postgres_count != 1 || redis_count != 1 || admin_count != 1 || username_count != 1 || timezone_count != 1 )); then
     die "config.example.yaml 结构与安装脚本预期不一致，已停止以免生成错误配置。"
   fi
   printf '%s' "$rendered" > "$CONFIG_FILE"
+}
+
+patch_compose_ports() {
+  local line rendered='' address="$APP_BIND_ADDRESS"
+  local postgres_count=0 redis_count=0 app_count=0 ports_count=0
+  [[ "$address" != *:* ]] || address="[$address]"
+  # 仅改新装文件的宿主机映射；容器网络、健康检查和应用内部端口继续使用模板合同。
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    case "$line" in
+      "    ports:") ports_count=$((ports_count + 1)); continue ;;
+      "      - '127.0.0.1:5432:5432'")
+        postgres_count=$((postgres_count + 1))
+        if (( ! POSTGRES_HOST_PORT )); then continue; fi
+        line="    ports:"$'\n'"      - '127.0.0.1:${POSTGRES_HOST_PORT}:5432'"
+        ;;
+      "      - '127.0.0.1:6379:6379'")
+        redis_count=$((redis_count + 1))
+        if (( ! REDIS_HOST_PORT )); then continue; fi
+        line="    ports:"$'\n'"      - '127.0.0.1:${REDIS_HOST_PORT}:6379'"
+        ;;
+      "      - '127.0.0.1:8080:8080'")
+        app_count=$((app_count + 1))
+        line="    ports:"$'\n'"      - '${address}:${APP_PORT}:8080'"
+        ;;
+    esac
+    rendered+="$line"$'\n'
+  done < "$COMPOSE_FILE"
+  if (( postgres_count != 1 || redis_count != 1 || app_count != 1 || ports_count != 3 )); then
+    die "compose.yaml 端口结构与安装脚本预期不一致，已停止以免生成错误部署文件。"
+  fi
+  printf '%s' "$rendered" > "$COMPOSE_FILE"
 }
 
 prepare_images() {
@@ -300,10 +669,27 @@ check_health() {
 
 main() {
   local existing_config=0
+  local non_interactive=0 argument
+  local import_failed=0
   local postgres_password
   local redis_password
   local access_url
   local -a up_options=(--pull never --wait-timeout 600)
+
+  for argument in "$@"; do
+    case "$argument" in
+      --non-interactive) non_interactive=1 ;;
+      --help|-h)
+        printf '%s\n' '用法：bash install.sh [--non-interactive]' \
+          '有控制终端时交互；环境变量预设的选项不再询问，无终端时使用默认值。' \
+          '选项：INSTALL_DIR、APP_PORT、APP_BIND_ADDRESS、ADMIN_USERNAME、ADMIN_PASSWORD、' \
+          '      MUXRELAY_TIMEZONE、MUXRELAY_RELEASE_TAG、POSTGRES_HOST_PORT、REDIS_HOST_PORT、' \
+          '      CLIENT_KEYS_FILE；已有部署导入用 IMPORT_ADMIN_USERNAME / IMPORT_ADMIN_PASSWORD。'
+        return 0
+        ;;
+      *) die "未知参数：${argument}（使用 --help 查看用法）。" ;;
+    esac
+  done
 
   printf '\n'
   printf '%s\n' '============================================='
@@ -325,7 +711,7 @@ main() {
   docker compose up --help | grep -- '--wait-timeout' >/dev/null \
     || die "Docker Compose 版本过旧，请升级到支持 --wait-timeout 的版本。"
 
-  prepare_install_dir
+  collect_install_options "$non_interactive"
   if [[ -e "$CONFIG_FILE" ]]; then
     existing_config=1
     [[ -f "$COMPOSE_FILE" && -f "$CONFIG_EXAMPLE" ]] \
@@ -334,21 +720,15 @@ main() {
     info "将保留现有部署文件、容器和本地镜像；缺失镜像按当前部署文件补拉。"
     # 即使本地 latest 被其他命令更新，也不在重复安装时替换现有容器。
     up_options+=(--no-recreate)
-    if [[ -n "$MUXRELAY_RELEASE_TAG" ]]; then
-      warn "已有 config.yaml，因此忽略本次传入的 MUXRELAY_RELEASE_TAG。"
-    fi
-    if [[ -n "$ADMIN_PASSWORD" ]]; then
-      warn "已有 config.yaml，因此忽略本次传入的 ADMIN_PASSWORD。"
-    fi
+    info "本次端口、绑定地址、用户名、密码、时区和版本选项均不修改已有配置。"
   else
+    check_port_bindings
+    prepare_install_dir
     download_release_files
     postgres_password="$(random_password)"
     redis_password="$(random_password)"
-    if [[ -z "$ADMIN_PASSWORD" ]]; then
-      ADMIN_PASSWORD="$(openssl rand -hex 16)"
-    fi
-    validate_admin_password "$ADMIN_PASSWORD"
-    log "写入密码配置"
+    log "写入部署端口和初始配置"
+    patch_compose_ports
     patch_config "$postgres_password" "$redis_password" "$ADMIN_PASSWORD"
   fi
 
@@ -393,16 +773,22 @@ main() {
     return 1
   fi
 
+  if [[ -n "$CLIENT_KEYS_FILE" ]] && ! import_client_keys "$access_url" "$existing_config"; then
+    import_failed=1
+    warn "服务部署和健康检查已完成，但客户端 API Key 导入未全部成功；请按条目位置核对。"
+  fi
+
   printf '\n'
   printf '%b%s%b\n' "$GREEN" '=============================================' "$NC"
   printf '%b%s%b\n' "$GREEN" ' 部署完成' "$NC"
   printf '%b%s%b\n' "$GREEN" '=============================================' "$NC"
   printf '\n'
   printf '访问地址：      %s\n' "$access_url"
-  printf '管理员用户名：  muxadmin\n'
   if [[ "$existing_config" -eq 0 ]]; then
+    printf '管理员用户名：  %s\n' "$ADMIN_USERNAME"
     printf '管理员密码：    %s\n' "$ADMIN_PASSWORD"
   else
+    printf '管理员用户名：  沿用现有账户\n'
     printf '管理员密码：    未更改\n'
   fi
   printf '安装目录：      %s\n' "$INSTALL_DIR"
@@ -419,8 +805,9 @@ main() {
     printf '%b请立即保存管理员密码。%b\n' "$YELLOW" "$NC"
   fi
   printf '%b%s%b\n' "$YELLOW" \
-    'Compose 默认只把 8080 绑定到 127.0.0.1；公网访问请配置 HTTPS 反向代理。' "$NC"
+    '访问地址以现有 Compose 发布配置为准；公网访问请配置 HTTPS 反向代理。' "$NC"
   printf '\n'
+  return "$import_failed"
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
