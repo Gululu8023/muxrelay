@@ -23,6 +23,8 @@ export interface AuditSummary {
   action: string
   entityKind: string
   entityRef: string
+  /** 写入时的对象名称快照；早期记录或无名称对象为 null */
+  entityLabel: string | null
   configRevision: number | null
   result: AuditResult
   sourceIp: string | null

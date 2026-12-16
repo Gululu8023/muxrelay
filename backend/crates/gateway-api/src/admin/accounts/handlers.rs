@@ -35,6 +35,10 @@ where
             get(account_personal_info::<S>),
         )
         .route(
+            "/api/admin/accounts/local-activity",
+            get(account_local_activity::<S>),
+        )
+        .route(
             "/api/admin/accounts/quota-forecast",
             get(account_quota_forecast::<S>),
         )
@@ -50,6 +54,10 @@ where
         .route(
             "/api/admin/accounts/reset-credits",
             get(account_reset_credits::<S>).post(consume_account_reset_credit::<S>),
+        )
+        .route(
+            "/api/admin/accounts/reset-credits/pending",
+            get(pending_account_reset_credit::<S>),
         )
         .route(
             "/api/admin/accounts/reset-credits/resolve",
@@ -431,6 +439,27 @@ where
     ))
 }
 
+async fn account_local_activity<S>(
+    _auth: AdminAuth,
+    State(state): State<S>,
+    AdminQuery(query): AdminQuery<AccountIdQuery>,
+) -> Result<impl IntoResponse, AdminError>
+where
+    S: SessionState + Send + Sync,
+{
+    let account_id = query.into_id().map_err(map_wire_error)?;
+    let activity = state
+        .admin_services()
+        .accounts()
+        .local_activity(&account_id)
+        .await
+        .map_err(map_service_error)?;
+    Ok(AdminResponse::new(
+        StatusCode::OK,
+        AdminEnvelope::ok(activity),
+    ))
+}
+
 async fn account_profile_avatar<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -539,6 +568,26 @@ where
         .pending_reset_credit_redemption(account_id)
         .await
         .map_err(map_service_error)?;
+    Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(data)))
+}
+
+// 上游库存不可读时仍须允许管理员核对本地未决操作，此路由不查询权益或触发兑换。
+async fn pending_account_reset_credit<S>(
+    _auth: AdminAuth,
+    State(state): State<S>,
+    AdminQuery(query): AdminQuery<AccountIdQuery>,
+) -> Result<impl IntoResponse, AdminError>
+where
+    S: SessionState + Send + Sync,
+{
+    let account_id = query.into_id().map_err(map_wire_error)?;
+    let pending_redemption = state
+        .admin_services()
+        .accounts()
+        .pending_reset_credit_redemption(account_id)
+        .await
+        .map_err(map_service_error)?;
+    let data = AccountPendingResetCreditData { pending_redemption };
     Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(data)))
 }
 

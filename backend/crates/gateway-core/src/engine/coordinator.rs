@@ -1167,7 +1167,19 @@ where
                 .account_scope()
                 .request_profile(candidate.provider())
             {
-                Some(configuration) => provider.resolve_request_profile(configuration).map(Some),
+                Some(configuration) => provider
+                    .resolve_request_profile_with_headers(
+                        configuration,
+                        match &self.account_selection {
+                            AccountSelection::Diagnostic(_) => None,
+                            AccountSelection::Scheduled(_) => Some(
+                                self.request_scope
+                                    .request()
+                                    .map_or(&[], |request| request.headers.as_slice()),
+                            ),
+                        },
+                    )
+                    .map(Some),
                 None => provider.default_request_profile(),
             };
             match profile {

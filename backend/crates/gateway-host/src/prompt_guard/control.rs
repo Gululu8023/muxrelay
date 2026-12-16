@@ -156,6 +156,8 @@ impl HostPromptGuard {
             },
         )
         .await
+        // 已调用学习模型，保存时的版本竞争不能让客户端自动重新生成。
+        .map_err(AdminError::without_conflict_reason)
     }
 }
 

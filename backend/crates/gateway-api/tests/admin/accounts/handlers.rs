@@ -641,7 +641,7 @@ async fn connection_update_requires_admin_and_validates_before_calling_the_servi
 }
 
 #[tokio::test]
-async fn personal_info_requires_admin_and_a_valid_account_query() {
+async fn account_reads_require_admin_and_a_valid_account_query() {
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
     for (query, authenticated, expected) in [
@@ -660,19 +660,107 @@ async fn personal_info_requires_admin_and_a_valid_account_query() {
             StatusCode::SERVICE_UNAVAILABLE,
         ),
     ] {
-        let mut request = Request::builder()
-            .uri(format!("/api/admin/accounts/personal-info{query}"))
-            .header("x-request-id", "req_personal_info");
-        if authenticated {
-            request = request.header(header::COOKIE, "muxrelay_session=valid-session");
+        for path in ["personal-info", "local-activity", "reset-credits/pending"] {
+            let mut request = Request::builder()
+                .uri(format!("/api/admin/accounts/{path}{query}"))
+                .header("x-request-id", "req_account_read");
+            if authenticated {
+                request = request.header(header::COOKIE, "muxrelay_session=valid-session");
+            }
+            let response = admin::router::<AdminTestState>()
+                .with_state(fixture.state())
+                .oneshot(request.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected, "{path}{query}");
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
         }
-        let response = admin::router::<AdminTestState>()
-            .with_state(fixture.state())
-            .oneshot(request.body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        assert_eq!(response.status(), expected, "{query}");
-        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    }
+}
+
+#[tokio::test]
+async fn local_account_reads_preserve_unknown_inventory_and_partial_activity() {
+    use chrono::{Datelike as _, NaiveDate, Utc, Weekday};
+    use gateway_core::account::{AccountStatusFacts, CredentialState, QuotaState};
+    use serde_json::{Value, json};
+
+    let zone = "America/New_York".parse().unwrap();
+    let fixture = AdminTestFixture::with_timezone(zone).await;
+    fixture.auth.insert_session("valid-session");
+    let router = admin::router::<AdminTestState>().with_state(fixture.state());
+    let read = |path: &str| {
+        router.clone().oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/admin/accounts/{path}?accountId=acct_cooldown"
+                ))
+                .header("x-request-id", "req_local_account")
+                .header(header::COOKIE, "muxrelay_session=valid-session")
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
+    let facts = AccountStatusFacts {
+        quota_paused: false,
+        enabled: true,
+        credential_state: CredentialState::Ready,
+        access_token_expires_at: None,
+        quota: QuotaState::unknown(),
+        cooldown: None,
+        last_error_reason: None,
+        last_error_message: None,
+    };
+    *fixture.account.lock().unwrap() = Some(account_page_item(facts.clone(), Utc::now(), "oauth"));
+    let response = read("reset-credits/pending").await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 8192).await.unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap()["data"],
+        json!({"pendingRedemption": null})
+    );
+    assert_eq!(
+        read("local-activity").await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    // 夹具没有注册 Anthropic Provider，本地日历不应依赖上游资料查询。
+    for kind in ["api_key", "oauth"] {
+        let mut item = account_page_item(facts.clone(), Utc::now(), kind);
+        item.account.provider_kind = gateway_core::routing::ProviderKind::new("anthropic").unwrap();
+        *fixture.account.lock().unwrap() = Some(item);
+        let before = zone.local(Utc::now()).date_naive();
+        let response = read("local-activity").await.unwrap();
+        if kind == "api_key" {
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            continue;
+        }
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        let data = &value["data"];
+        assert_eq!(data["timeZone"], zone.name());
+        let start: NaiveDate = serde_json::from_value(data["startDate"].clone()).unwrap();
+        let end: NaiveDate = serde_json::from_value(data["endDate"].clone()).unwrap();
+        assert!((before..=zone.local(Utc::now()).date_naive()).contains(&end));
+        assert_eq!(start.weekday(), Weekday::Sun);
+        assert_eq!((end - start).num_weeks(), 51);
+        let days = data["days"].as_array().unwrap();
+        assert_eq!(
+            i64::try_from(days.len()).unwrap(),
+            (end - start).num_days() + 1
+        );
+        assert_eq!(
+            days[0],
+            json!({
+                "date": start, "requestCount": 2, "observedTokens": 42, "incompleteTokenRequests": 1
+            })
+        );
+        assert_eq!(
+            days.last().unwrap(),
+            &json!({
+                "date": end, "requestCount": 0, "observedTokens": null, "incompleteTokenRequests": 0
+            })
+        );
     }
 }
 

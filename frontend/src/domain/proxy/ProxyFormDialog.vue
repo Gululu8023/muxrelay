@@ -9,6 +9,9 @@ import { ApiError } from '@/api/request'
 import { operationError } from '@/utils/errors'
 import { t } from '@/i18n'
 import { connectionFields, parseConnection, protocols } from './connection'
+import ReconcilePanel from '@/patterns/ReconcilePanel.vue'
+import ConfigComparison from '@/patterns/ConfigComparison.vue'
+import { mergeConfig, sameConfig } from '@/patterns/mergeConfig'
 import type { ProxyProtocol } from './connection'
 
 const props = defineProps<{ open: boolean, proxy: OutboundProxyRecord | null }>()
@@ -26,14 +29,15 @@ const prefix = ref('')
 const testAfter = ref(true)
 type BatchRow = { line: number, status: 'succeeded' | 'failed' | 'skipped' | 'unknown', message: string }
 const batchResults = ref<BatchRow[]>([])
-const blocked = ref(false), checking = ref(false), checked = ref(false), missing = ref(false)
+const blocked = ref(false), checking = ref(false), checked = ref(false), conflict = ref(false)
+const checkingTest = ref(false)
 const latest = ref<OutboundProxyRecord | null>(null)
 const checkPage = ref(1), checkSearch = ref('')
 const checkedRecords = ref<Awaited<ReturnType<typeof getProxies>> | null>(null)
 let controller = new AbortController()
 const requestOptions = () => ({ signal: controller.signal, silent: true })
 const cancelled = (cause: unknown) => controller.signal.aborted || (cause instanceof ApiError && cause.kind === 'cancelled')
-const uncertain = (cause: unknown) => !(cause instanceof ApiError && cause.status >= 400 && cause.status < 500 && ![408, 409].includes(cause.status))
+const uncertain = (cause: unknown) => !(cause instanceof ApiError && cause.status >= 400 && cause.status < 500 && cause.status !== 408)
 onScopeDispose(() => { controller.abort(); f.value.password = ''; f.value.username = ''; batchText.value = '' })
 function apply(p: OutboundProxyRecord | null) {
   current.value = p
@@ -41,27 +45,81 @@ function apply(p: OutboundProxyRecord | null) {
     wsLimit: p?.maxWebsocketConnections ? String(p.maxWebsocketConnections) : '', autoLocation: p?.autoLocation ?? false,
     locationOn: !!p?.location, country: p?.location?.country ?? '', region: p?.location?.region ?? '', city: p?.location?.city ?? '', tz: p?.location?.timezone ?? '' }
 }
+// 冲突或结果未知时自动读取：编辑读取最新版本，新建按提交时的名称查找已存在的记录；说明只由视图顶部给出。
+// 单个模式切换为冲突视图；批量模式保留逐行结果，冲突面板显示在其上方。
+const conflictView = computed(() => blocked.value && mode.value === 'single')
+watch(blocked, value => { if (value) { error.value = ''; void checkLatest() } })
 async function checkLatest() {
   if (locked.value) return
-  checking.value = true; checked.value = false; latest.value = null; missing.value = false; error.value = ''
+  checking.value = true; checked.value = false; latest.value = null; checkedRecords.value = null; error.value = ''
   const signal = controller.signal
   try {
-    if (current.value) latest.value = await getProxy(current.value.id, requestOptions())
-    else checkedRecords.value = await getProxies({ page: checkPage.value, pageSize: 10, search: checkSearch.value.trim() || undefined }, requestOptions())
-    if (!signal.aborted) checked.value = true
-  } catch (cause) { if (!signal.aborted && !cancelled(cause)) { error.value = operationError(cause); missing.value = cause instanceof ApiError && cause.status === 404 } }
+    if (current.value) {
+      const record = await getProxy(current.value.id, requestOptions())
+      if (signal.aborted) return
+      // 地址重复、导入占用和版本过期共用 409。保存被拒且版本未变时保留原表单，探测和未知结果仍须核对。
+      if (conflict.value && !checkingTest.value && record.revision === current.value.revision) {
+        blocked.value = false; conflict.value = false; error.value = t('console.proxy.updateConflict')
+        return
+      }
+      latest.value = record
+    } else {
+      const records = await getProxies({ page: checkPage.value, pageSize: 10, search: checkSearch.value.trim() || undefined }, requestOptions())
+      if (signal.aborted) return
+      checkedRecords.value = records
+    }
+    checked.value = true
+  } catch (cause) {
+    if (!signal.aborted && !cancelled(cause)) error.value = cause instanceof ApiError && cause.status === 404 ? t('console.proxy.notFound') : operationError(cause)
+  }
   finally { if (!signal.aborted) checking.value = false }
 }
-function reconcile(keep: boolean) {
+// 地址整体核对，禁止混合不同代理的协议、主机和端口。仅从 URL 提取公开部分。
+function publicEndpoint(url: string) {
+  const { protocol, host, port } = connectionFields(url)
+  return protocol + '://' + host + ':' + port
+}
+function fields(p: OutboundProxyRecord) {
+  const location = p.location
+  return { name: p.name, endpoint: publicEndpoint(p.endpoint), wsLimit: p.maxWebsocketConnections, autoLocation: p.autoLocation,
+    location: location && { country: location.country, region: location.region, city: location.city, timezone: location.timezone } }
+}
+const draftLocation = computed(() => f.value.locationOn ? { country: f.value.country.toUpperCase(), region: f.value.region.trim(), city: f.value.city.trim(), timezone: f.value.tz.trim() } : null)
+const draftView = computed(() => ({ name: f.value.name.trim(), endpoint: publicEndpoint(connection()!.href), wsLimit: Number(f.value.wsLimit), autoLocation: f.value.autoLocation, location: draftLocation.value }))
+const merged = computed(() => current.value && latest.value ? mergeConfig(fields(current.value), draftView.value, fields(latest.value)) : null)
+const changeAuth = computed(() => f.value.clearAuth ? !!latest.value?.hasAuthentication : !!f.value.username || !!f.value.password)
+const canKeep = computed(() => latest.value && (checkingTest.value || changeAuth.value || !sameConfig(merged.value, fields(latest.value))))
+// 读到最新版本后已没有可保留的差异（含待提交的认证信息与测试），底栏只给一个完成按钮
+const resolved = computed(() => !!latest.value && !canKeep.value)
+const confirmAddress = computed(() => merged.value && latest.value && !f.value.clearAuth && (changeAuth.value
+  ? merged.value.endpoint !== draftView.value.endpoint
+  : latest.value.hasAuthentication && merged.value.endpoint !== fields(latest.value).endpoint))
+// 测试结果核对只恢复表单；合并会改变认证目标时也须先核对地址，再单独保存。
+const submitOnKeep = computed(() => !!canKeep.value && !checkingTest.value && !confirmAddress.value)
+const compareLabels = computed(() => ({ name: t('console.proxy.v301c2350f4'), endpoint: t('console.proxy.host'), wsLimit: t('console.proxy.v7d53662e00'), autoLocation: t('console.proxy.autoLocation') }))
+async function reconcile(keep: boolean) {
   if (!checked.value || locked.value) return
-  // 必须显式核对服务端版本后才更新 CAS；保留草稿不会自动提交，也不会比较或取回认证明文。
-  if (current.value) { if (!latest.value) return; if (keep) current.value = latest.value; else apply(latest.value) }
-  blocked.value = false; checked.value = false; latest.value = null; error.value = ''
+  const submit = keep && submitOnKeep.value
+  // 编辑时使用最新版本即放弃草稿，本身就是确认：直接关闭并让列表刷新到最新版本，不再回到表单。
+  if (current.value) {
+    if (!latest.value || !merged.value) return
+    if (!keep) { emit('saved'); emit('close'); return }
+    if (!canKeep.value) return
+    const { name, endpoint, wsLimit, autoLocation, location } = merged.value
+    current.value = latest.value
+    Object.assign(f.value, { name, ...connectionFields(endpoint), wsLimit: wsLimit ? String(wsLimit) : '', autoLocation,
+      locationOn: !!location, country: location?.country ?? '', region: location?.region ?? '', city: location?.city ?? '', tz: location?.timezone ?? '' })
+    if (f.value.clearAuth) {
+      f.value.username = ''; f.value.password = ''; f.value.clearAuth = current.value.hasAuthentication
+    }
+  }
+  blocked.value = false; conflict.value = false; checkingTest.value = false; checked.value = false; latest.value = null; error.value = ''
+  if (submit) await save()
 }
 watch([checkPage, checkSearch], () => { checked.value = false; checkedRecords.value = null })
-watch(() => props.open, (open) => {
+watch([() => props.open, () => props.proxy?.id], ([open]) => {
   controller.abort(); controller = new AbortController(); busy.value = false; detecting.value = false; checking.value = false
-  blocked.value = false; checked.value = false; latest.value = null; checkedRecords.value = null; missing.value = false
+  blocked.value = false; checked.value = false; latest.value = null; checkedRecords.value = null; conflict.value = false; checkingTest.value = false
   if (!open) {
     // 凭据输入只活在打开的表单中，取消和终态关闭均释放。
     f.value.password = ''; f.value.username = ''; batchText.value = ''
@@ -70,7 +128,7 @@ watch(() => props.open, (open) => {
   mode.value = 'single'; error.value = ''; batchText.value = ''; batchResults.value = []
   prefix.value = t('console.proxy.prefixDefault')
   apply(props.proxy)
-})
+}, { immediate: true })
 const locked = computed(() => busy.value || detecting.value || checking.value)
 const keepAuth = computed(() => !!current.value?.hasAuthentication && !f.value.clearAuth && !f.value.username && !f.value.password)
 function connection() {
@@ -88,7 +146,7 @@ const endpointChanged = computed(() => {
   return fields.host !== f.value.host || fields.port !== f.value.port || fields.protocol !== f.value.protocol
 })
 const cannotProbe = computed(() => keepAuth.value && endpointChanged.value)
-function close() { if (!locked.value) emit('close') }
+function close() { if (!busy.value && !detecting.value) emit('close') }
 function batchMessage<T>(item: ProxyBatchResult<T>) {
   if (item.status === 'skipped') return t('console.skipped')
   if (item.status === 'failed') return item.httpStatus === 409 ? t('console.conflict') : item.message
@@ -99,14 +157,18 @@ async function detect() {
   const url = connection()
   if (!url) { error.value = t('console.proxy.invalidUrl'); return }
   detecting.value = true; error.value = ''; const signal = controller.signal
+  // 只有对已保存代理的测试会写回探测结果。临时地址探测失败时保留表单供直接重试。
+  const tested = keepAuth.value ? current.value : null
   try {
     let result
-    if (keepAuth.value && current.value) {
-      const [item] = await testProxy([{ id: current.value.id, revision: current.value.revision, detectLocation: true }], requestOptions())
+    if (tested) {
+      const [item] = await testProxy([{ id: tested.id, revision: tested.revision, detectLocation: true }], requestOptions())
       if (signal.aborted) return
       if (!item || item.status !== 'succeeded') {
         error.value = item ? batchMessage(item) : t('console.unknownResult')
-        blocked.value = !item || (item.status === 'failed' && (item.httpStatus === 409 || item.httpStatus >= 500))
+        conflict.value = item?.status === 'failed' && item.httpStatus === 409
+        blocked.value = conflict.value || !item || (item.status === 'failed' && (item.httpStatus === 408 || item.httpStatus >= 500))
+        checkingTest.value = blocked.value
         return
       }
       current.value = item.data
@@ -121,7 +183,14 @@ async function detect() {
     }
     else error.value = result?.location.status === 'failed' ? result.location.message : t('console.proxy.locationFailed')
   }
-  catch (cause) { if (!signal.aborted && !cancelled(cause)) { error.value = operationError(cause); blocked.value = !!current.value && uncertain(cause) } }
+  catch (cause) {
+    if (!signal.aborted && !cancelled(cause)) {
+      error.value = operationError(cause)
+      conflict.value = !!tested && cause instanceof ApiError && cause.status === 409
+      blocked.value = !!tested && (conflict.value || uncertain(cause))
+      checkingTest.value = blocked.value
+    }
+  }
   finally { if (!signal.aborted) detecting.value = false }
 }
 async function save() {
@@ -134,7 +203,7 @@ async function save() {
   if (!/^\d*$/.test(f.value.wsLimit) || !Number.isSafeInteger(limit) || limit < 0 || limit > 4294967295) { error.value = t('console.proxy.invalidLimit'); return }
   if (f.value.locationOn && (!/^[A-Za-z]{2}$/.test(f.value.country) || !f.value.region.trim() || !f.value.city.trim() || !f.value.tz.trim())) { error.value = t('console.proxy.locationRequired'); return }
   const data = { name: f.value.name.trim(), proxyUrl: url.href, maxWebsocketConnections: limit, autoLocation: f.value.autoLocation,
-    location: f.value.locationOn ? { country: f.value.country.toUpperCase(), region: f.value.region.trim(), city: f.value.city.trim(), timezone: f.value.tz.trim() } : null }
+    location: draftLocation.value }
   busy.value = true; checked.value = false; const signal = controller.signal
   checkSearch.value = data.name; checkPage.value = 1
   try {
@@ -153,7 +222,13 @@ async function save() {
     emit('close')
     toast.push(t('console.saved'), 'success')
   }
-  catch (cause) { if (!signal.aborted && !cancelled(cause)) { error.value = operationError(cause); blocked.value = uncertain(cause) } }
+  catch (cause) {
+    if (!signal.aborted && !cancelled(cause)) {
+      error.value = operationError(cause)
+      conflict.value = !!current.value && cause instanceof ApiError && cause.status === 409
+      blocked.value = conflict.value || uncertain(cause)
+    }
+  }
   finally { if (!signal.aborted) busy.value = false }
 }
 const parsed = computed(() => {
@@ -205,7 +280,22 @@ const errors = computed(() => ({ name:f.value.name.trim() ? undefined : t('conso
 </script>
 <template>
   <UDialog :open="open" :title="proxy ? t('console.proxy.v97dd3d1dbb', { value0: proxy.name }) : t('console.proxy.add')" size="md" @close="close">
-    <div class="pf__body" :inert="locked || blocked">
+    <!-- 冲突面板在正文顶部原地展开；新建结果未知时按名称查找已存在的记录 -->
+    <ReconcilePanel v-if="blocked" :notice="current && resolved ? undefined : t(!current ? 'console.proxy.reconcile' : conflict ? 'console.reconcile.conflictNotice' : 'console.reconcile.unknownNotice')" :loading="checking" :error="error" :updated-at="latest?.updatedAt" @retry="checkLatest">
+      <template v-if="!current" #check>
+        <div class="pf__search"><UInput v-model="checkSearch" :disabled="checking" :placeholder="t('console.proxy.search')" :aria-label="t('console.proxy.search')" @keydown.enter="checkLatest" /><UButton :loading="checking" :disabled="busy || detecting" @click="checkLatest">{{ t('console.search') }}</UButton></div>
+        <div v-if="checkedRecords || checked" class="pf__checked">
+          <template v-if="checkedRecords"><ul class="pf__sum"><li v-for="record in checkedRecords.items" :key="record.id">{{ record.name }} · {{ record.endpoint }} · v{{ record.revision }}</li></ul><p v-if="!checkedRecords.items.length">{{ t('console.none') }}</p><UPagination v-model:page="checkPage" :page-size="10" :total="checkedRecords.page.total" :disabled="checking" /></template>
+          <UButton v-if="checked" @click="reconcile(true)">{{ t('console.proxy.checkedCreate') }}</UButton>
+        </div>
+      </template>
+      <template v-if="latest && current">
+        <ConfigComparison :keep-hint="submitOnKeep" :baseline="fields(current)" :before="draftView" :after="fields(latest)" :labels="compareLabels" :pending-secret="changeAuth" :format="(path, value) => path[0] === 'wsLimit' && value === 0 ? t('console.unlimited') : undefined" caption="" />
+        <p v-if="changeAuth" class="faint">{{ t(f.clearAuth ? 'console.proxy.removeCredentials' : 'console.proxy.replaceCredentials') }}</p>
+        <UNotice v-if="confirmAddress && merged" tone="warn">{{ t('console.proxy.verifyAddress', { endpoint: merged.endpoint }) }}</UNotice>
+      </template>
+    </ReconcilePanel>
+    <div v-show="!conflictView" class="pf__body" :inert="locked || blocked">
       <div v-if="!proxy" class="pf__mode"><USegmented v-model="mode" :aria-label="t('console.account.method')" :options="[{ label: t('console.proxy.single'), value: 'single' }, { label: t('console.proxy.batch'), value: 'batch' }]" /></div>
 
       <template v-if="mode === 'single'">
@@ -268,30 +358,32 @@ const errors = computed(() => ({ name:f.value.name.trim() ? undefined : t('conso
       </template>
     </div>
 
-    <div v-if="blocked" class="pf__n">
-      <UNotice tone="warn">{{ t('console.proxy.reconcile') }}</UNotice>
-      <template v-if="!current"><UInput v-model="checkSearch" :disabled="checking" :aria-label="t('console.proxy.search')" /></template>
-      <UButton :loading="checking" :disabled="busy || detecting" @click="checkLatest">{{ t('console.group.checkLatest') }}</UButton>
-      <template v-if="latest"><pre>{{ JSON.stringify(latest, null, 2) }}</pre><UButton @click="reconcile(false)">{{ t('console.group.useLatest') }}</UButton><UButton @click="reconcile(true)">{{ t('console.group.keepDraft') }}</UButton></template>
-      <template v-if="checkedRecords"><ul class="pf__sum"><li v-for="record in checkedRecords.items" :key="record.id">{{ record.name }} · {{ record.endpoint }} · v{{ record.revision }}</li></ul><p v-if="!checkedRecords.items.length">{{ t('console.none') }}</p><UPagination v-model:page="checkPage" :page-size="10" :total="checkedRecords.page.total" :disabled="checking" /></template>
-      <UButton v-if="!current && checked" @click="reconcile(true)">{{ t('console.proxy.checkedCreate') }}</UButton>
-      <p v-if="missing">{{ t('console.proxy.notFound') }}</p>
-    </div>
-    <UNotice v-if="error" tone="danger" class="pf__n">{{ error }}</UNotice>
+    <UNotice v-if="error && !blocked" tone="danger" class="pf__n">{{ error }}</UNotice>
     <template #footer>
-      <UButton @click="close">{{ t('console.cancel') }}</UButton>
-      <UButton v-if="mode === 'single'" variant="primary" :loading="busy" :disabled="locked || blocked" @click="save">{{ t('console.proxy.v696f75ead1') }}</UButton>
+      <!-- 冲突视图只给取舍按钮，关闭仍可用右上角 -->
+      <UButton v-if="!(blocked && current)" @click="close">{{ t('console.cancel') }}</UButton>
+      <UButton v-if="blocked && current && resolved" variant="primary" @click="reconcile(false)">{{ t('console.reconcile.done') }}</UButton>
+      <template v-else-if="blocked && current">
+        <UButton :disabled="!latest" @click="reconcile(false)">{{ t('console.reconcile.useLatest') }}</UButton>
+        <UButton variant="primary" :disabled="!canKeep" @click="reconcile(true)">{{ t('console.reconcile.keepMine') }}</UButton>
+      </template>
+      <UButton v-else-if="mode === 'single'" variant="primary" :loading="busy" :disabled="locked || blocked" @click="save">{{ t('console.proxy.v696f75ead1') }}</UButton>
       <UButton v-else variant="primary" :loading="busy" :disabled="locked || blocked || !okLines.length || overLimit" @click="addBatch">{{ t('console.add') }} {{ okLines.length }} {{ t('common.vf004f1d84c') }}</UButton>
     </template>
   </UDialog>
 </template>
 <style scoped>
 /* 正文固定最大高度、内部滚动：展开内容时弹窗不会被撑出屏幕 */
-.pf__body { max-height: min(560px, 65vh); overflow: auto; margin: calc(var(--space-1) * -1); padding: var(--space-1); }
-.pf__mode { margin-bottom: var(--space-4); }
-.pf__n { margin: var(--space-3) 0; }
+/* 批量模式冲突时面板与表单区同时显示，表单区的负外边距不能压住面板 */
+.rp ~ .pf__body { margin-top: 0; }
+/* 正文网格之外的错误提示需要自带间距 */
+.pf__body ~ .pf__n { margin-top: var(--space-3); }
+.pf__checked { display: grid; gap: var(--space-2); }
+.pf__search { display: flex; gap: var(--space-2); }
+.pf__search > :first-child { flex: 1; }
+.pf__body { display: grid; gap: var(--space-5); align-content: start; max-height: min(560px, 65vh); overflow: auto; margin: calc(var(--space-1) * -1); padding: var(--space-1); }
 .pf__area { width: 100%; padding: var(--space-3); background: var(--surface); color: var(--text); border: 1px solid var(--line-strong); border-radius: var(--radius-md); font-size: var(--text-xs); resize: vertical; }
-.pf__sum { margin-top: var(--space-3); display: grid; gap: 4px; font-size: var(--text-sm); }
+.pf__sum { display: grid; gap: 4px; font-size: var(--text-sm); }
 .pf__sum ul { margin: 0; padding-left: 1.1em; color: var(--danger); }
 .pf__err { color: var(--danger); font-size: var(--text-sm); margin-top: var(--space-2); }
 </style>

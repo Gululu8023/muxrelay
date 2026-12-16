@@ -10,6 +10,8 @@ import ListPanel from '@/patterns/ListPanel.vue'
 import SettingGrid from '@/patterns/SettingGrid.vue'
 import SettingRow from '@/patterns/SettingRow.vue'
 import ConfigComparison from '@/patterns/ConfigComparison.vue'
+import ReconcilePanel from '@/patterns/ReconcilePanel.vue'
+import ReconcileCard from '@/patterns/ReconcileCard.vue'
 import EnumChip from '@/domain/shared/EnumChip.vue'
 import { fmtRelative } from '@/utils/format'
 import StatusText from '@/domain/shared/StatusText.vue'
@@ -29,59 +31,117 @@ const storage = ref({ endpoint: '', region: '', bucket: '', accessKeyId: '', pre
 const schedule = ref({ scheduleEnabled: false, cronExpression: '0 2 * * *', retentionDays: 0, retentionCount: 0 })
 const toneUse = ACTION_TONE.use, toneDelete = ACTION_TONE.delete
 const showSecret = ref(false)
-const busy = ref(false), loading = ref(false), error = ref(''), blocked = ref(false)
+const busy = ref(false), loading = ref(false), error = ref(''), blocked = ref(false), issue = ref<'conflict' | 'unknown'>('conflict')
+type SettingsKind = 'storage' | 'schedule'
+const pendingSave = ref<SettingsKind | null>(null)
+// 缓存记录最近一次读取的服务端状态，两张表单分别保留自己的编辑起点。密钥输入不进入任何快照。
+const storageBase = ref<BackupSettingsView | null>(null), scheduleBase = ref<BackupSettingsView | null>(null)
+const reviewBase = computed(() => pendingSave.value === 'storage' ? storageBase.value : scheduleBase.value)
+const probeMessage = ref('')
 const storageFrom = (v: BackupSettingsView) => ({ endpoint: v.endpoint ?? '', region: v.region ?? '', bucket: v.bucket ?? '', accessKeyId: v.accessKeyId ?? '', prefix: v.prefix ?? '', forcePathStyle: v.forcePathStyle })
 const scheduleFrom = (v: BackupSettingsView) => ({ scheduleEnabled: v.scheduleEnabled, cronExpression: v.cronExpression ?? '0 2 * * *', retentionDays: v.retentionDays, retentionCount: v.retentionCount })
-const storageDirty = computed(() => !!baseline.value && (JSON.stringify(storage.value) !== JSON.stringify(storageFrom(baseline.value)) || !!secret.value))
-const scheduleDirty = computed(() => !!baseline.value && JSON.stringify(schedule.value) !== JSON.stringify(scheduleFrom(baseline.value)))
+const storageDiffers = (value: BackupSettingsView) => !!secret.value || JSON.stringify(storage.value) !== JSON.stringify(storageFrom(value))
+const scheduleDiffers = (value: BackupSettingsView) => JSON.stringify(schedule.value) !== JSON.stringify(scheduleFrom(value))
+const storageDirty = computed(() => !!baseline.value && storageDiffers(baseline.value))
+const scheduleDirty = computed(() => !!baseline.value && scheduleDiffers(baseline.value))
 const ready = computed(() => !!baseline.value?.verified && !storageDirty.value)
 const validCount = (n: number) => Number.isInteger(n) && n >= 0 && n <= 4294967295
 const scheduleValid = computed(() => schedule.value.cronExpression.trim().split(/\s+/).length === 5 && validCount(schedule.value.retentionDays) && validCount(schedule.value.retentionCount) && (!schedule.value.scheduleEnabled || ready.value))
 function mergeDraft<T extends object>(draft: T, before: T, after: T): T {
   return Object.fromEntries(Object.keys(after).map(key => { const k = key as keyof T; return [key, draft[k] === before[k] ? after[k] : draft[k]] })) as T
 }
-function accept(value: BackupSettingsView, preserve: 'all' | 'storage' | 'schedule' | 'none') {
-  if (baseline.value && (preserve === 'all' || preserve === 'storage')) storage.value = mergeDraft(storage.value, storageFrom(baseline.value), storageFrom(value))
-  else { storage.value = storageFrom(value); secret.value = '' }
-  if (baseline.value && (preserve === 'all' || preserve === 'schedule')) schedule.value = mergeDraft(schedule.value, scheduleFrom(baseline.value), scheduleFrom(value))
-  else schedule.value = scheduleFrom(value)
-  baseline.value = value; latest.value = null; blocked.value = false
+function accept(value: BackupSettingsView, kind?: SettingsKind, keep = false) {
+  // 另一张表有草稿时，只有对应配置没变或草稿已经生效才能跟进共享版本，否则下次保存必须单独核对。
+  if (!storageBase.value || kind === 'storage' || !storageDirty.value || !storageDiffers(value)) {
+    if (kind === 'storage' && keep && storageBase.value) storage.value = mergeDraft(storage.value, storageFrom(storageBase.value), storageFrom(value))
+    else { storage.value = storageFrom(value); secret.value = '' }
+    storageBase.value = value
+  } else if (storageBase.value.storageRevision === value.storageRevision) storageBase.value = value
+  if (!scheduleBase.value || kind === 'schedule' || !scheduleDirty.value) {
+    schedule.value = kind === 'schedule' && keep && scheduleBase.value
+      ? mergeDraft(schedule.value, scheduleFrom(scheduleBase.value), scheduleFrom(value)) : scheduleFrom(value)
+    scheduleBase.value = value
+  } else {
+    // 保存存储会暂停定时备份。原来已启用的开关跟随暂停，保留天数等草稿不能让它重新开启。
+    if (scheduleBase.value.storageRevision !== value.storageRevision && scheduleBase.value.scheduleEnabled && !value.scheduleEnabled) {
+      schedule.value.scheduleEnabled = false
+      scheduleBase.value = { ...scheduleBase.value, scheduleEnabled: false }
+    }
+    if (!scheduleDiffers(value) || JSON.stringify(scheduleFrom(scheduleBase.value)) === JSON.stringify(scheduleFrom(value))) scheduleBase.value = value
+  }
+  baseline.value = value; latest.value = null; blocked.value = false; pendingSave.value = null
 }
 async function load(check = false) {
   if (busy.value || loading.value) return
   loading.value = true; error.value = ''
-  try { const value = await getBackupSettings(options); if (!controller.signal.aborted) { if (check) latest.value = value; else accept(value, 'all') } }
+  try { const value = await getBackupSettings(options); if (!controller.signal.aborted) { if (check) latest.value = value; else accept(value) } }
   catch (cause) { if (!controller.signal.aborted) error.value = operationError(cause) }
   finally { if (!controller.signal.aborted) loading.value = false }
 }
-if (baseline.value) accept(baseline.value, 'none')
+if (baseline.value) accept(baseline.value)
 void load()
-function reconcile(keep: boolean) { if (latest.value) { accept(latest.value, keep ? 'all' : 'none'); error.value = '' } }
+// 两张表单共用版本号。只核对和提交上次保存的那一张，另一张继续保留草稿；连接测试不重放。
+const comparedFields = computed(() => pendingSave.value === 'storage' ? Object.keys(storage.value) : pendingSave.value === 'schedule' ? Object.keys(schedule.value) : undefined)
+const checkStorageTarget = computed(() => {
+  if (pendingSave.value !== 'storage' || !latest.value || !storageBase.value) return false
+  const remote = storageFrom(latest.value)
+  const merged = mergeDraft(storage.value, storageFrom(storageBase.value), remote)
+  // 新密钥不得随合并改投其他目标，服务端已有密钥也不能未经核对改送本地地址。
+  const target = secret.value ? storage.value : remote
+  return (['endpoint', 'region', 'bucket', 'forcePathStyle', 'accessKeyId'] as const).some(key => merged[key] !== target[key])
+})
+async function reconcile(keep: boolean) {
+  if (!latest.value || busy.value || loading.value) return
+  const kind = pendingSave.value, submit = keep && !checkStorageTarget.value
+  accept(latest.value, kind ?? undefined, keep)
+  error.value = ''
+  if (submit && kind && (kind === 'storage' ? storageDirty.value : scheduleDirty.value)) await save(kind)
+}
 const unknown = (cause: unknown) => !(cause instanceof ApiError && cause.status >= 400 && cause.status < 500 && ![408, 409].includes(cause.status))
-async function save(kind: 'storage' | 'schedule') {
-  if (!baseline.value || busy.value || loading.value || blocked.value || (kind === 'schedule' && !scheduleValid.value)) return
+// 冲突或结果未知时自动读取最新版本，与系统设置页同一卡片式核对；说明只由核对卡片给出。
+function block(cause: unknown, kind: SettingsKind) {
+  issue.value = cause instanceof ApiError && cause.status === 409 ? 'conflict' : 'unknown'
+  blocked.value = unknown(cause)
+  pendingSave.value = blocked.value ? kind : null
+}
+watch(blocked, value => { if (value && !latest.value) void load(true) })
+// 对比表回传：已没有待取舍的差异（修改已生效或与最新值相同）时只给一个完成按钮
+const resolved = ref(false)
+async function save(kind: SettingsKind) {
+  const base = kind === 'storage' ? storageBase.value : scheduleBase.value
+  if (!base || busy.value || loading.value || blocked.value || (kind === 'schedule' && !scheduleValid.value)) return
+  if (base.settingsRevision !== baseline.value?.settingsRevision) {
+    pendingSave.value = kind; issue.value = 'conflict'; blocked.value = true
+    return
+  }
   busy.value = true; error.value = ''
   try {
-    const expectedRevision = baseline.value.settingsRevision
+    const expectedRevision = base.settingsRevision
     // Secret 从不进入基线或核对视图；留空省略表示保留，只有用户输入时才替换。
     const result = kind === 'storage'
       ? await updateBackupStorage({ expectedRevision, ...storage.value, ...(secret.value ? { secretAccessKey: secret.value } : {}) }, options)
       : await updateBackupSchedule({ expectedRevision, ...schedule.value }, options)
-    if (!controller.signal.aborted) { accept(result, kind === 'storage' ? 'schedule' : 'storage'); toast.push(t('console.saved'), 'success') }
-  } catch (cause) { if (!controller.signal.aborted) { error.value = operationError(cause); blocked.value = unknown(cause) } }
+    if (!controller.signal.aborted) { accept(result, kind); toast.push(t('console.saved'), 'success') }
+  } catch (cause) { if (!controller.signal.aborted) { error.value = operationError(cause); block(cause, kind) } }
   finally { if (!controller.signal.aborted) busy.value = false }
 }
 async function probe() {
   if (busy.value || loading.value || storageDirty.value || blocked.value) return
-  busy.value = true; error.value = ''
+  busy.value = true; error.value = ''; probeMessage.value = ''
   try {
     const result = await testBackupStorage(options)
     if (controller.signal.aborted) return
-    if (!result.ok) error.value = t('console.backup.probeFailed', { stage: result.stage, code: result.code ?? 'unknown' })
-    else toast.push(t('console.backup.probePassed'), 'success')
+    probeMessage.value = result.ok ? t('console.backup.probePassed') : t('console.backup.probeFailed', { stage: result.stage, code: result.code ?? 'unknown' })
+    if (!result.ok) error.value = probeMessage.value
+    else toast.push(probeMessage.value, 'success')
     const value = await getBackupSettings(options)
-    if (!controller.signal.aborted) accept(value, 'all')
-  } catch (cause) { if (!controller.signal.aborted) { error.value = operationError(cause); blocked.value = unknown(cause) } }
+    if (!controller.signal.aborted) accept(value)
+  } catch (cause) {
+    if (controller.signal.aborted) return
+    // 连接测试和后续状态读取是两次请求，读取失败不能否定已有的测试结论，也不能用配置相同推断测试成功。
+    error.value = operationError(cause)
+    if (probeMessage.value || unknown(cause)) blocked.value = true
+  }
   finally { if (!controller.signal.aborted) busy.value = false }
 }
 
@@ -91,7 +151,7 @@ let checkRequested = false
 const { data: records, loading: recordsLoading, error: recordsError, refresh } = useRemoteData(signal => {
   const checking = checkRequested; checkRequested = false
   return getBackupRecords({ page: page.value, pageSize: pageSize.value, status: (status.value || undefined) as BackupStatus | undefined, trigger: (trigger.value || undefined) as BackupTriggerKind | undefined }, { signal, silent: true }).then(value => {
-    // 只有用户主动核对所触发的成功读取才解锁确认；轮询、翻页和普通刷新不能代替核对。
+    // 只有操作结束或手动重读触发的成功读取才解锁确认，轮询、翻页和普通刷新不能代替核对。
     if (checking && !signal.aborted && uncertain.value) checked.value = true
     return value
   })
@@ -109,6 +169,8 @@ const active = computed(() => taskState.backups.value.some(backupActive))
 watch(taskState.backupRevision, () => { refresh(); refreshSummary() })
 const failedActive = computed(() => !!summary.value?.failed && (!summary.value.done || Date.parse(summary.value.failed.createdAt) > Date.parse(summary.value.done.createdAt)))
 function checkRecords() { checkRequested = true; checked.value = false; page.value = 1; status.value = ''; trigger.value = ''; refresh() }
+// 结果未知时自动读取最新记录（回到第一页并清空筛选），确认仍须操作者点击「已核对」
+watch(uncertain, value => { if (value) checkRecords() })
 function acknowledge() { if (!checked.value) return; uncertain.value = false; checked.value = false; recordError.value = ''; pendingDelete.value = null }
 const pendingDelete = ref<BackupRecord | null>(null), createOpen = ref(false), expiresInDays = ref(0), download = ref<(DownloadUrlResult & { expiresAt: number }) | null>(null), now = ref(Date.now())
 const downloadClock = window.setInterval(() => { now.value = Date.now() }, 1000)
@@ -140,13 +202,33 @@ onScopeDispose(() => { controller.abort(); clearInterval(downloadClock); secret.
 <template>
   <div class="page-flow"><div class="bk">
     <PageHeader :title="t('console.backup.title')" :description="t('console.backup.description')" />
-    <UNotice v-if="error || summaryError" tone="danger">{{ error || summaryError }}</UNotice>
+    <UNotice v-if="(error && !blocked) || summaryError" tone="danger">{{ (!blocked && error) || summaryError }}</UNotice>
     <section class="bk__sum" :aria-label="t('console.backup.title')">
       <div :class="summary?.done ? 'is-ok' : 'is-warn'"><span>{{ t('console.backup.lastSuccess') }}</span><b>{{ summary ? summary.done ? fmtRelative(Date.parse(summary.done.createdAt)) : t('console.backup.noBackup') : '—' }}</b><small v-if="summary?.done" class="mono">{{ summary.done.objectKey }} · {{ summary.done.sizeBytes == null ? '—' : formatNumber(Math.round(summary.done.sizeBytes / 104857.6) / 10) + ' MB' }}</small></div>
       <div :class="failedActive ? 'is-danger' : 'is-plain'"><span>{{ t('console.backup.lastFailure') }}</span><b>{{ summary ? summary.failed ? fmtRelative(Date.parse(summary.failed.createdAt)) : t('console.backup.noFailure') : '—' }}</b><small v-if="summary?.failed">{{ failedActive ? summary.failed.errorMessage ?? summary.failed.errorCode : t('console.backup.successSince') }}</small></div>
       <div :class="summary?.settings?.nextRunAt ? 'is-plain' : 'is-warn'"><span>{{ t('console.backup.nextBackup') }}</span><b>{{ summary?.settings ? summary?.settings.nextRunAt ? formatDate(summary?.settings.nextRunAt) : t('console.backup.notEnabled') : '—' }}</b><small v-if="summary?.settings?.nextRunAt">{{ t('console.backup.savedSchedule', { cron: summary?.settings.cronExpression ?? '—', days: summary?.settings.retentionDays || '∞' }) }}</small></div>
     </section>
-    <div v-if="blocked"><UNotice tone="warn">{{ t('console.backup.reconcile') }}</UNotice><UButton :loading="loading" @click="load(true)">{{ t('console.group.checkLatest') }}</UButton><template v-if="latest"><ConfigComparison kind="backup" :before="{ ...storage, ...schedule }" :after="{ ...storageFrom(latest), ...scheduleFrom(latest) }" /><UButton @click="reconcile(false)">{{ t('console.group.useLatest') }}</UButton><UButton @click="reconcile(true)">{{ t('console.group.keepDraft') }}</UButton></template></div>
+    <ReconcileCard v-if="blocked && !pendingSave" :title="t('console.backup.probe')" :description="probeMessage || t('console.backup.probeUnknown')" :updated-at="latest?.updatedAt">
+      <ReconcilePanel :loading="loading" :error="error" @retry="load(true)">
+        <template v-if="latest">
+          <StatusText :tone="latest.verified ? 'ok' : 'warn'">{{ t(latest.verified ? 'console.backup.currentVerified' : 'console.backup.currentUnverified') }}</StatusText>
+          <div class="bk__decide"><UButton variant="primary" @click="reconcile(false)">{{ t('console.reconcile.done') }}</UButton></div>
+        </template>
+      </ReconcilePanel>
+    </ReconcileCard>
+    <ReconcileCard v-else-if="blocked" :title="t(issue === 'unknown' ? 'console.reconcile.unknownTitle' : 'console.reconcile.title')" :description="resolved ? undefined : t(issue === 'unknown' ? 'console.reconcile.unknownNotice' : 'console.reconcile.conflictNotice')" :updated-at="latest?.updatedAt">
+      <ReconcilePanel :loading="loading" :error="error" @retry="load(true)">
+        <template v-if="latest && reviewBase">
+          <ConfigComparison v-model:resolved="resolved" :keep-hint="!checkStorageTarget" kind="backup" :fields="comparedFields" :pending-secret="pendingSave === 'storage' && !!secret" :baseline="{ ...storageFrom(reviewBase), ...scheduleFrom(reviewBase) }" :before="{ ...storage, ...schedule }" :after="{ ...storageFrom(latest), ...scheduleFrom(latest) }" caption="" />
+          <UNotice v-if="checkStorageTarget" tone="warn">{{ t('console.backup.checkTarget') }}</UNotice>
+          <UNotice v-else-if="pendingSave === 'storage' && secret" tone="warn">{{ t('console.backup.pendingSecret') }}</UNotice>
+          <div class="bk__decide">
+            <UButton v-if="resolved" variant="primary" @click="reconcile(false)">{{ t('console.reconcile.done') }}</UButton>
+            <template v-else><UButton @click="reconcile(false)">{{ t('console.reconcile.useLatest') }}</UButton><UButton variant="primary" @click="reconcile(true)">{{ t('console.reconcile.keepMine') }}</UButton></template>
+          </div>
+        </template>
+      </ReconcilePanel>
+    </ReconcileCard>
     <UButton v-if="!baseline" :loading="loading" @click="load()">{{ t('console.retry') }}</UButton>
     <template v-if="baseline">
       <UCard :title="t('console.backup.storage')" :description="t('console.backup.v3d117d904e')" flush>
@@ -189,8 +271,8 @@ onScopeDispose(() => { controller.abort(); clearInterval(downloadClock); secret.
       </UCard>
 
     </template>
-    <UNotice v-if="recordError || recordsError" tone="danger">{{ recordError || recordsError }}</UNotice>
-    <UNotice v-if="uncertain" tone="warn">{{ t('console.backup.unknownResult') }} <UButton :loading="recordsLoading" @click="checkRecords">{{ t('console.group.checkLatest') }}</UButton><UButton v-if="checked" @click="acknowledge">{{ t('console.backup.checked') }}</UButton></UNotice>
+    <UNotice v-if="recordError || recordsError" tone="danger">{{ recordsError || recordError }}</UNotice>
+    <UNotice v-if="uncertain" tone="warn">{{ t(checked ? 'console.backup.unknownResult' : 'console.backup.readBeforeCheck') }}<template #actions><UButton v-if="!checked" size="sm" :loading="recordsLoading" @click="checkRecords">{{ t('console.reconcile.retry') }}</UButton><UButton v-else size="sm" @click="acknowledge">{{ t('console.backup.checked') }}</UButton></template></UNotice>
     <ListPanel :fill="false" height="auto" :title="t('console.backup.records')" :count="records?.page.total" :description="t('console.backup.recordsHint')">
       <template #actions><UButton variant="primary" size="sm" :disabled="recordBusy || active || !ready || uncertain" @click="createOpen = true">{{ t('console.backup.create') }}</UButton></template>
       <UTable :columns="columns" :rows="records?.items ?? []" :loading="recordsLoading" :interactive="false">
@@ -212,6 +294,7 @@ onScopeDispose(() => { controller.abort(); clearInterval(downloadClock); secret.
 <style scoped>
 .bk { width: 100%; display: grid; gap: var(--space-4); align-content: start; }
 .bk__g { margin-top: var(--space-3); }
+.bk__decide { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); }
 .bk__eye { display: grid; place-items: center; border: 0; background: none; color: var(--text-3); cursor: pointer; }
 .bk__f { display: grid; line-height: 1.35; }
 .bk__f .faint { font-size: var(--text-xs); }

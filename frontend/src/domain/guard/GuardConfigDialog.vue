@@ -11,7 +11,11 @@ import type { GuardSettings, PromptGuardConfig } from '@/api/modules/guard'
 import { ApiError } from '@/api/request'
 import { operationError } from '@/utils/errors'
 import { useToast } from '@/composables/useToast'
-import { t } from '@/i18n'
+import { i18n, t } from '@/i18n'
+import ReconcilePanel from '@/patterns/ReconcilePanel.vue'
+import ConfigComparison from '@/patterns/ConfigComparison.vue'
+import { mergeConfig, sameConfig } from '@/patterns/mergeConfig'
+import { updateWithMerge } from '@/patterns/updateWithMerge'
 // 重复请求限制与学习证据都围绕拒绝事件、各自只有一两项配置，合并为「拒绝反馈」一页；
 // 外部（概览卡片）仍按原分组打开，在此映射到合并后的页。
 type Group = 'local' | 'review' | 'feedback'
@@ -19,11 +23,20 @@ const props = defineProps<{ open: boolean, group?: 'local' | 'review' | 'lock' |
 const emit = defineEmits<{ close: [], saved: [] }>()
 const { confirm } = useConfirm()
 const group = ref<Group>('local'), draft = ref<PromptGuardConfig | null>(null), baseline = ref<GuardSettings | null>(null), latest = ref<GuardSettings | null>(null)
-const keyInput = ref(''), clearKey = ref(false), error = ref(''), busy = ref(false), loading = ref(false), blocked = ref(false)
+const keyInput = ref(''), clearKey = ref(false), error = ref(''), busy = ref(false), loading = ref(false)
+const recheck = ref<'versionConflict' | 'resultUnknown' | null>(null)
+const blocked = computed(() => !!recheck.value)
 const moderationOpen = ref(false), toast = useToast(), percentInputs = ref<Record<string, string>>({})
 let controller: AbortController | undefined
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value))
-const changed = computed(() => !!draft.value && !!baseline.value && (JSON.stringify(draft.value) !== JSON.stringify(baseline.value.config) || !!keyInput.value || clearKey.value))
+const keyState = computed(() => clearKey.value ? 'clear' : keyInput.value.trim() ? 'replace' : 'keep')
+const changed = computed(() => !!draft.value && !!baseline.value && (!sameConfig(draft.value, baseline.value.config) || keyState.value !== 'keep'))
+const keyDiscarded = ref(false)
+// 密钥操作仅适用于录入时的复审地址。手动修改或合并引入的新地址都须重新确认密钥。
+watch(() => draft.value?.reviewUrl, (url, previous) => {
+  if (url === undefined || previous === undefined || url.trim() === previous.trim() || keyState.value === 'keep') return
+  keyInput.value = ''; clearKey.value = false; keyDiscarded.value = true; group.value = 'review'
+}, { flush: 'sync' })
 function syncPercentInputs() {
   if (!draft.value) return
   percentInputs.value = { confidenceThresholdBps: String(draft.value.confidenceThresholdBps / 100), ...Object.fromEntries(Object.entries(draft.value.moderationThresholds).map(([key, value]) => [key, String(value / 100)])) }
@@ -36,17 +49,27 @@ function setPercent(key: string, value: string) {
   if (key === 'confidenceThresholdBps') draft.value!.confidenceThresholdBps = bps
   else draft.value!.moderationThresholds[key] = bps
 }
-function apply(value: GuardSettings) { baseline.value = clone(value); draft.value = clone(value.config); latest.value = null; blocked.value = false; keyInput.value = ''; clearKey.value = false; syncPercentInputs() }
+function apply(value: GuardSettings) { baseline.value = clone(value); draft.value = clone(value.config); latest.value = null; recheck.value = null; keyInput.value = ''; clearKey.value = false; keyDiscarded.value = false; syncPercentInputs() }
+// 首次过期的回读已有详情或错误，直接用于核对。只有其他冲突、重提失败或结果未知才另读。
+watch(blocked, value => { if (value && !latest.value && !error.value) void load(true) })
+async function readSettings(signal: AbortSignal, check: boolean) {
+  try {
+    const value = await getGuardSettings({ signal, silent: true })
+    if (signal.aborted) return
+    if (check) latest.value = value
+    else apply(value)
+    return value
+  } catch (cause) { if (!signal.aborted) error.value = operationError(cause) }
+}
 async function load(check = false) {
   if (busy.value || loading.value) return
   controller?.abort(); controller = new AbortController(); const signal = controller.signal
   loading.value = true; error.value = ''
-  try { const value = await getGuardSettings({ signal, silent: true }); if (!signal.aborted) { if (check) latest.value = value; else apply(value) } }
-  catch (cause) { if (!signal.aborted) error.value = operationError(cause) }
-  finally { if (!signal.aborted) loading.value = false }
+  await readSettings(signal, check)
+  if (!signal.aborted) loading.value = false
 }
 watch(() => props.open, open => {
-  controller?.abort(); busy.value = false; loading.value = false; error.value = ''; baseline.value = null; draft.value = null; latest.value = null; blocked.value = false
+  controller?.abort(); busy.value = false; loading.value = false; error.value = ''; baseline.value = null; draft.value = null; latest.value = null; recheck.value = null
   keyInput.value = ''; clearKey.value = false; moderationOpen.value = false
   if (open) { group.value = props.group === 'lock' || props.group === 'learning' ? 'feedback' : props.group ?? 'local'; void load() }
 })
@@ -54,46 +77,100 @@ onScopeDispose(() => { controller?.abort(); keyInput.value = '' })
 async function confirmClose() { return !busy.value && (!changed.value || await confirm(t('console.guard.unsaved'))) }
 async function close() { if (await confirmClose()) emit('close') }
 onBeforeRouteLeave(() => !props.open || confirmClose())
-const keyCount = computed(() => clearKey.value ? 0 : keyInput.value.trim() ? new Set(keyInput.value.split(/[\s,;]+/).filter(Boolean)).size : baseline.value?.config.apiKeyCount ?? 0)
-const keyState = computed(() => clearKey.value ? 'clear' : keyInput.value.trim() ? 'replace' : 'keep')
+const keyCount = computed(() => clearKey.value ? 0 : keyInput.value.trim() ? new Set(keyInput.value.split(/[\s,;]+/).filter(Boolean)).size : latest.value?.config.apiKeyCount ?? baseline.value?.config.apiKeyCount ?? 0)
 const numeric = ['threshold', 'strictThreshold', 'reviewMaxConcurrent', 'timeoutSeconds', 'maxTextChars', 'conversationLockTtlHours'] as const
 const limits = { threshold: [1, 1000], strictThreshold: [1, 1000], reviewMaxConcurrent: [1, 64], timeoutSeconds: [1, 60], maxTextChars: [1, 262144], conversationLockTtlHours: [1, 720] } as const
 const fieldGroup: Record<(typeof numeric)[number], Group> = { threshold: 'local', strictThreshold: 'local', reviewMaxConcurrent: 'review', timeoutSeconds: 'review', maxTextChars: 'review', conversationLockTtlHours: 'feedback' }
-const errors = computed(() => {
-  const out: Record<string, string> = {}, d = draft.value
-  if (!d) return out
+function validate(d: PromptGuardConfig, base: PromptGuardConfig, keys: number) {
+  const out: Record<string, string> = {}
   for (const key of numeric) if (!Number.isInteger(d[key]) || d[key] < limits[key][0] || d[key] > limits[key][1]) out[key] = t('console.guard.range', { min: limits[key][0], max: limits[key][1] })
   if (d.strictThreshold < d.threshold) out.strictThreshold = t('console.guard.strictThresholdError')
   if (!Number.isInteger(d.confidenceThresholdBps) || d.confidenceThresholdBps < 1 || d.confidenceThresholdBps > 10000 || Object.values(d.moderationThresholds).some(value => !Number.isInteger(value) || value < 1 || value > 10000)) out.confidenceThresholdBps = t('console.guard.percentError')
-  if (d.reviewEnabled && (!d.reviewUrl.trim() || !d.reviewModel.trim() || keyCount.value === 0)) out.reviewUrl = t('console.guard.reviewRequired')
-  if (keyCount.value > 64 || new TextEncoder().encode(keyInput.value).length > 65536) out.reviewApiKey = t('console.guard.keyLimit')
+  if (d.reviewEnabled && (!d.reviewUrl.trim() || !d.reviewModel.trim() || keys === 0)) out.reviewUrl = t('console.guard.reviewRequired')
+  // 服务端省略密钥会沿用已保存的整组密钥，不能随着地址变更将它们转交给另一个服务。
+  if (base.apiKeyCount && d.reviewUrl.trim() !== base.reviewUrl.trim() && keyState.value === 'keep') out.reviewApiKey = t('console.guard.keyUrlChanged')
+  if (keys > 64 || new TextEncoder().encode(keyInput.value).length > 65536) out.reviewApiKey = t('console.guard.keyLimit')
   return out
-})
+}
+const errors = computed<Record<string, string>>(() => draft.value && baseline.value ? validate(draft.value, baseline.value.config, keyCount.value) : {})
 const groupErrors = (value: Group) => Object.keys(errors.value).filter(key => (fieldGroup[key as keyof typeof fieldGroup] ?? 'review') === value).length
 const number = (value: string) => value.trim() ? Number(value) : NaN
+// 普通配置按字段合并，复审密钥单独展示操作和数量，不能据此推断密钥内容相同。
+const COMPARE_FIELDS = ['enabled', 'mode', 'localAction', 'threshold', 'strictThreshold', 'strictTerminalEnabled', 'reviewEnabled', 'reviewFailClosed', 'reviewMaxConcurrent', 'reviewRequestMode', 'moderationThresholds', 'scope', 'reviewUrl', 'reviewModel', 'timeoutSeconds', 'confidenceThresholdBps', 'maxTextChars', 'disabledRules', 'conversationLockEnabled', 'conversationLockTtlHours', 'learningEnabled', 'learningModel'] as const
+const compareLabels = computed(() => Object.fromEntries(COMPARE_FIELDS.filter(key => i18n.global.te('console.guard.fields.' + key)).map(key => [key, t('console.guard.fields.' + key)])))
+// 对比表回传：已没有待取舍的差异（含复审密钥未变）时，底栏只给一个完成按钮
+const resolved = ref(false)
+const keptConfig = computed(() => baseline.value && draft.value && latest.value && mergeConfig(baseline.value.config, draft.value, latest.value.config))
+const saveOnKeep = computed(() => keyState.value === 'keep' || keptConfig.value?.reviewUrl.trim() === draft.value?.reviewUrl.trim())
 function reconcile(keep: boolean) {
-  if (!latest.value || !draft.value || !baseline.value) return
-  if (keep) {
-    for (const key of Object.keys(draft.value) as (keyof PromptGuardConfig)[])
-      if (JSON.stringify(draft.value[key]) === JSON.stringify(baseline.value.config[key])) Object.assign(draft.value, { [key]: clone(latest.value.config[key]) })
-    baseline.value = clone(latest.value); latest.value = null; blocked.value = false; syncPercentInputs()
-  } else apply(latest.value)
+  if (busy.value || loading.value || !latest.value || !keptConfig.value) return
+  // 使用最新版本即放弃草稿（含未提交的复审密钥），本身就是确认：直接关闭（不再询问未保存修改）并刷新，不再回到表单。
+  if (!keep) { emit('saved'); emit('close'); return }
+  const submit = saveOnKeep.value
+  draft.value = keptConfig.value
+  baseline.value = clone(latest.value); latest.value = null; recheck.value = null; syncPercentInputs()
   error.value = ''
+  // 合并换址时同步清除了密钥操作，先让操作者对新地址重新确认，不能只保存剩余字段。
+  if (!submit) return
+  if (!changed.value) { emit('saved'); emit('close'); return }
+  return save(true)
 }
-async function save() {
+// 从停用或观察切到强制时，不能顺带启用另一侧改动的阻断、复审失败关闭或会话锁。
+const reviewConditions = ['enabled', 'mode', 'reviewEnabled', 'reviewFailClosed'] as const
+const relatedFields = [
+  ['enabled', 'mode', 'localAction', 'threshold', 'strictThreshold', 'strictTerminalEnabled', 'disabledRules'],
+  [...reviewConditions, 'scope', 'reviewRequestMode', 'reviewModel', 'confidenceThresholdBps', 'moderationThresholds'],
+  // 三项限制都可能触发复审失败，彼此仍可独立调整。
+  [...reviewConditions, 'reviewMaxConcurrent'],
+  [...reviewConditions, 'timeoutSeconds'],
+  [...reviewConditions, 'maxTextChars'],
+  ['reviewRequestMode', 'learningEnabled', 'learningModel'],
+  ['enabled', 'mode', 'conversationLockEnabled', 'conversationLockTtlHours'],
+] as const
+function canMerge(base: PromptGuardConfig, mine: PromptGuardConfig, remote: PromptGuardConfig, merged: PromptGuardConfig) {
+  // 密钥只写。数量变化可提示风险，数量相同不能证明密钥相同；任一侧换地址也必须人工核对。
+  if (keyState.value !== 'keep' || mine.reviewUrl !== base.reviewUrl || remote.reviewUrl !== base.reviewUrl
+    || remote.hasApiKey !== base.hasApiKey || remote.apiKeyCount !== base.apiKeyCount) return false
+  return relatedFields.every(fields => {
+    const equal = (a: PromptGuardConfig, b: PromptGuardConfig) => fields.every(key => sameConfig(a[key], b[key]))
+    return equal(base, mine) || equal(base, remote) || equal(mine, remote)
+  }) && !Object.keys(validate(merged, remote, remote.apiKeyCount)).length
+}
+async function save(confirmed = false) {
   if (!draft.value || !baseline.value || busy.value || loading.value || blocked.value) return
   if (Object.keys(errors.value).length) { group.value = (['local', 'review', 'feedback'] as Group[]).find(value => groupErrors(value))!; return }
   controller?.abort(); controller = new AbortController(); const signal = controller.signal; busy.value = true; error.value = ''
   try {
-    const config = clone(draft.value)
-    // 省略表示保留，空字符串表示清除；只写凭据不加入基线、比较结果或通知。
-    delete config.reviewApiKey
-    if (clearKey.value) config.reviewApiKey = ''
-    else if (keyInput.value.trim()) config.reviewApiKey = keyInput.value
-    const value = await saveGuardSettings({ configRevision: baseline.value.configRevision, config }, { signal, silent: true })
-    if (!signal.aborted) { apply(value); toast.push(t('console.saved'), 'success'); emit('saved'); emit('close') }
+    // 以首次提交的密钥操作为准，回读期间输入发生变化也不能把凭据带入重提。
+    const current = baseline.value, mine = clone(draft.value), keyOperation = keyState.value
+    const saved = await updateWithMerge({
+      signal, current, confirmed, draft: mine, config: value => value.config,
+      read: () => readSettings(signal, true),
+      canMerge: (merged, remote) => keyOperation === 'keep' && sameConfig(mine, draft.value)
+        && canMerge(current.config, mine, remote, merged),
+      rebase: (version, merged) => {
+        baseline.value = clone(version); draft.value = merged; latest.value = null; syncPercentInputs()
+      },
+      update: async (version, values) => {
+        // 省略表示保留，空字符串表示清除；只写凭据只加入本次请求，不进入合并草稿。
+        const config = clone(values)
+        delete config.reviewApiKey
+        if (keyOperation === 'clear') config.reviewApiKey = ''
+        else if (keyOperation === 'replace') config.reviewApiKey = keyInput.value
+        const value = await saveGuardSettings({ configRevision: version.configRevision, config }, { signal, silent: true })
+        if (!signal.aborted) apply(value)
+      },
+    })
+    if (signal.aborted) return
+    if (!saved) { recheck.value = 'versionConflict'; return }
+    if (latest.value) apply(latest.value)
+    toast.push(t('console.saved'), 'success'); emit('saved'); emit('close')
   } catch (cause) {
-    if (!signal.aborted) { error.value = operationError(cause); blocked.value = !(cause instanceof ApiError && cause.status >= 400 && cause.status < 500 && ![408, 409].includes(cause.status)) }
+    if (!signal.aborted) {
+      const status = cause instanceof ApiError ? cause.status : 0
+      if (status >= 400 && status < 500 && ![408, 409].includes(status)) error.value = operationError(cause)
+      else recheck.value = status === 409 ? 'versionConflict' : 'resultUnknown'
+    }
   } finally { if (!signal.aborted) busy.value = false }
 }
 
@@ -106,13 +183,21 @@ const confidence = computed({ get: () => percentInputs.value.confidenceThreshold
 <template>
   <!-- lg 宽；右栏高度固定、只在右栏内滚动，切换分组时弹窗尺寸不变。字段用设置行（与系统设置一致），
        依赖开关的字段置灰保留而不隐藏；右栏首个分组不再写与左侧导航相同的标题 -->
-  <UDialog :open="open" :title="t('console.guard.config')" :description="t('console.guard.v4726205c1d')" size="lg" @close="close()">
-        <UNotice v-if="error" tone="danger">{{ error }}</UNotice>
+  <UDialog :open="open" :title="t('console.guard.config')" :description="recheck ? undefined : t('console.guard.v4726205c1d')" size="lg" @close="close()">
+        <UNotice v-if="error && !blocked" tone="danger">{{ error }}</UNotice>
     <UButton v-if="!draft" :loading="loading" @click="load()">{{ t('console.retry') }}</UButton>
-    <div v-if="blocked"><UNotice tone="warn">{{ t('console.guard.reconcileHint') }}</UNotice><UButton :loading="loading" @click="load(true)">{{ t('console.group.checkLatest') }}</UButton>
-      <template v-if="latest"><pre>{{ JSON.stringify(latest.config, null, 2) }}</pre><UButton @click="reconcile(false)">{{ t('console.group.useLatest') }}</UButton><UButton @click="reconcile(true)">{{ t('console.group.keepDraft') }}</UButton></template>
-    </div>
-<div v-if="draft" class="gc">
+    <ReconcilePanel v-if="recheck" :notice="resolved ? undefined : t(recheck === 'versionConflict' ? 'console.reconcile.conflictNotice' : 'console.reconcile.unknownNotice')" :loading="loading" :error="error" @retry="load(true)">
+      <template v-if="latest && draft && baseline">
+        <ConfigComparison v-model:resolved="resolved" :keep-hint="saveOnKeep" :baseline="baseline.config" :before="draft" :after="latest.config" :fields="COMPARE_FIELDS" :labels="compareLabels" :pending-secret="keyState !== 'keep' || baseline.config.apiKeyCount !== latest.config.apiKeyCount" caption="" />
+        <div class="gc__key">
+          <span>{{ t('console.guard.currentKeyCount', { count: latest.config.apiKeyCount }) }}</span>
+          <StatusText :tone="keyState === 'clear' ? 'danger' : keyState === 'replace' ? 'warn' : 'neutral'">{{ t('console.guard.keyState.' + keyState) }}</StatusText>
+          <span>{{ t('console.guard.pendingKeyCount', { count: keyCount }) }}</span>
+        </div>
+        <p class="faint gc__key">{{ t('console.guard.reconcileHint') }}</p>
+      </template>
+    </ReconcilePanel>
+<div v-if="draft" v-show="!blocked" class="gc">
       <nav class="gc__nav" :aria-label="t('console.guard.configGroups')">
         <button v-for="g in GROUPS" :key="g.value" type="button" :class="{ 'is-on': group === g.value }" @click="group = g.value">
           <span class="gc__st" :class="{ 'is-off': !groupOn(g.value) }">{{ groupOn(g.value) ? t('console.guard.v39eae64cfc') : t('console.guard.v5d0ae622f6') }}</span>{{ g.label }}
@@ -120,7 +205,7 @@ const confidence = computed({ get: () => percentInputs.value.confidenceThreshold
         </button>
       </nav>
 
-      <fieldset class="gc__body" :disabled="busy || loading">
+      <fieldset class="gc__body" :disabled="busy || loading" :inert="busy || loading">
         <template v-if="group === 'local'">
           <SettingList :bleed="false">
             <SettingRow id="gc-on" :label="t('console.guard.fields.enabled')" :description="t('console.guard.ve1e99329f5')"><USwitch v-model="draft!.enabled" :label="t('console.guard.fields.enabled')" /></SettingRow>
@@ -136,6 +221,7 @@ const confidence = computed({ get: () => percentInputs.value.confidenceThreshold
 
         <template v-else-if="group === 'review'">
           <p class="gc__lead">{{ t('console.guard.v566322dc34') }}</p>
+          <UNotice v-if="keyDiscarded && keyState === 'keep'" tone="warn">{{ t('console.guard.keyDiscarded') }}</UNotice>
           <SettingList :bleed="false">
             <SettingRow id="gc-rv" :label="t('console.guard.fields.reviewEnabled')" :description="draft!.reviewEnabled ? t('console.guard.vc19a51e622') : t('console.guard.vdc6b8ca001')"><USwitch v-model="draft!.reviewEnabled" :label="t('console.guard.fields.reviewEnabled')" /></SettingRow>
             <SettingRow id="gc-scope" :label="t('console.guard.fields.scope')" :dimmed="!draft!.reviewEnabled"><USelect v-model="draft!.scope" :disabled="!draft!.reviewEnabled" :options="[{ label: t('console.guard.v13675a46f3'), value: 'local_candidates' }, { label: t('console.guard.scope.all'), value: 'all' }]" :aria-label="t('console.guard.fields.scope')" /></SettingRow>
@@ -147,7 +233,7 @@ const confidence = computed({ get: () => percentInputs.value.confidenceThreshold
             <SettingRow id="gc-key" :label="t('console.guard.fields.reviewApiKey')" :description="errors.reviewApiKey || t('console.guard.v96f67b1c6d')" :dimmed="!draft!.reviewEnabled" :class="{ 'is-err': errors.reviewApiKey }">
               <template #below>
                 <UInput v-model="keyInput" name="guard-review-api-key" type="password" autocomplete="new-password" :disabled="clearKey || !draft!.reviewEnabled" :placeholder="baseline?.config.apiKeyCount ? t('console.guard.v214f49053d') : t('console.guard.v44cf8ef365')" :aria-label="t('console.guard.fields.reviewApiKey')" mono />
-                <div class="gc__key"><span class="faint">{{ t('console.guard.v915e0a0219') }}</span><StatusText :tone="keyState === 'clear' ? 'danger' : keyState === 'replace' ? 'warn' : keyState === 'keep' ? 'ok' : 'neutral'">{{ t('console.guard.keyState.' + keyState) }} · {{ keyCount }} {{ t('console.guard.v3a116815bc') }}</StatusText><UButton v-if="baseline?.config.apiKeyCount" size="sm" variant="ghost" :disabled="!draft!.reviewEnabled" @click="clearKey = !clearKey">{{ clearKey ? t('console.guard.vce1a8af929') : t('console.guard.va44ab14f93') }}</UButton></div>
+                <div class="gc__key"><span class="faint">{{ t('console.guard.v915e0a0219') }}</span><StatusText :tone="keyState === 'clear' ? 'danger' : keyState === 'replace' ? 'warn' : keyState === 'keep' ? 'ok' : 'neutral'">{{ t('console.guard.keyState.' + keyState) }} · {{ keyCount }} {{ t('console.guard.v3a116815bc') }}</StatusText><UButton v-if="baseline?.config.apiKeyCount || clearKey" size="sm" variant="ghost" @click="clearKey = !clearKey">{{ clearKey ? t('console.guard.vce1a8af929') : t('console.guard.va44ab14f93') }}</UButton></div>
               </template>
             </SettingRow>
             <SettingRow id="gc-fail" :label="t('console.guard.v3b5e5025a2')" :description="t('console.guard.v7bc475ac5c')" :dimmed="!draft!.reviewEnabled"><USwitch v-model="draft!.reviewFailClosed" :disabled="!draft!.reviewEnabled" :label="t('console.guard.v3b5e5025a2')" /></SettingRow>
@@ -176,8 +262,10 @@ const confidence = computed({ get: () => percentInputs.value.confidenceThreshold
 
     <template #footer>
       <span class="gc__state faint">{{ Object.keys(errors).length ? t('console.guard.v17656d30f5') : changed ? t('console.guard.v2fb2610a09') : t('console.guard.vaf5d747ce3') }}</span>
-      <UButton @click="close()">{{ t('console.cancel') }}</UButton>
-      <UButton variant="primary" :loading="busy" :disabled="!draft || loading || blocked || !changed || Object.keys(errors).length > 0" @click="save">{{ t('console.save') }}</UButton>
+      <!-- 冲突视图只给取舍按钮，关闭仍可用右上角 -->
+      <UButton v-if="!blocked" @click="close()">{{ t('console.cancel') }}</UButton>
+      <UButton v-if="blocked && resolved" variant="primary" :disabled="!latest" @click="reconcile(false)">{{ t('console.reconcile.done') }}</UButton><template v-else-if="blocked"><UButton :disabled="!latest" @click="reconcile(false)">{{ t('console.reconcile.useLatest') }}</UButton><UButton variant="primary" :disabled="!latest" @click="reconcile(true)">{{ t('console.reconcile.keepMine') }}</UButton></template>
+      <UButton v-else variant="primary" :loading="busy" :disabled="!draft || loading || blocked || !changed || Object.keys(errors).length > 0" @click="save()">{{ t('console.save') }}</UButton>
     </template>
   </UDialog>
 </template>

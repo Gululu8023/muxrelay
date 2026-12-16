@@ -76,6 +76,7 @@ pub(super) fn account_view(
 ) -> AccountView {
     let AccountDirectoryItem {
         account,
+        credential_configuration,
         subscription,
         recent,
         capacity,
@@ -100,6 +101,7 @@ pub(super) fn account_view(
     }
     let (quota, refresh_token_expires_at) = account_quota_view(quota, cooldown, now, time);
     AccountView {
+        credential_configuration: credential_configuration.map(provider_document_value),
         recent: recent.map(|recent| {
             let health = recent.health();
             AccountRecentUsageView {

@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { UButton, UColorPicker, UDialog, UField, UFormGrid, UFormSection, UInput, UNotice, USelect, USwitch } from '@/ui'
+import ReconcilePanel from '@/patterns/ReconcilePanel.vue'
+import ConfigComparison from '@/patterns/ConfigComparison.vue'
+import { mergeConfig, sameConfig } from '@/patterns/mergeConfig'
+import { updateWithMerge } from '@/patterns/updateWithMerge'
 import { ApiError } from '@/api/request'
 import { createAccountGroup, getAccountGroup, updateAccountGroup } from '@/api/modules/groups'
 import type { AccountGroup, AccountGroupRef, AccountModelAccess, FastMode } from '@/api/modules/groups'
@@ -18,69 +22,126 @@ const name = ref(''), description = ref(''), color = ref(COLORS[0]!), colorRow =
 const fastMode = ref<FastMode>('default'), allowImage = ref(true), allowSubagents = ref(true)
 const access = ref<AccountModelAccess['mode']>('all'), models = ref('')
 const error = ref(''), saving = ref(false), conflict = ref(false), unknown = ref(false)
-const expectedUpdatedAt = ref(''), latest = ref<AccountGroup | null>(null), checking = ref(false)
-let generation = 0
-function fill(group: AccountGroup | null) {
+const baseline = ref<AccountGroup | null>(null), latest = ref<AccountGroup | null>(null), checking = ref(false)
+let controller = new AbortController()
+type GroupFields = Pick<AccountGroup, 'name' | 'description' | 'color' | 'fastMode' | 'allowImageGeneration' | 'allowSubagents' | 'modelAccess'>
+function fill(group: GroupFields | null) {
   name.value = group?.name ?? ''; description.value = group?.description ?? ''
   color.value = group?.color.toUpperCase() ?? COLORS[0]!
   fastMode.value = group?.fastMode ?? 'default'; allowImage.value = group?.allowImageGeneration ?? true
   allowSubagents.value = group?.allowSubagents ?? true
   access.value = group?.modelAccess.mode ?? 'all'; models.value = group?.modelAccess.models.join(', ') ?? ''
-  expectedUpdatedAt.value = group?.updatedAt ?? ''
 }
-watch(() => props.open, open => {
-  generation++
+watch([() => props.open, () => props.group?.id], ([open], _, onCleanup) => {
+  controller = new AbortController()
+  onCleanup(() => controller.abort())
+  checking.value = false; saving.value = false
+  baseline.value = props.group
+  error.value = ''; conflict.value = false; unknown.value = false; latest.value = null
   if (!open) return
-  fill(props.group); error.value = ''; conflict.value = false; unknown.value = false; latest.value = null
+  fill(baseline.value)
 }, { immediate: true })
 const fastOptions = computed(() => ['default', 'enabled', 'ultrafast', 'disabled'].map(value => ({ value, label: t('console.group.fast.' + value) })))
 const accessOptions = computed(() => ['all', 'allowlist', 'denylist'].map(value => ({ value, label: t('console.group.access.' + value) })))
-function close() { if (!saving.value) emit('close') }
+function close() {
+  if (saving.value) return
+  controller.abort()
+  if (applied.value) useLatest()
+  else emit('close')
+}
+const conflictView = computed(() => (conflict.value || unknown.value) && !!props.group)
 async function checkLatest() {
   if (!props.group || checking.value) return
-  const current = generation
-  checking.value = true
+  const { signal } = controller
+  checking.value = true; error.value = ''; latest.value = null
   try {
-    const record = await getAccountGroup(props.group.id, { silent: true })
-    if (current === generation) latest.value = record
+    const record = await getAccountGroup(props.group.id, { signal, silent: true })
+    if (signal.aborted) return
+    latest.value = record
+    return record
   }
-  catch (cause) { if (current === generation) error.value = operationError(cause) }
-  finally { checking.value = false }
+  catch (cause) { if (!signal.aborted) error.value = operationError(cause) }
+  finally { if (!signal.aborted) checking.value = false }
+}
+const draft = computed<GroupFields>(() => ({
+  name: name.value.trim(), description: description.value.trim() || null, color: color.value,
+  fastMode: fastMode.value, allowImageGeneration: allowImage.value, allowSubagents: allowSubagents.value,
+  modelAccess: { mode: access.value, models: access.value === 'all' ? [] : [...new Set(models.value.split(/[,，\s]+/).filter(Boolean))] },
+}))
+// 名单和允许/拒绝模式必须一并核对，不能把另一管理员的名单套用到相反的模式。
+function fields(group: GroupFields) {
+  const { mode, models } = group.modelAccess
+  return { name: group.name, description: group.description, color: group.color.toUpperCase(), fastMode: group.fastMode,
+    allowImageGeneration: group.allowImageGeneration, allowSubagents: group.allowSubagents,
+    modelAccess: [mode, ...mode === 'all' ? [] : [...models].sort()] as [AccountModelAccess['mode'], ...string[]] }
+}
+// 模型访问范围按标签显示：首项是方式（不限 / 白名单 / 黑名单），其后是模型
+function compareItem(path: string[], value: unknown) {
+  if (path[0] !== 'modelAccess' || typeof value !== 'string') return
+  return ['all', 'allowlist', 'denylist'].includes(value) ? { label: t('console.group.access.' + value) } : { label: value, mono: true }
+}
+function formatField(path: string[], value: unknown) {
+  if (path[0] === 'fastMode') return t('console.group.fast.' + value)
+}
+const merged = computed(() => baseline.value && latest.value ? mergeConfig(fields(baseline.value), fields(draft.value), fields(latest.value)) : null)
+const canKeep = computed(() => merged.value && latest.value && !sameConfig(merged.value, fields(latest.value)))
+// 只有本地确实改过且回读后没有待提交字段，才能确认未知结果已生效。远端单独修改的字段不影响确认。
+const applied = computed(() => unknown.value && !!baseline.value && !!latest.value && !canKeep.value
+  && !sameConfig(fields(baseline.value), fields(draft.value)))
+// 读到最新版本后已没有可保留的差异（修改已生效或与最新值相同），底栏只给一个完成按钮
+const resolved = computed(() => !!latest.value && !canKeep.value)
+const compareLabels = computed(() => ({ name: t('console.group.name'), description: t('console.group.description'), color: t('console.group.color'), fastMode: t('console.group.fastLabel'), allowImageGeneration: t('console.group.vad6f190968'), allowSubagents: t('console.group.vdfee6f98d7'), modelAccess: t('console.group.models') }))
+function groupFields(values: ReturnType<typeof fields>): GroupFields {
+  const [mode, ...models] = values.modelAccess
+  return { ...values, modelAccess: { mode, models } }
+}
+function rebase(version: AccountGroup, values: ReturnType<typeof fields>) {
+  fill(groupFields(values)); baseline.value = version; latest.value = null
 }
 function acceptLatest() {
-  if (!latest.value) return
-  // 用户核对最新字段后，才允许保留草稿并采用新版本；不在 409 后自动重试。
-  expectedUpdatedAt.value = latest.value.updatedAt
-  conflict.value = false; unknown.value = false; latest.value = null; error.value = ''
+  if (!latest.value || !merged.value || !canKeep.value || saving.value || checking.value || error.value) return
+  rebase(latest.value, merged.value)
+  conflict.value = false; unknown.value = false; error.value = ''
+  void save(true)
 }
-function replaceDraft() {
+// 使用最新版本即放弃草稿，本身就是确认：直接关闭并让列表刷新到最新版本，不再回到表单。
+function useLatest() {
   if (!latest.value) return
-  fill(latest.value)
-  conflict.value = false; unknown.value = false; latest.value = null; error.value = ''
+  emit('saved'); emit('close')
 }
-async function save() {
+async function save(confirmed = false) {
   if (saving.value || conflict.value || unknown.value) return
-  const list = [...new Set(models.value.split(/[,，\s]+/).filter(Boolean))]
+  const list = draft.value.modelAccess.models
   const invalidModel = list.some(model => model.includes('*') || new TextEncoder().encode(model).length > 256)
   if (!name.value.trim() || [...name.value.trim()].length > 100) { error.value = t('console.group.nameRequired'); return }
   if (access.value !== 'all' && (!list.length || list.length > 256 || invalidModel)) { error.value = t('console.group.modelsRequired'); return }
   saving.value = true; error.value = ''
+  const { signal } = controller
   try {
-    const draft = {
-      name: name.value.trim(), description: description.value.trim() || null, color: color.value,
-      fastMode: fastMode.value, allowImageGeneration: allowImage.value, allowSubagents: allowSubagents.value,
-      modelAccess: { mode: access.value, models: access.value === 'all' ? [] : list },
-    }
-    if (props.group) await updateAccountGroup({ ...draft, id: props.group.id, expectedUpdatedAt: expectedUpdatedAt.value }, { silent: true })
-    else await createAccountGroup(draft, { silent: true })
+    if (baseline.value) {
+      const current = baseline.value, submitted = draft.value
+      const saved = await updateWithMerge({
+        signal, confirmed, current, draft: fields(submitted), config: fields, read: checkLatest, rebase,
+        update: (version, values) => {
+          // 名单排序只用于核对，首次提交保留用户输入顺序。
+          const data = version === current ? submitted : groupFields(values)
+          return updateAccountGroup({ ...data, id: version.id, expectedUpdatedAt: version.updatedAt }, { signal, silent: true })
+        },
+      })
+      if (signal.aborted) return
+      if (!saved) { conflict.value = true; return }
+    } else await createAccountGroup(draft.value, { signal, silent: true })
+    if (signal.aborted) return
     toast.push(t('console.saved'), 'success'); emit('saved'); emit('close')
   }
   catch (cause) {
-    error.value = operationError(cause)
-    conflict.value = cause instanceof ApiError && cause.status === 409
+    if (signal.aborted || (cause instanceof ApiError && cause.kind === 'cancelled')) return
+    conflict.value = !!baseline.value && cause instanceof ApiError && cause.status === 409
     unknown.value = !(cause instanceof ApiError && cause.status && cause.status >= 400 && cause.status < 500 && cause.status !== 408)
+    if (conflictView.value) void checkLatest()
+    else error.value = operationError(cause)
   }
-  finally { saving.value = false }
+  finally { if (!signal.aborted) saving.value = false }
 }
 
 const isCustom = computed(() => !COLORS.includes(color.value))
@@ -93,25 +154,14 @@ const nearGroup = computed(() => {
 </script>
 <template>
   <UDialog :open="open" :title="group ? t('console.group.vc9a709e092', { value0: group.name }) : t('console.group.create')" size="md" @close="close">
-    <UNotice v-if="error" tone="danger">{{ error }}</UNotice>
-    <UNotice v-if="unknown" tone="warn">{{ t('console.unknownResult') }}</UNotice>
-    <div v-if="(conflict || unknown) && group" class="gf__reconcile">
-      <UButton :loading="checking" @click="checkLatest">{{ t('console.group.checkLatest') }}</UButton>
-      <div v-if="latest" class="gf__latest">
-        <b>{{ t('console.group.latest') }}</b>
-        <dl>
-          <div><dt>{{ t('console.group.name') }}</dt><dd>{{ latest.name }}</dd></div>
-          <div><dt>{{ t('console.group.description') }}</dt><dd>{{ latest.description || '—' }}</dd></div>
-          <div><dt>{{ t('console.group.color') }}</dt><dd>{{ latest.color }}</dd></div>
-          <div><dt>{{ t('console.group.policy') }}</dt><dd>{{ t('console.group.fast.' + latest.fastMode) }} · {{ t('console.group.image') }}: {{ t(latest.allowImageGeneration ? 'console.enabled' : 'console.disabled') }} · {{ t('console.group.subagents') }}: {{ t(latest.allowSubagents ? 'console.enabled' : 'console.disabled') }}</dd></div>
-          <div><dt>{{ t('console.group.models') }}</dt><dd>{{ t('console.group.access.' + latest.modelAccess.mode) }} {{ latest.modelAccess.models.join(', ') }}</dd></div>
-        </dl>
-        <UButton @click="replaceDraft">{{ t('console.group.useLatest') }}</UButton>
-        <UButton @click="acceptLatest">{{ t('console.group.keepDraft') }}</UButton>
-      </div>
-    </div>
+    <UNotice v-if="error && !conflictView" tone="danger">{{ error }}</UNotice>
+    <ReconcilePanel v-if="conflictView" :notice="resolved ? undefined : t(conflict ? 'console.reconcile.conflictNotice' : 'console.reconcile.unknownNotice')" :loading="checking" :error="error" :updated-at="latest?.updatedAt" @retry="checkLatest">
+      <ConfigComparison v-if="latest && baseline" keep-hint :baseline="fields(baseline)" :before="fields(draft)" :after="fields(latest)" :labels="compareLabels" :format="formatField" :item="compareItem" caption="">
+        <template v-if="applied" #applied><UNotice tone="ok">{{ t('console.reconcile.applied') }}</UNotice></template>
+      </ConfigComparison>
+    </ReconcilePanel>
     <UNotice v-else-if="unknown" tone="warn">{{ t('console.group.createUnknown') }}</UNotice>
-    <div class="gf__body" :inert="saving || conflict || unknown">
+    <div v-show="!conflictView" class="gf__body" :inert="saving || conflict || unknown">
       <UFormSection :title="t('console.key.basic')">
         <UFormGrid>
           <UField :label="t('console.guard.ruleFields.name')" required :error="error && !name.trim() ? error : undefined" :hint="group ? t('console.group.vb09fa287ac') : undefined"><UInput v-model="name" :disabled="!!group" :placeholder="t('console.group.vd53be4999e')" :aria-label="t('console.group.vd7e266bdc8')" /></UField>
@@ -138,14 +188,20 @@ const nearGroup = computed(() => {
       </UFormSection>
     </div>
     <template #footer>
-      <UButton @click="close">{{ t('console.cancel') }}</UButton>
-      <UButton variant="primary" :loading="saving" :disabled="conflict || unknown" @click="save">{{ t('console.save') }}</UButton>
+      <UButton v-if="conflictView && resolved" variant="primary" @click="useLatest">{{ t('console.reconcile.done') }}</UButton>
+      <!-- 冲突视图只给取舍按钮，关闭仍可用右上角 -->
+      <UButton v-else-if="!conflictView" @click="close">{{ t('console.cancel') }}</UButton>
+      <template v-if="conflictView && !resolved">
+        <UButton :disabled="!latest" @click="useLatest">{{ t('console.reconcile.useLatest') }}</UButton>
+        <UButton variant="primary" :disabled="!canKeep" @click="acceptLatest">{{ t('console.reconcile.keepMine') }}</UButton>
+      </template>
+      <UButton v-else-if="!conflictView" variant="primary" :loading="saving" :disabled="conflict || unknown" @click="save()">{{ t('console.save') }}</UButton>
     </template>
   </UDialog>
 </template>
 <style scoped>
 /* 正文固定最大高度、内部滚动 */
-.gf__body { max-height: min(560px, 65vh); overflow: auto; margin: calc(var(--space-1) * -1); padding: var(--space-1); }
+.gf__body { display: grid; gap: var(--space-5); align-content: start; max-height: min(560px, 65vh); overflow: auto; margin: calc(var(--space-1) * -1); padding: var(--space-1); }
 /* 8 个预设 + 自定义共 9 格，6px 间距保证放进半栏宽度 */
 .gf__colors { position: relative; display: flex; gap: 6px; height: var(--control-h); align-items: center; }
 .gf__colors button { width: 22px; height: 22px; border: 2px solid var(--surface); border-radius: 6px; box-shadow: 0 0 0 1px var(--line-strong); cursor: pointer; }

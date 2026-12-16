@@ -24,7 +24,7 @@ import { useToast } from '@/composables/useToast'
 import { operationError } from '@/utils/errors'
 import { fmtDurationLong } from '@/utils/format'
 import { formatDate, formatMoney, t } from '@/i18n'
-import { accountPoolFailure, count, milliseconds, outboundLabel, outcomeLabel, outcomeTone, requestEnumLabel, requestTimingRows } from './requestColumns'
+import { accountPoolFailure, count, milliseconds, outboundLabel, outcomeLabel, outcomeTone, requestAccountLabel, requestEnumLabel, requestTimingRows } from './requestColumns'
 
 /**
  * 请求详情：请求记录页、仪表盘与审查详情（叠加）共用。不分页签，区块顺序固定：
@@ -79,7 +79,7 @@ const chain = computed(() => {
   const rows: { key: string, label: string, value?: string | null }[] = [
     { key: 'key', label: t('console.requests.dimensions.apiKey'), value: props.row?.clientApiKeyName ?? d.clientApiKeyId },
     // 账号池失败时没有分配账号，写明原因，与失败原因一致
-    { key: 'account', label: t('console.requests.dimensions.account'), value: d.accountName ?? d.accountEmail ?? d.accountId ?? (unassigned.value ? t('console.requests.accountUnassigned') : null) },
+    { key: 'account', label: t('console.requests.dimensions.account'), value: requestAccountLabel(d) ?? (unassigned.value ? t('console.requests.accountUnassigned') : null) },
   ]
   if (groups) rows.push({ key: 'groups', label: t('console.requests.fields.routingGroupNamesSnapshot'), value: groups })
   if (d.attemptCount > 1) rows.push({ key: 'retries', label: t('console.requests.v9f28a8874c'), value: String(d.attemptCount - 1) })
@@ -179,7 +179,7 @@ function downloadDiagnosis() {
             <UNotice v-if="!data.attemptsComplete" tone="warn" class="rq__gap">{{ t('console.requests.attemptHint') }}</UNotice>
             <ol class="rd__tl"><li v-for="(attempt, i) in data.attempts" :key="attempt.id" :class="{ 'is-last': i === data.attempts.length - 1 }">
               <span class="rd__dot" :class="'is-' + outcomeTone(attempt.outcome)" />
-              <div class="rd__tl-main"><span class="rd__tl-n">#{{ attempt.attemptIndex }}</span><span class="rd__tl-acc">{{ attempt.accountName ?? attempt.accountId ?? '—' }}</span><StatusText :tone="outcomeTone(attempt.outcome)">{{ outcomeLabel(attempt.outcome) }}<template v-if="attempt.statusCode != null"> · {{ attempt.statusCode }}</template></StatusText><span class="num rd__tl-ms">{{ milliseconds(attempt.latencyMs) }}</span></div>
+              <div class="rd__tl-main"><span class="rd__tl-n">#{{ attempt.attemptIndex }}</span><span class="rd__tl-acc">{{ requestAccountLabel(attempt) ?? '—' }}</span><StatusText :tone="outcomeTone(attempt.outcome)">{{ outcomeLabel(attempt.outcome) }}<template v-if="attempt.statusCode != null"> · {{ attempt.statusCode }}</template></StatusText><span class="num rd__tl-ms">{{ milliseconds(attempt.latencyMs) }}</span></div>
               <p class="rd__tl-why" :title="attempt.failureClass ?? undefined">{{ requestEnumLabel('attemptTriggers', attempt.trigger) }}<template v-if="attempt.failureClass"> · {{ requestEnumLabel('failureKinds', attempt.failureClass) }}</template> {{ attempt.providerErrorCode ?? '' }}</p>
               <details class="rd__tl-more">
                 <summary>{{ t('console.requests.attemptDetails') }}</summary>

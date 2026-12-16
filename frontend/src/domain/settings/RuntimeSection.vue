@@ -25,9 +25,12 @@ function openDialog(value: 'smart' | 'quota') {
   dialog.value = value
 }
 const weightValid = (value: number) => Number.isFinite(value) && value >= 0 && value <= 10 && Math.round(value * 10) / 10 === value
+const smartWeightsValid = (weights: typeof draftSmart.value) => smartKeys.every(key => weightValid(weights[key])) && smartKeys.some(key => weights[key] > 0)
+// 双方各自清零不同系数，逐字段合并后可能全部为零。主草稿也要校验，保留合并结果供手动修正。
+const smartInvalid = computed(() => !smartWeightsValid(d.value.smartScheduling))
 const weightError = computed(() => {
   if (Object.values(draftWindows.value).some(value => !weightValid(value))) return t('console.settings.weightError')
-  if (dialog.value === 'smart' && (smartKeys.some(key => !weightValid(draftSmart.value[key])) || !smartKeys.some(key => draftSmart.value[key] > 0))) return t('console.settings.smartError')
+  if (dialog.value === 'smart' && !smartWeightsValid(draftSmart.value)) return t('console.settings.smartError')
   return ''
 })
 function applyWeights() {
@@ -54,7 +57,7 @@ const invalidNumbers = computed(() => Object.entries(numericLimits).filter(([key
   return !Number.isSafeInteger(value) || value < range[0] || value > range[1]
 }).map(([key]) => key))
 const weeklyInvalid = computed(() => d.value.resetCreditMaxWeeklyRemainingPercent !== null && (!Number.isInteger(d.value.resetCreditMaxWeeklyRemainingPercent) || d.value.resetCreditMaxWeeklyRemainingPercent < 0 || d.value.resetCreditMaxWeeklyRemainingPercent > 100))
-watch([invalidNumbers, weeklyInvalid], ([invalid, weekly]) => { invalidSections.value.runtime = invalid.length > 0 || weekly }, { immediate: true })
+watch([invalidNumbers, weeklyInvalid, smartInvalid], ([invalid, weekly, smart]) => { invalidSections.value.runtime = invalid.length > 0 || weekly || smart }, { immediate: true })
 
 const STRATEGIES = computed(() => strategies.map(value => ({ value, title: t('console.settings.strategy.' + value), desc: t('console.settings.strategyHint.' + value), gear: value === 'smart' || value === 'quota_reset_priority' })))
 const SMART_LABELS = computed(() => ([
@@ -76,6 +79,7 @@ const resetWeekly = computed({ get: () => d.value.resetCreditMaxWeeklyRemainingP
   <div class="rt">
     <UNotice v-if="invalidNumbers.length || weeklyInvalid" tone="danger">{{ t('console.settings.invalidFields') }} {{ invalidNumbers.map(key => t('console.settings.fields.' + key)).join(', ') }}</UNotice>
     <SettingCard id="rotation" :title="t('console.dashboard.strategy')" :description="t('console.settings.rotationHint')" :changed="ch('rotation')" @undo="resetCard('rotation')">
+      <UNotice v-if="smartInvalid" tone="danger">{{ t('console.settings.smartError') }}</UNotice>
       <div class="rt__strategies" role="radiogroup" :aria-label="t('console.dashboard.strategy')">
         <div v-for="s in STRATEGIES" :key="s.value" class="rt__s" :class="{ 'is-on': d.rotationStrategy === s.value }">
           <button type="button" role="radio" :aria-checked="d.rotationStrategy === s.value" class="rt__sb" @click="d.rotationStrategy = s.value"><b>{{ s.title }}</b><span>{{ s.desc }}</span></button>
@@ -147,30 +151,33 @@ const resetWeekly = computed({ get: () => d.value.resetCreditMaxWeeklyRemainingP
 
     <UDialog :open="!!dialog" :title="dialog === 'smart' ? t('console.settings.v62f59621ee') : t('console.settings.va3b3528719')" :description="t('console.settings.weightHint')" size="md" @close="dialog = null">
       <!-- 实体表单版式（与密钥等弹窗一致）：标签在上，同组系数三栏并排；取值规则只在第一个分组的 note 里写一次 -->
-      <template v-if="dialog === 'smart'">
-        <UFormSection :title="t('console.settings.ve46b0272bd')" :note="t('console.settings.v5a36488a55')">
+      <!-- 分区间距由外层 grid gap 提供（见 UFormSection 约定）；错误提示保留在外，沿用原间距 -->
+      <div class="rt__form">
+        <template v-if="dialog === 'smart'">
+          <UFormSection :title="t('console.settings.ve46b0272bd')" :note="t('console.settings.v5a36488a55')">
+            <UFormGrid :columns="3">
+              <UField v-for="f in SMART_LABELS.filter(x => x.group === 'state')" :key="f.key" :label="f.label"><UInput :model-value="String(draftSmart[f.key])" type="number" :aria-label="f.label" mono @update:model-value="v => (draftSmart[f.key] = number(v))" /></UField>
+            </UFormGrid>
+          </UFormSection>
+          <UFormSection :title="t('console.settings.v2a43626742')">
+            <UFormGrid :columns="3">
+              <UField v-for="f in SMART_LABELS.filter(x => x.group !== 'state')" :key="f.key" :label="f.label"><UInput :model-value="String(draftSmart[f.key])" type="number" :aria-label="f.label" mono @update:model-value="v => (draftSmart[f.key] = number(v))" /></UField>
+            </UFormGrid>
+          </UFormSection>
+        </template>
+        <UFormSection :title="t('console.settings.resetWindows')" :note="dialog === 'quota' ? t('console.settings.resetWindowsHint') : undefined">
           <UFormGrid :columns="3">
-            <UField v-for="f in SMART_LABELS.filter(x => x.group === 'state')" :key="f.key" :label="f.label"><UInput :model-value="String(draftSmart[f.key])" type="number" :aria-label="f.label" mono @update:model-value="v => (draftSmart[f.key] = number(v))" /></UField>
+            <UField :label="t('console.settings.windows.fiveHour')"><UInput :model-value="String(draftWindows.fiveHour)" type="number" :aria-label="t('console.settings.v51088748c9')" mono @update:model-value="v => (draftWindows.fiveHour = number(v))" /></UField>
+            <UField :label="t('console.settings.windows.weekly')"><UInput :model-value="String(draftWindows.weekly)" type="number" :aria-label="t('console.settings.v2ce678920c')" mono @update:model-value="v => (draftWindows.weekly = number(v))" /></UField>
+            <UField :label="t('console.settings.windows.monthly')"><UInput :model-value="String(draftWindows.monthly)" type="number" :aria-label="t('console.settings.v033907042c')" mono @update:model-value="v => (draftWindows.monthly = number(v))" /></UField>
           </UFormGrid>
         </UFormSection>
-        <UFormSection :title="t('console.settings.v2a43626742')">
-          <UFormGrid :columns="3">
-            <UField v-for="f in SMART_LABELS.filter(x => x.group !== 'state')" :key="f.key" :label="f.label"><UInput :model-value="String(draftSmart[f.key])" type="number" :aria-label="f.label" mono @update:model-value="v => (draftSmart[f.key] = number(v))" /></UField>
-          </UFormGrid>
-        </UFormSection>
-      </template>
-      <UFormSection :title="t('console.settings.resetWindows')" :note="dialog === 'quota' ? t('console.settings.resetWindowsHint') : undefined">
-        <UFormGrid :columns="3">
-          <UField :label="t('console.settings.windows.fiveHour')"><UInput :model-value="String(draftWindows.fiveHour)" type="number" :aria-label="t('console.settings.v51088748c9')" mono @update:model-value="v => (draftWindows.fiveHour = number(v))" /></UField>
-          <UField :label="t('console.settings.windows.weekly')"><UInput :model-value="String(draftWindows.weekly)" type="number" :aria-label="t('console.settings.v2ce678920c')" mono @update:model-value="v => (draftWindows.weekly = number(v))" /></UField>
-          <UField :label="t('console.settings.windows.monthly')"><UInput :model-value="String(draftWindows.monthly)" type="number" :aria-label="t('console.settings.v033907042c')" mono @update:model-value="v => (draftWindows.monthly = number(v))" /></UField>
-        </UFormGrid>
-      </UFormSection>
+      </div>
       <UNotice v-if="weightError" tone="danger" class="rt__n">{{ weightError }}</UNotice>
       <template #footer>
         <UButton variant="ghost" @click="restoreDefaults">{{ t('console.settings.vd2988f3cc5') }}</UButton>
         <span class="rt__sp" />
-        <UButton @click="dialog = null">{{ t('console.dashboard.trendFields.cancelledRequests') }}</UButton>
+        <UButton @click="dialog = null">{{ t('console.cancel') }}</UButton>
         <UButton variant="primary" @click="applyWeights">{{ t('console.confirm') }}</UButton>
       </template>
     </UDialog>
@@ -186,6 +193,7 @@ const resetWeekly = computed({ get: () => d.value.resetCreditMaxWeeklyRemainingP
 .rt__sb span { font-size: var(--text-sm); color: var(--text-2); padding-right: 24px; }
 .rt__gear { position: absolute; top: 8px; right: 8px; display: grid; place-items: center; width: 26px; height: 26px; border: 0; border-radius: var(--radius-sm); background: none; color: var(--text-3); cursor: pointer; }
 .rt__gear:hover { background: var(--surface-hover); color: var(--text); }
+.rt__form { display: grid; gap: var(--space-5); }
 .rt__n { margin-top: var(--space-3); }
 .rt__g { margin-top: var(--space-3); }
 .rt__sp { flex: 1; }

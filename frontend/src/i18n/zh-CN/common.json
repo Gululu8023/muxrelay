@@ -30,7 +30,7 @@
       "invalidCredentials": "登录凭据错误",
       "invalidAdminApiKey": "管理 API密钥无效",
       "tooManyLoginAttempts": "登录尝试过多，请稍后重试",
-      "upstreamResultUnknown": "上游结果未知，请刷新状态再决定是否重试"
+      "upstreamResultUnknown": "上游结果待确认，请刷新状态后再决定是否重试"
     },
     "status": {
       "disabled": "已禁用",

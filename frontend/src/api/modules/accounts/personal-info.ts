@@ -82,6 +82,22 @@ export interface AccountPersonalInfoResponse {
   subscriptionError: string | null
 }
 
+export interface AccountLocalActivity {
+  startDate: string
+  endDate: string
+  timeZone: string
+  days: Array<{ date: string, requestCount: number, observedTokens: number | null, incompleteTokenRequests: number }>
+}
+
+export function getAccountLocalActivity(data: AccountIdParam, options: RequestOptions = {}) {
+  return request<AccountLocalActivity>({
+    url: '/api/admin/accounts/local-activity',
+    method: 'GET',
+    params: data,
+    ...options,
+  })
+}
+
 export function getAccountPersonalInfo(data: AccountIdParam, options: RequestOptions = {}) {
   return request<AccountPersonalInfoResponse>({
     url: '/api/admin/accounts/personal-info',

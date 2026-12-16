@@ -6,7 +6,7 @@ import { useScope } from '@/composables/useScope'
 import { useRemoteData } from '@/composables/useRemoteData'
 import { i18n, t } from '@/i18n'
 import type { Tone } from '@/ui'
-import type { GuardAction, GuardRecord, GuardSettings, GuardWorkflow } from '@/api/modules/guard'
+import type { GuardAction, GuardListRecord, GuardRecord, GuardSettings, GuardWorkflow } from '@/api/modules/guard'
 const context: InjectionKey<ReturnType<typeof createGuardState>> = Symbol('guard')
 export function createGuardState() {
   const { scope } = useScope(), asOf = ref(Date.now())
@@ -41,7 +41,7 @@ export const actionTone: Record<GuardAction | 'missing', Tone> = { disabled: 'ne
 export const actionLabel = (value: string | null | undefined) => t('console.guard.action.' + (value ?? 'missing'))
 
 /** 与服务端主动入队条件一致；后续受限请求只能处置其原始事件。 */
-export const canQueueGuardRecord = (record: GuardRecord) => record.outcome !== 'running' && !!record.assessment && record.assessment.action !== 'disabled' && record.workflow.eventRequestId === record.requestId && record.assessment.reasonCode !== 'prompt_guard_conversation_locked'
+export const canQueueGuardRecord = (record: GuardRecord | GuardListRecord) => record.outcome !== 'running' && !!record.assessment && record.assessment.action !== 'disabled' && record.workflow.eventRequestId === record.requestId && record.assessment.reasonCode !== 'prompt_guard_conversation_locked'
 
 export function guardResultLabel(value: string) {
   const key = 'console.guard.reviewResults.' + value

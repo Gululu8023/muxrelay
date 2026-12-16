@@ -30,7 +30,7 @@
       "invalidCredentials": "Invalid sign-in credentials",
       "invalidAdminApiKey": "Invalid admin API key",
       "tooManyLoginAttempts": "Too many sign-in attempts, try again later",
-      "upstreamResultUnknown": "Upstream result unknown, refresh the status before deciding whether to retry"
+      "upstreamResultUnknown": "The upstream result is awaiting confirmation · Refresh the status before deciding whether to retry"
     },
     "status": {
       "disabled": "Disabled",

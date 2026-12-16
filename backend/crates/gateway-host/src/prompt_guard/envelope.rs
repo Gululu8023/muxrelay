@@ -134,7 +134,7 @@ impl Envelope {
         envelope.turn = None;
         envelope.source = "extensions".into();
         for (field, content) in value.as_object().expect("object") {
-            // Codex 的缓存键、返回字段选择和客户端元数据是控制字段，不是扩展提示词。
+            // Codex 的缓存、流式选项、访问控制及客户端元数据是控制字段，不是扩展提示词。
             if !matches!(
                 field.as_str(),
                 "instructions"
@@ -146,14 +146,18 @@ impl Envelope {
                     | "messages"
                     | "model"
                     | "stream"
+                    | "stream_options"
                     | "max_tokens"
                     | "temperature"
                     | "top_p"
                     | "top_k"
                     | "metadata"
                     | "prompt_cache_key"
+                    | "prompt_cache_options"
                     | "include"
                     | "client_metadata"
+                    | "access_programs"
+                    | "request_country"
                     | "thinking"
                     | "tool_choice"
                     | "stop_sequences"
@@ -240,6 +244,13 @@ impl Envelope {
                     "input_file" => {
                         self.text_only = true;
                         &["file_data", "file_id"]
+                    }
+                    // 加密代理或工具历史仅标记文本覆盖范围，附加的明文扩展仍需扫描。
+                    "encrypted_content" | "context_compaction"
+                        if matches!(origin, Origin::History | Origin::ToolOutput) =>
+                    {
+                        self.text_only = true;
+                        &["encrypted_content"]
                     }
                     "document" => {
                         if let Some(source) = values.get("source") {
@@ -333,11 +344,27 @@ impl Envelope {
                         }
                         return;
                     }
-                    "compaction_trigger" => &[],
-                    "message" | "text" | "input_text" | "output_text" | "reasoning"
-                    | "summary_text" | "refusal" | "tool_reference" => {
+                    // 压缩触发与配置更新是控制项，其中的扩展文本仍沿用来源扫描。
+                    "compaction_trigger" | "configuration_update" => &[],
+                    // 原生代理消息无 role，自然归为历史；嵌套块保留外层来源，不自行降级。
+                    "message" | "agent_message" | "text" | "input_text" | "output_text"
+                    | "reasoning" | "reasoning_text" | "summary_text" | "refusal"
+                    | "tool_reference" => {
+                        // 推理密文独立于可空的 content；仍须检查明文摘要及未知块。
+                        if kind == "reasoning"
+                            && values
+                                .get("encrypted_content")
+                                .and_then(Value::as_str)
+                                .is_some_and(|text| !text.is_empty())
+                        {
+                            self.text_only = true;
+                        }
                         for key in ["content", "text", "thinking", "summary", "refusal"] {
                             if let Some(text) = values.get(key) {
+                                // Codex 将缺席的 reasoning.content 序列化为 null，其他空块仍须闭合。
+                                if kind == "reasoning" && key == "content" && text.is_null() {
+                                    continue;
+                                }
                                 self.content(text, origin, depth + 1);
                             }
                         }

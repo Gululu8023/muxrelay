@@ -1,18 +1,18 @@
-//! 预设与完整自定义 UA 的统一解析边界，身份配套头由 Provider 所有
+//! 预设、完整自定义 UA 与跟随客户端的统一解析边界，身份配套头由 Provider 所有
 
 use chrono::DateTime;
 use gateway_core::account::OpaqueProviderData;
+use gateway_core::engine::request_context::RequestHeader;
 use gateway_core::error::ErrorSource;
+use gateway_core::policy::CodexClientKind;
 use gateway_core::provider_ports::ProviderRuntimePolicyPort;
 use gateway_core::routing::ProviderKind;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::selection::{
-    ClientKind, ClientProfileError, ClientProfileSelection, VersionMode, object,
-};
-use super::{CodexWireProfile, CodexWireProfileState};
+use super::selection::{ClientKind, ClientProfileError, ClientProfileSelection, object};
+use super::{CodexWireProfile, CodexWireProfileState, baseline};
 
 impl CodexWireProfileState {
     /// 账号后台操作没有 Client Key，按当前全局选择冻结整套身份
@@ -28,8 +28,9 @@ impl CodexWireProfileState {
         else {
             return Ok(self.snapshot());
         };
-        RequestProfileSelection::parse(&configuration)
-            .and_then(|selection| selection.resolve(self))
+        let selection = RequestProfileSelection::parse(&configuration).map_err(ErrorSource::new)?;
+        selection
+            .resolve_with_headers(self, None)
             .map_err(ErrorSource::new)
     }
 }
@@ -45,6 +46,7 @@ pub struct RequestProfileSelection {
 enum ParsedSelection {
     Preset(ClientProfileSelection),
     Custom(ExactIdentity),
+    Follow,
 }
 
 impl CodexWireProfile {
@@ -78,6 +80,7 @@ impl CodexWireProfile {
 #[derive(Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
 enum SelectionDocument {
+    Follow {},
     Custom {
         #[serde(rename = "userAgent")]
         user_agent: String,
@@ -120,11 +123,8 @@ impl RequestProfileSelection {
         }
     }
 
-    pub fn version_mode(&self) -> VersionMode {
-        match &self.selection {
-            ParsedSelection::Preset(selection) => selection.version_mode,
-            ParsedSelection::Custom(_) => VersionMode::Fixed,
-        }
+    pub(crate) fn follows_client(&self) -> bool {
+        matches!(self.selection, ParsedSelection::Follow)
     }
 
     pub fn parse(document: &OpaqueProviderData) -> Result<Self, ClientProfileError> {
@@ -151,6 +151,7 @@ impl RequestProfileSelection {
             match serde_json::from_value(Value::Object(fields))
                 .map_err(|_| ClientProfileError::Invalid)?
             {
+                SelectionDocument::Follow {} => ParsedSelection::Follow,
                 SelectionDocument::Custom {
                     user_agent,
                     originator,
@@ -174,9 +175,22 @@ impl RequestProfileSelection {
         &self,
         state: &CodexWireProfileState,
     ) -> Result<CodexWireProfile, ClientProfileError> {
+        self.resolve_with_headers(state, Some(&[]))
+    }
+
+    pub(crate) fn resolve_with_headers(
+        &self,
+        state: &CodexWireProfileState,
+        headers: Option<&[RequestHeader]>,
+    ) -> Result<CodexWireProfile, ClientProfileError> {
         let mut profile = match &self.selection {
             ParsedSelection::Preset(selection) => selection.resolve(state)?,
             ParsedSelection::Custom(identity) => identity.profile(state),
+            // 后台任务、预热和管理探测没有客户端，使用服务端基线。普通请求缺少身份时必须拒绝。
+            ParsedSelection::Follow => match headers {
+                Some(headers) => ExactIdentity::follow(headers, state)?,
+                None => state.snapshot(),
+            },
         };
         profile
             .installation_seed
@@ -191,6 +205,11 @@ impl RequestProfileSelection {
         let preview = match &self.selection {
             ParsedSelection::Preset(selection) => state.preview_preset_selection(selection)?,
             ParsedSelection::Custom(identity) => identity.preview(state)?,
+            ParsedSelection::Follow => object(&json!({
+                "configuration": { "mode": "follow" },
+                "requiresClientIdentity": true,
+                "checkedAt": null, "verifiedAt": null, "error": null,
+            }))?,
         };
         let Some(seed) = &self.installation_seed else {
             return Ok(preview);
@@ -212,6 +231,66 @@ struct ExactIdentity {
 }
 
 impl ExactIdentity {
+    fn follow(
+        headers: &[RequestHeader],
+        state: &CodexWireProfileState,
+    ) -> Result<CodexWireProfile, ClientProfileError> {
+        // 仅读取三个身份头；重复值和非法字节不可按缺省值推导。凭据、路由和安装身份仍由服务端提供。
+        let field = |name: &str| -> Result<Option<&str>, ClientProfileError> {
+            let mut values = headers
+                .iter()
+                .filter(|h| h.name().eq_ignore_ascii_case(name));
+            let first = values.next();
+            if values.next().is_some() {
+                return Err(ClientProfileError::CompanionHeadersConflict);
+            }
+            first
+                .map(|h| std::str::from_utf8(h.value()).map_err(|_| ClientProfileError::Invalid))
+                .transpose()
+        };
+        let agent = field("user-agent")?.ok_or(ClientProfileError::InvalidUserAgent)?;
+        let (product, rest) = agent
+            .split_once('/')
+            .ok_or(ClientProfileError::InvalidUserAgent)?;
+        let desktop_product = product.eq_ignore_ascii_case(baseline::DESKTOP_ORIGINATOR);
+        if !CodexClientKind::is_core_product(product) && !desktop_product {
+            return Err(ClientProfileError::InvalidUserAgent);
+        }
+        let core = rest.split_once(' ').map_or(rest, |(version, _)| version);
+        let identity = Self::parse(agent, Some(product), Some(core))?;
+        // Desktop 也可能保留 codex_cli_rs 前缀。入站 version 可为应用版本，
+        // 出站模型头与 Git 上下文仍使用 UA 产品段中的 Core 版本。
+        let application = identity.validate_follow_entries()?;
+        let originator = field("originator")?.unwrap_or(product);
+        let desktop_origin = originator.eq_ignore_ascii_case(baseline::DESKTOP_ORIGINATOR);
+        let desktop = desktop_product || desktop_origin || application.is_some();
+        let core_product = product.eq_ignore_ascii_case(baseline::CLI_ORIGINATOR);
+        if (desktop && !desktop_product && !core_product)
+            || !(originator.eq_ignore_ascii_case(product) || (desktop_origin && core_product))
+        {
+            return Err(ClientProfileError::CompanionHeadersConflict);
+        }
+        let mut profile = identity.profile(state);
+        profile.originator = originator.to_owned();
+        if desktop {
+            profile.client_kind = ClientKind::Desktop;
+            profile.desktop_version = application.unwrap_or_default().to_owned();
+        }
+        if let Some(version) = field("version")?
+            && version != core
+        {
+            if !desktop
+                || version.len() > 64
+                || !super::numeric_dotted_version(version)
+                || application.is_some_and(|value| value != version)
+            {
+                return Err(ClientProfileError::CompanionHeadersConflict);
+            }
+            profile.desktop_version = version.to_owned();
+        }
+        Ok(profile)
+    }
+
     fn parse(
         user_agent: &str,
         originator: Option<&str>,
@@ -298,10 +377,57 @@ impl ExactIdentity {
         }
     }
 
+    fn validate_follow_entries(&self) -> Result<Option<&str>, ClientProfileError> {
+        // 远程控制标记可能跟在原生入口之后，不能只核对最后一个后缀。
+        // CLI 后缀使用 Core 版本，Desktop 后缀是独立应用版本。
+        let mut application = None;
+        for part in self.user_agent.split(" (").skip(1) {
+            let Some((entry, tail)) = part.split_once(';') else {
+                continue;
+            };
+            let desktop = entry.eq_ignore_ascii_case(baseline::DESKTOP_ORIGINATOR);
+            if !desktop
+                && !entry.eq_ignore_ascii_case(baseline::TUI_ORIGINATOR)
+                && !entry.eq_ignore_ascii_case(baseline::EXEC_ORIGINATOR)
+            {
+                continue;
+            }
+            let (version, rest) = tail
+                .split_once(')')
+                .ok_or(ClientProfileError::InvalidUserAgent)?;
+            let version = version.trim_start();
+            if !rest.is_empty() && !rest.starts_with(' ') {
+                return Err(ClientProfileError::InvalidUserAgent);
+            }
+            if desktop {
+                if version.len() > 64 || !super::numeric_dotted_version(version) {
+                    return Err(ClientProfileError::InvalidUserAgent);
+                }
+                if application.is_some_and(|previous| version != previous) {
+                    return Err(ClientProfileError::CompanionHeadersConflict);
+                }
+                application = Some(version);
+            } else if version != self.codex_version {
+                return Err(ClientProfileError::CompanionHeadersConflict);
+            }
+        }
+        Ok(application)
+    }
+
     fn preview(
         &self,
         state: &CodexWireProfileState,
     ) -> Result<OpaqueProviderData, ClientProfileError> {
+        // 原生 CLI 的入口后缀必须使用同一个 Core 版本。Desktop 后缀是独立应用版本。
+        if self.recognized
+            && let Some((_, suffix)) = self.user_agent.rsplit_once(" (")
+            && let Some((entry, version)) =
+                suffix.strip_suffix(')').and_then(|s| s.split_once("; "))
+            && matches!(entry, baseline::TUI_ORIGINATOR | baseline::EXEC_ORIGINATOR)
+            && version != self.codex_version
+        {
+            return Err(ClientProfileError::CompanionHeadersConflict);
+        }
         let profile = self.profile(state);
         object(&json!({
             "configuration": {

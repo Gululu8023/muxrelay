@@ -23,9 +23,10 @@ use gateway_admin::{
             UpdateAccountGroup,
         },
         accounts::{
-            AccountListQuery, AccountPage, AccountPageItem, AccountRuntimeSnapshot,
-            AccountUpdateResult, AccountUsage, AccountUsageWindowQuery, AccountUsageWindowResult,
-            AccountsUpdateResult, BatchUpdateAccounts, DeleteAccounts, UpdateAccount,
+            AccountActivityDay, AccountListQuery, AccountPage, AccountPageItem,
+            AccountRuntimeSnapshot, AccountUpdateResult, AccountUsage, AccountUsageWindowQuery,
+            AccountUsageWindowResult, AccountsUpdateResult, BatchUpdateAccounts, DeleteAccounts,
+            UpdateAccount,
         },
         auth::{AdminAuditEvent, AuthSession},
         client_keys::{
@@ -651,7 +652,7 @@ impl SettingsStore for MemorySettingsStore {
         let mut settings = self.settings.lock().expect("settings");
         if command.expected_revision != settings.config_revision {
             return Err(AdminStoreError::new(
-                AdminStoreErrorKind::Conflict,
+                AdminStoreErrorKind::StaleRevision,
                 "runtime settings",
                 "settings revision changed",
             ));
@@ -981,6 +982,17 @@ impl AccountGroupStore for MemoryAccountGroupStore {
         _: &MutationContext,
     ) -> AdminStoreResult<AccountGroupMutation> {
         let mut state = self.state.lock().expect("account groups");
+        if state
+            .groups
+            .values()
+            .any(|group| group.name == command.name)
+        {
+            return Err(AdminStoreError::new(
+                AdminStoreErrorKind::DuplicateName,
+                "account group",
+                "duplicate group name",
+            ));
+        }
         let now = Utc::now();
         let record = AccountGroupRecord {
             model_access: command.model_access,
@@ -1015,6 +1027,13 @@ impl AccountGroupStore for MemoryAccountGroupStore {
             .groups
             .get_mut(&command.id)
             .ok_or_else(|| not_found("account group"))?;
+        if command.expected_updated_at != record.updated_at {
+            return Err(AdminStoreError::new(
+                AdminStoreErrorKind::StaleRevision,
+                "account group",
+                "stale group revision",
+            ));
+        }
         record.name = command.name;
         record.description = command.description;
         record.color = command.color;
@@ -1308,9 +1327,28 @@ impl AccountStore for UnusedStore {
 
     async fn load_account_record(
         &self,
-        _: &gateway_core::account::ProviderAccountId,
+        id: &ProviderAccountId,
     ) -> AdminStoreResult<Option<gateway_admin::model::accounts::AccountRecord>> {
-        Err(unavailable("account"))
+        Ok(self
+            .load_account(id.as_str(), AccountRuntimeSnapshot::default())
+            .await?
+            .map(|item| item.account))
+    }
+
+    async fn load_account_activity(
+        &self,
+        _: &gateway_admin::model::accounts::AccountRecord,
+        range: TimeRange,
+        timezone: gateway_core::time::DeploymentTimeZone,
+    ) -> AdminStoreResult<Vec<AccountActivityDay>> {
+        let date = timezone.local(range.start).date_naive();
+        assert_eq!(timezone.date_start(date), Some(range.start));
+        Ok(vec![AccountActivityDay {
+            date,
+            request_count: 2,
+            observed_tokens: Some(42),
+            incomplete_token_requests: 1,
+        }])
     }
 
     async fn account_exists(&self, id: &str) -> AdminStoreResult<bool> {

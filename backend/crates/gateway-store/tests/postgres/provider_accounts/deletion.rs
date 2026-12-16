@@ -38,10 +38,9 @@ async fn bulk_account_deletion_preserves_history_and_commits_one_revision_with_p
     };
     let repository = PgProviderAccountRepository::new(db.pool.clone());
     for (id, count) in [("delete_a", 21_421), ("delete_b", 128), ("keep", 3)] {
-        repository
-            .insert_provider_account(account(id, id))
-            .await
-            .unwrap();
+        let mut input = account(id, id);
+        input.name = if id == "delete_b" { "" } else { "Primary" }.to_owned();
+        repository.insert_provider_account(input).await.unwrap();
         seed_history(&db.pool, id, count).await;
     }
     // 配置删除不触碰任何历史字段与物理行版本
@@ -75,8 +74,12 @@ async fn bulk_account_deletion_preserves_history_and_commits_one_revision_with_p
     .await
     .unwrap();
     assert_eq!(changed_history, 0);
-    let audits: Vec<(String, i64)> = sqlx::query_as(
-        "select entity_ref,config_revision from admin_audit_events where admin_request_id = 'request:delete_history' order by entity_ref",
+    // 删除前取得名称或邮箱，删除后的字段差异仍指向空值，邮箱只可出现在展示标签。
+    let audits: Vec<(String, i64, String, String, bool)> = sqlx::query_as(
+        "select entity_ref, config_revision, entity_label, before_values->>'name',
+                after_values @> '{\"name\":null}'::jsonb
+                and not (before_values ? 'email' or after_values ? 'email')
+         from admin_audit_events where admin_request_id = 'request:delete_history' order by entity_ref",
     )
     .fetch_all(&db.pool)
     .await
@@ -84,8 +87,20 @@ async fn bulk_account_deletion_preserves_history_and_commits_one_revision_with_p
     assert_eq!(
         audits,
         vec![
-            ("delete_a".to_owned(), before_revision + 1),
-            ("delete_b".to_owned(), before_revision + 1)
+            (
+                "delete_a".to_owned(),
+                before_revision + 1,
+                "Primary".to_owned(),
+                "Primary".to_owned(),
+                true
+            ),
+            (
+                "delete_b".to_owned(),
+                before_revision + 1,
+                "delete_b@example.invalid".to_owned(),
+                String::new(),
+                true
+            )
         ]
     );
     db.close().await;

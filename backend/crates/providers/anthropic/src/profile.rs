@@ -2,7 +2,9 @@
 
 use gateway_core::{
     account::OpaqueProviderData,
-    provider_ports::{ProviderArtifactProfile, ProviderArtifactProfileCachePort},
+    provider_ports::{
+        ProviderArtifactProfile, ProviderArtifactProfileCachePort, ProviderStoreErrorKind,
+    },
     routing::ProviderKind,
 };
 use serde::{Deserialize, Serialize};
@@ -117,6 +119,18 @@ pub(crate) fn client_agent(value: &str) -> Option<(&str, &str)> {
 }
 
 impl Selection {
+    fn release_channel(&self) -> &'static str {
+        if self.version_mode == "stable" {
+            "stable"
+        } else {
+            "latest"
+        }
+    }
+
+    fn tracks_release(&self) -> bool {
+        self.mode == "preset" && self.version_mode != "fixed"
+    }
+
     pub fn parse(configuration: &OpaqueProviderData) -> Result<Self, &'static str> {
         let selection: Self =
             serde_json::from_value(Value::Object(configuration.expose_to_provider().clone()))
@@ -173,7 +187,31 @@ struct Release {
     version: String,
     verified_at: Option<SystemTime>,
     checked_at: Option<SystemTime>,
-    error: Option<&'static str>,
+    check_error: Option<&'static str>,
+    cache_error: Option<&'static str>,
+}
+
+impl Release {
+    fn observe(&mut self, version: String, verified_at: SystemTime) {
+        // 目录同步和官方检查可并发完成，较旧的回读不能回退本地已核验的版本或时间。
+        if let Some(previous) = self.verified_at
+            && (version_sequence(&version) < version_sequence(&self.version)
+                || (version == self.version && verified_at < previous))
+        {
+            return;
+        }
+        self.version = version;
+        self.verified_at = Some(verified_at);
+        // 只有更新的官方核验才能覆盖检查失败，读到同一份缓存不代表重新检查成功。
+        if self.checked_at.is_none_or(|checked| checked < verified_at) {
+            self.checked_at = Some(verified_at);
+            self.check_error = None;
+        }
+    }
+
+    fn error(&self) -> Option<&'static str> {
+        self.check_error.or(self.cache_error)
+    }
 }
 
 pub(crate) struct Profiles {
@@ -193,7 +231,8 @@ impl Profiles {
                         version: version.into(),
                         verified_at: None,
                         checked_at: None,
-                        error: None,
+                        check_error: None,
+                        cache_error: None,
                     },
                 )
             })
@@ -210,50 +249,42 @@ impl Profiles {
 
     pub async fn restore(&self) {
         for channel in CHANNELS {
-            if let Err(error) = self.restore_channel(channel).await {
-                self.releases
-                    .write()
-                    .expect("release state")
-                    .get_mut(channel)
-                    .expect("known channel")
-                    .error = Some(error);
+            let result = self.read_channel(channel).await;
+            let mut releases = self.releases.write().expect("release state");
+            let release = releases.get_mut(channel).expect("known release channel");
+            // 被动回读只报告缓存状态。未命中不制造核验记录，同版本恢复也要清除暂时的读取错误。
+            release.cache_error = result.as_ref().err().copied();
+            if let Ok(Some((version, verified_at))) = result {
+                release.observe(version, verified_at);
             }
         }
     }
 
-    async fn restore_channel(&self, channel: &str) -> Result<(), &'static str> {
+    async fn read_channel(
+        &self,
+        channel: &str,
+    ) -> Result<Option<(String, SystemTime)>, &'static str> {
         let kind = Self::kind();
         let key = format!("claude-code-{channel}");
-        if let Some(cached) = self
+        let cached = self
             .cache
             .read(&kind, &key)
             .await
-            .map_err(|_| "Claude release cache unavailable")?
-        {
-            let version = cached
-                .profile()
-                .expose_to_provider()
-                .get("version")
-                .and_then(Value::as_str)
-                .filter(|version| version_sequence(version) == Some(cached.artifact_sequence()))
-                .ok_or("Invalid Claude release cache")?;
-            let mut releases = self.releases.write().expect("release state");
-            let release = releases.get_mut(channel).expect("known release channel");
-            if version_sequence(version) >= version_sequence(&release.version)
-                || release.verified_at.is_none()
-            {
-                release.version = version.into();
-                release.verified_at = Some(cached.verified_at());
-                if release
-                    .checked_at
-                    .is_none_or(|checked| checked < cached.verified_at())
-                {
-                    release.checked_at = Some(cached.verified_at());
-                    release.error = None;
-                }
-            }
-        }
-        Ok(())
+            .map_err(|error| match error.kind() {
+                ProviderStoreErrorKind::InvalidData => "Invalid Claude release cache",
+                _ => "Claude release cache unavailable",
+            })?;
+        let Some(cached) = cached else {
+            return Ok(None);
+        };
+        let version = cached
+            .profile()
+            .expose_to_provider()
+            .get("version")
+            .and_then(Value::as_str)
+            .filter(|version| version_sequence(version) == Some(cached.artifact_sequence()))
+            .ok_or("Invalid Claude release cache")?;
+        Ok(Some((version.to_owned(), cached.verified_at())))
     }
 
     pub async fn refresh(&self) -> Result<(), &'static str> {
@@ -264,11 +295,13 @@ impl Profiles {
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(30))
             .build()
-            .map_err(|_| "Claude release client unavailable")?;
+            .map_err(|_| "Claude release client unavailable");
         let mut failed = false;
         for channel in CHANNELS {
             let result = async {
                 let mut response = client
+                    .as_ref()
+                    .map_err(|error| *error)?
                     .get(format!(
                         "https://downloads.claude.ai/claude-code-releases/{channel}"
                     ))
@@ -292,33 +325,44 @@ impl Profiles {
                     .map_err(|_| "Invalid Claude release version")?
                     .trim();
                 let sequence = version_sequence(version).ok_or("Invalid Claude release version")?;
+                let verified_at = SystemTime::now();
                 let profile = ProviderArtifactProfile::new(
                     Self::kind(),
                     format!("claude-code-{channel}"),
                     sequence,
-                    SystemTime::now(),
+                    verified_at,
                     object(&json!({"version":version})),
                 );
-                // 先提交共享缓存，再发布本进程；较旧或并发冲突时采用已提交的值。
+                // 写入成功已确认提交，不再依赖第二次读取。较旧或冲突时必须读取共享缓存中的胜出版本。
                 match self
                     .cache
                     .replace_if_newer(profile, Duration::from_secs(90 * 86400))
                     .await
                 {
-                    Ok(_) => {}
-                    Err(error)
-                        if error.kind()
-                            == gateway_core::provider_ports::ProviderStoreErrorKind::Conflict => {}
+                    Ok(true) => return Ok((version.to_owned(), verified_at, false)),
+                    Ok(false) => {}
+                    Err(error) if error.kind() == ProviderStoreErrorKind::Conflict => {}
                     Err(_) => return Err("Claude release cache write failed"),
                 }
-                self.restore_channel(channel).await
+                let (version, verified_at) = self
+                    .read_channel(channel)
+                    .await?
+                    .ok_or("Claude release cache missing")?;
+                Ok((version, verified_at, true))
             }
             .await;
             let mut releases = self.releases.write().expect("release state");
             let release = releases.get_mut(channel).expect("known release channel");
             release.checked_at = Some(SystemTime::now());
-            release.error = result.err();
-            failed |= release.error.is_some();
+            release.check_error = result.as_ref().err().copied();
+            failed |= result.is_err();
+            if let Ok((version, verified_at, read_back)) = result {
+                // 只有实际回读成功才证明读取已恢复，单独写入成功不能清除读告警。
+                if read_back {
+                    release.cache_error = None;
+                }
+                release.observe(version, verified_at);
+            }
         }
         if failed {
             Err("Claude release synchronization failed")
@@ -328,14 +372,11 @@ impl Profiles {
     }
 
     pub fn resolve(&self, selection: Selection) -> Effective {
-        let release = self.releases.read().expect("release state");
-        let release = release
-            .get(if selection.version_mode == "stable" {
-                "stable"
-            } else {
-                "latest"
-            })
-            .expect("known channel");
+        let releases = self.releases.read().expect("release state");
+        Self::resolve_from(&releases[selection.release_channel()], selection)
+    }
+
+    fn resolve_from(release: &Release, selection: Selection) -> Effective {
         let explicit = selection.mode == "custom" || selection.version_mode == "fixed";
         let version = if explicit {
             selection.version.clone().expect("validated fixed version")
@@ -369,7 +410,8 @@ impl Profiles {
                 "baseline-2026-11-12"
             }
             .into(),
-            verified_at: (!explicit)
+            verified_at: selection
+                .tracks_release()
                 .then_some(release.verified_at)
                 .flatten()
                 .map(Into::into),
@@ -396,16 +438,15 @@ impl Profiles {
     }
 
     pub fn preview(&self, selection: Selection) -> OpaqueProviderData {
-        let effective = self.resolve(selection);
         let releases = self.releases.read().expect("release state");
-        let release = &releases[if effective.selection.version_mode == "stable" {
-            "stable"
-        } else {
-            "latest"
-        }];
+        let release = &releases[selection.release_channel()];
+        let effective = Self::resolve_from(release, selection);
+        // 自定义、固定版本和跟随请求均不依赖发布同步，不应继承 latest 通道的检查时间或报错。
+        let tracked = effective.selection.tracks_release().then_some(release);
         object(
             &json!({"configuration":effective.selection, "effective":effective,
-            "checkedAt":release.checked_at.map(chrono::DateTime::<chrono::Utc>::from), "error":release.error,
+            "checkedAt":tracked.and_then(|value| value.checked_at).map(chrono::DateTime::<chrono::Utc>::from),
+            "error":tracked.and_then(Release::error),
             "requiresClientIdentity": effective.selection.mode == "follow"}),
         )
     }
@@ -419,16 +460,13 @@ impl Profiles {
             DashboardWireTarget, DesktopReleaseStatus,
         };
 
-        let effective = self.resolve(selection);
+        let releases = self.releases.read().expect("release state");
+        let release = &releases[selection.release_channel()];
+        let tracked = selection.tracks_release();
+        let effective = Self::resolve_from(release, selection);
         let follows_client = effective.selection.mode == "follow";
         let fixed =
             effective.selection.mode == "custom" || effective.selection.version_mode == "fixed";
-        let releases = self.releases.read().expect("release state");
-        let release = &releases[if effective.selection.version_mode == "stable" {
-            "stable"
-        } else {
-            "latest"
-        }];
         // 概览展示全局选择；跟随模式的真实身份只能从单次请求获取，不能冒充预设身份。
         let visible = |value: String| {
             if follows_client {
@@ -474,18 +512,20 @@ impl Profiles {
             } else {
                 effective.verified_at
             },
-            release: (!follows_client && !fixed).then(|| DashboardDesktopRelease {
-                status: if release.error.is_some() {
+            release: tracked.then(|| DashboardDesktopRelease {
+                // 版本与状态来自同一个快照。检查失败时仍可使用已核验身份，但不能声称它是最新版。
+                status: if release.check_error.is_some() {
                     DesktopReleaseStatus::Failed
                 } else if release.verified_at.is_none() {
                     DesktopReleaseStatus::Unchecked
-                } else if release.version == effective.version {
-                    DesktopReleaseStatus::Current
                 } else {
-                    DesktopReleaseStatus::UpdateAvailable
+                    DesktopReleaseStatus::Current
                 },
                 checked_at: release.checked_at.map(Into::into),
-                latest_version: release.verified_at.map(|_| release.version.clone()),
+                latest_version: release
+                    .verified_at
+                    .filter(|_| release.check_error.is_none())
+                    .map(|_| release.version.clone()),
                 latest_build: None,
                 published_at: None,
                 minimum_system_version: None,
@@ -493,7 +533,7 @@ impl Profiles {
                 download_url: None,
                 download_size: None,
                 signature_present: None,
-                error: release.error.map(str::to_owned),
+                error: release.error().map(str::to_owned),
             }),
         }
     }

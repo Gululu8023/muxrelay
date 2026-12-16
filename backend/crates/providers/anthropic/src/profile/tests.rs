@@ -81,3 +81,59 @@ fn preset_replaces_inbound_identity_without_requiring_follow_headers() {
     assert_eq!(outgoing["x-stainless-os"], "MacOS");
     assert_eq!(outgoing["x-stainless-arch"], "arm64");
 }
+
+#[test]
+fn stale_observations_cannot_roll_back_a_release_or_clear_a_failed_check() {
+    let verified = SystemTime::UNIX_EPOCH + Duration::from_secs(10);
+    let checked = verified + Duration::from_secs(1);
+    let newer = checked + Duration::from_secs(1);
+    let mut release = Release {
+        version: "2.1.323".into(),
+        verified_at: Some(verified),
+        checked_at: Some(checked),
+        check_error: Some("check failed"),
+        cache_error: Some("read failed"),
+    };
+    for (version, observed_at) in [
+        ("2.1.322", newer),
+        ("2.1.323", SystemTime::UNIX_EPOCH),
+        ("2.1.323", verified),
+    ] {
+        release.observe(version.into(), observed_at);
+        assert_eq!(release.version, "2.1.323");
+        assert_eq!(release.verified_at, Some(verified));
+        assert_eq!(release.checked_at, Some(checked));
+        assert_eq!(release.error(), Some("check failed"));
+    }
+
+    // 同一版本的更新核验可以恢复官方检查，读缓存失败由回读结果独立清除。
+    release.observe("2.1.323".into(), newer);
+    assert_eq!(release.verified_at, Some(newer));
+    assert_eq!(release.checked_at, Some(newer));
+    assert_eq!(release.error(), Some("read failed"));
+}
+
+#[test]
+fn only_automatic_presets_inherit_release_verification() {
+    let release = Release {
+        version: "2.1.323".into(),
+        verified_at: Some(SystemTime::UNIX_EPOCH),
+        checked_at: Some(SystemTime::UNIX_EPOCH),
+        check_error: None,
+        cache_error: None,
+    };
+    for (configuration, tracked) in [
+        (json!({"versionMode":"latest"}), true),
+        (json!({"versionMode":"stable"}), true),
+        (json!({"versionMode":"fixed","version":"2.1.310"}), false),
+        (json!({"mode":"follow"}), false),
+        (
+            json!({"mode":"custom","version":"2.1.311","userAgent":"claude-cli/2.1.311 (external, cli)"}),
+            false,
+        ),
+    ] {
+        let selection = Selection::parse(&object(&configuration)).unwrap();
+        let effective = Profiles::resolve_from(&release, selection);
+        assert_eq!(effective.verified_at.is_some(), tracked, "{configuration}");
+    }
+}

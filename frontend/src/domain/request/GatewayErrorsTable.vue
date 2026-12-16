@@ -12,7 +12,7 @@ import StatusText from '@/domain/shared/StatusText.vue'
 import { getDiagnosticsDownloadUrl, getOpsErrors } from '@/api/modules/usage'
 import type { UsageRangeQuery } from '@/api/modules/usage'
 import { useRemoteData } from '@/composables/useRemoteData'
-import { requestEnumLabel } from './requestColumns'
+import { requestAccountLabel, requestEnumLabel } from './requestColumns'
 import { t } from '@/i18n'
 import { fmtDateTime } from '@/utils/format'
 
@@ -54,7 +54,7 @@ const facts = computed(() => {
     { label: t('console.requests.upstreamStatus'), value: row.upstreamStatusCode == null ? null : String(row.upstreamStatusCode), mono: true },
     { label: t('console.portal.route'), value: row.route, mono: true },
     { label: t('console.requests.columns.key'), value: row.clientApiKeyName },
-    { label: t('console.requests.columns.account'), value: row.accountName ?? row.accountEmail },
+    { label: t('console.requests.columns.account'), value: requestAccountLabel(row) },
     { label: t('console.requests.columns.model'), value: row.model, mono: true },
     { label: t('console.requests.columns.ip'), value: row.clientIp, mono: true },
   ].filter(fact => fact.value) : []
@@ -73,7 +73,7 @@ const trace = computed(() => current.value ? [
     <template #cell-error="{ row }"><span class="ge__err"><b>{{ failure(row.failureClass) }}</b><span class="ge__msg" :title="row.message">{{ row.message }}</span></span></template>
     <template #cell-route="{ row }"><span class="mono muted" :title="row.route">{{ row.route }}</span></template>
     <template #cell-key="{ row }">{{ row.clientApiKeyName ?? '—' }}</template>
-    <template #cell-account="{ row }"><span :title="row.accountEmail ?? undefined">{{ row.accountName ?? row.accountEmail ?? '—' }}</span></template>
+    <template #cell-account="{ row }"><span :title="row.accountEmail?.trim() || undefined">{{ requestAccountLabel(row) ?? '—' }}</span></template>
     <template #empty><UEmpty :title="t('console.requests.gatewayErrorsEmpty')" /></template>
   </UTable>
 

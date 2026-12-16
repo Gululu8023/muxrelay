@@ -7,7 +7,7 @@ import ExpandColumns from '@/patterns/ExpandColumns.vue'
 import ExpandSection from '@/patterns/ExpandSection.vue'
 import QuotaWindows from './QuotaWindows.vue'
 import PlanTag from '@/domain/shared/PlanTag.vue'
-import { fmtCompact, fmtPercent } from '@/utils/format'
+import { fmtPercent } from '@/utils/format'
 import type { Account } from '@/api/modules/accounts'
 import { getAccountDetail, refreshAccountQuota } from '@/api/modules/accounts'
 import { useRemoteData } from '@/composables/useRemoteData'
@@ -86,20 +86,23 @@ const modelRows = computed(() => [...current.value.usage.models].sort((a,b) => (
           <li v-for="r in mix.rows" :key="r.key" :class="{ 'is-sub': r.sub }" :title="r.sub ?? undefined">
             <i :style="{ background: r.tone ?? 'transparent' }" />
             <span>{{ r.label }}</span>
-            <b class="mono"><UValue :value="r.value" :format="fmtCompact" :unknown-hint="t('console.account.ve48c55c27e')" /></b>
+            <b class="mono"><UValue :value="r.value" compact :unknown-hint="t('console.account.ve48c55c27e')" /></b>
             <span class="faint mono">{{ r.pct != null ? pctLabel(r.pct) : '' }}</span>
           </li>
         </ul>
       </ExpandSection>
 
-      <ExpandSection :title="t('console.account.ve40294c6cb')" :description="t('console.account.v64a34b938d', { value0: mix.total === null ? '—' : fmtCompact(mix.total) })" fixed>
+      <ExpandSection :title="t('console.account.ve40294c6cb')" fixed>
+        <template #description>
+          <i18n-t keypath="console.account.v64a34b938d" scope="global"><template #value0><UValue :value="mix.total" compact /></template></i18n-t>
+        </template>
         <!-- 列表行已带模型用量，详情加载期间沿用它；只有暂无数据时才显示骨架，避免已有数据闪成骨架 -->
         <UTable :columns="columns" :rows="modelRows" :loading="loading && !modelRows.length" :interactive="false" row-height="36px">
           <template #cell-model="{ row }"><span class="mono">{{ row.model }}</span></template>
           <template #cell-calls="{ row }"><span class="mono">{{ row.calls }}</span></template>
           <template #cell-successRate="{ row }"><span class="mono" :class="row.successRate !== null && row.successRate < 95 ? 'is-warn' : ''">{{ row.successRate === null ? '—' : fmtPercent(row.successRate, 0) }}</span></template>
-          <template #cell-tokens="{ row }"><span class="mono">{{ row.input === null ? '—' : fmtCompact(row.input) }} / {{ row.output === null ? '—' : fmtCompact(row.output) }}</span></template>
-          <template #cell-cache="{ row }"><UValue :value="row.cache" :format="fmtCompact" :unknown-hint="t('console.account.v0db23a12a7')" /></template>
+          <template #cell-tokens="{ row }"><span class="mono"><UValue :value="row.input" compact /> / <UValue :value="row.output" compact /></span></template>
+          <template #cell-cache="{ row }"><UValue :value="row.cache" compact :unknown-hint="t('console.account.v0db23a12a7')" /></template>
           <template #cell-costUsd="{ row }"><UValue :value="row.costUsd === null ? null : formatMoney(row.costUsd, 'USD')" :unknown-hint="t('common.vbf282059b8')" /></template>
           <template #empty><p class="ad__none faint">{{ t('console.account.ve9ae879887') }}</p></template>
         </UTable>

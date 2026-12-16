@@ -20,11 +20,13 @@ defineProps<{
   hue?: MetricHue
   value?: number | string | null
   format?: (v: number) => string
+  /** 数字按 K / M / B 缩写，悬停看精确值（见 UValue） */
+  compact?: boolean
   loading?: boolean
   unknownHint?: string
   delta?: StatDelta | null
-  /** 底部键值条：值的颜色按 tone 取语义色，未知值传 null 显示「—」 */
-  foot?: { label: string, value: string | null, tone?: 'ok' | 'warn' | 'danger' | 'info' }[]
+  /** 底部键值条：字符串原样展示，数字缩写并保留精确值；输入 / 输出分别传原值，未知传 null。 */
+  foot?: { label: string, value: string | number | null | [number | null, number | null], tone?: 'ok' | 'warn' | 'danger' | 'info' }[]
   /** 口径补充（如「N 条未计价，仅含已知部分」）：标签旁一个 ⓘ，悬停查看，不占版面 */
   note?: string
   /** 说明行：delta 行可带强调色 */
@@ -37,7 +39,7 @@ defineProps<{
     <div class="st__head"><UIconTile :icon="icon" :tone="tone ?? 'accent'" :hue="hue" /><span>{{ label }}</span><span v-if="note" class="st__note" role="img" :title="note" :aria-label="note"><Info :size="13" /></span></div>
     <div class="st__row">
       <div class="st__main">
-        <b class="st__v mono"><UValue :value="value" :format="format" :loading="loading" :unknown-hint="unknownHint" /></b>
+        <b class="st__v mono"><UValue :value="value" :format="format" :compact="compact" :loading="loading" :unknown-hint="unknownHint" /></b>
         <span v-if="delta && value != null && !loading" class="st__d" :class="`is-${delta.tone ?? 'neutral'}`" :title="delta.hint">
           <ArrowUp v-if="delta.dir === 'up'" :size="14" /><ArrowDown v-else-if="delta.dir === 'down'" :size="14" /><Minus v-else :size="14" />
           <small class="mono">{{ delta.text }}</small>
@@ -47,7 +49,10 @@ defineProps<{
     </div>
     <div v-for="(l, i) in lines" :key="i" class="st__l" :class="l.tone ? `is-${l.tone}` : ''">{{ l.text }}</div>
     <div v-if="foot?.length" class="st__foot">
-      <span v-for="f in foot" :key="f.label"><em>{{ f.label }}</em><b class="mono" :class="f.tone ? `is-${f.tone}` : ''">{{ f.value ?? '—' }}</b></span>
+      <span v-for="f in foot" :key="f.label"><em>{{ f.label }}</em><b class="mono" :class="f.tone ? `is-${f.tone}` : ''">
+        <template v-if="Array.isArray(f.value)"><UValue :value="f.value[0] ?? '—'" compact /> / <UValue :value="f.value[1] ?? '—'" compact /></template>
+        <UValue v-else :value="f.value ?? '—'" compact />
+      </b></span>
     </div>
   </div>
 </template>
@@ -70,7 +75,7 @@ defineProps<{
 .st__l.is-warn { color: var(--warn); }
 .st__l.is-danger { color: var(--danger); }
 .st__foot { display: flex; justify-content: space-between; gap: var(--space-3); margin-top: auto; padding: 6px 10px; background: var(--surface-2); border-radius: var(--radius-md); font-size: var(--text-xs); }
-.st__foot span { display: inline-flex; gap: 8px; align-items: baseline; min-width: 0; }
+.st__foot > span { display: inline-flex; gap: 8px; align-items: baseline; min-width: 0; }
 .st__foot em { font-style: normal; color: var(--text-3); white-space: nowrap; }
 .st__foot b { font-weight: 600; color: var(--text-2); }
 .st__foot b.is-ok { color: var(--ok); }

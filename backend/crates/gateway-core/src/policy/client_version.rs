@@ -14,6 +14,25 @@ pub enum CodexClientKind {
 }
 
 impl CodexClientKind {
+    /// 版本门禁与跟随请求共用完整产品名，避免把任意 SDK 的版本当作 Codex Core 版本。
+    #[must_use]
+    pub fn is_core_product(name: &str) -> bool {
+        [
+            "codex_cli_rs",
+            "codex-cli",
+            "codex-tui",
+            "codex_exec",
+            "codex_vscode",
+            "codex_sdk_ts",
+            "codex_python_sdk",
+            "codex-app-server",
+            "codex-app-server-sdk",
+            "codex_mcp_server",
+        ]
+        .iter()
+        .any(|known| name.eq_ignore_ascii_case(known))
+    }
+
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {

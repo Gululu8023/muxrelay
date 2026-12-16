@@ -341,6 +341,15 @@ pub trait ProviderAdmin: Send + Sync {
         Ok(None)
     }
 
+    /// 只解释分页快照中的公开字段，不发起逐账号查询；不可用或不合法的配置按行省略。
+    fn listed_account_configuration(
+        &self,
+        _authentication_kind: &str,
+        _fields: ProviderDocument,
+    ) -> Option<ProviderDocument> {
+        None
+    }
+
     async fn quota(
         &self,
         request: ProviderQuotaRequest,

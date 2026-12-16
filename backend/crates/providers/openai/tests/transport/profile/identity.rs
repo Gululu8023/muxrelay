@@ -108,6 +108,7 @@ fn raw_identity_rejects_injection_conflicting_headers_and_unknown_modes() {
         json!({"mode":"custom","userAgent":"custom","originator":"agent\r\nx-injected: yes","codexVersion":"0.156.1"}),
         json!({"mode":"custom","userAgent":"custom","originator":"agent","codexVersion":"latest"}),
         json!({"mode":"custom","userAgent":"codex-tui/0.156.1","extraHeader":"anything"}),
+        json!({"mode":"follow","userAgent":"codex-tui/0.156.1"}),
         json!({"mode":"unknown","client":"cli","platform":"linux","versionMode":"latest"}),
         json!({"mode":null,"client":"cli","platform":"linux","versionMode":"latest"}),
     ] {
@@ -116,6 +117,28 @@ fn raw_identity_rejects_injection_conflicting_headers_and_unknown_modes() {
             "{configuration}"
         );
     }
+}
+
+#[test]
+fn preview_rejects_conflicting_native_versions_and_platforms_but_accepts_linux_distributions() {
+    let state = CodexWireProfileState::new(CodexWireProfile::default());
+    for configuration in [
+        json!({"mode":"custom","userAgent":"codex_cli_rs/0.156.1 (codex_exec; 0.155.0)"}),
+        json!({"client":"cli","platform":"linux","versionMode":"latest","osType":"windows"}),
+    ] {
+        let selection = document(configuration);
+        // 保存前拒绝矛盾的新配置，运行中的既有选择仍能解析。
+        RequestProfileSelection::parse(&selection)
+            .unwrap()
+            .resolve(&state)
+            .unwrap();
+        assert!(state.preview_selection(&selection).is_err());
+    }
+    let distribution = document(json!({
+        "client":"cli","platform":"linux","versionMode":"latest","osType":"Alpine Linux"
+    }));
+    let preview = state.preview_selection(&distribution).unwrap();
+    assert_eq!(preview.expose_to_provider()["osType"], "Alpine Linux");
 }
 
 #[test]

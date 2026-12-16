@@ -335,8 +335,32 @@ impl ProviderAdmin for OpenAiAdminProvider {
         use crate::transport::profile::identity::RequestProfileSelection;
         use crate::transport::profile::selection::{ClientKind, ClientPlatform, VersionMode};
         let selection = RequestProfileSelection::parse(configuration).ok()?;
+        // 跟随请求没有固定身份，概览不得把后台服务使用的基线显示为客户端实际版本。
+        if selection.follows_client() {
+            return Some(DashboardWireProfile {
+                provider: self.provider_kind.as_str().to_owned(),
+                product: "Codex".to_owned(),
+                version: "—".to_owned(),
+                build: None,
+                user_agent: "—".to_owned(),
+                target: DashboardWireTarget {
+                    os_type: "—".to_owned(),
+                    os_version: "—".to_owned(),
+                    arch: "—".to_owned(),
+                    terminal: "—".to_owned(),
+                },
+                attributes: vec![DashboardWireAttribute {
+                    key: "client_mode".to_owned(),
+                    value: "follow".to_owned(),
+                }],
+                verified_at: None,
+                release: None,
+            });
+        }
         let profile = selection.resolve(&self.profile).ok()?;
-        let custom = selection.version_mode() == VersionMode::Fixed;
+        let custom = selection
+            .preset()
+            .is_none_or(|preset| preset.version_mode == VersionMode::Fixed);
         let release = selection.preset().and_then(|selection| {
             let (checked_at, error) = self.profile.client_release_status(
                 selection.client,
@@ -698,22 +722,43 @@ impl ProviderAdmin for OpenAiAdminProvider {
                 map_credential_admin_error(CodexCredentialAdminError::InvalidCredential)
                     .with_source(source)
             })?;
-        let value = match data {
+        let (transport, base_url) = match data {
             crate::credential::CodexCredentialData::ApiKey(data) => {
-                serde_json::to_value(data.configuration())
-                    .map_err(|_| provider_admin_error(ProviderAdminErrorKind::Internal))?
+                (data.transport, Some(data.base_url))
             }
-            crate::credential::CodexCredentialData::OAuth(data) => {
-                serde_json::json!({"transport": data.transport})
-            }
+            crate::credential::CodexCredentialData::OAuth(data) => (data.transport, None),
         };
-        let object = value
-            .as_object()
-            .cloned()
-            .ok_or_else(|| provider_admin_error(ProviderAdminErrorKind::Internal))?;
-        Ok(Some(ProviderDocument::new(
-            gateway_core::account::OpaqueProviderData::new(object),
-        )))
+        Ok(Some(public_account_configuration(transport, base_url)))
+    }
+
+    fn listed_account_configuration(
+        &self,
+        authentication_kind: &str,
+        fields: ProviderDocument,
+    ) -> Option<ProviderDocument> {
+        use crate::credential::{ApiKeyConfiguration, ResponsesTransport};
+
+        let mut fields = fields.into_provider_data().into_inner();
+        let (transport, base_url) = match authentication_kind {
+            crate::credential::CODEX_AUTHENTICATION_KIND_API_KEY => {
+                let config: ApiKeyConfiguration =
+                    serde_json::from_value(Value::Object(fields)).ok()?;
+                if !config.validate() {
+                    return None;
+                }
+                (config.transport, Some(config.base_url))
+            }
+            crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH => {
+                // OAuth 的默认策略在持久化时省略；未知值不能按默认值回写。
+                let transport = match fields.remove("transport") {
+                    Some(value) => serde_json::from_value(value).ok()?,
+                    None => ResponsesTransport::oauth_default(),
+                };
+                (transport, None)
+            }
+            _ => return None,
+        };
+        Some(public_account_configuration(transport, base_url))
     }
 
     async fn quota(
@@ -1186,6 +1231,19 @@ fn dashboard_desktop_release(
         signature_present: latest.as_ref().map(|release| release.signature_present),
         error: snapshot.last_error,
     }
+}
+
+// 详情和目录共用输出白名单，不把原始凭据或未经解释的投影直接返回给管理端。
+fn public_account_configuration(
+    transport: crate::credential::ResponsesTransport,
+    base_url: Option<String>,
+) -> ProviderDocument {
+    let mut fields = Map::new();
+    fields.insert("transport".to_owned(), serde_json::json!(transport));
+    if let Some(url) = base_url {
+        fields.insert("base_url".to_owned(), Value::String(url));
+    }
+    ProviderDocument::new(OpaqueProviderData::new(fields))
 }
 
 fn account_matches_record(account: &ProviderAccount, record: &AccountRecord) -> bool {

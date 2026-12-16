@@ -5,7 +5,7 @@ import { UEmpty, UIconTile, UProgress, UValue } from '@/ui'
 import type { Tone } from '@/ui'
 import type { DashboardCapacityInfo, DashboardPoolSummary, DashboardPoolAccount, DashboardModelRank } from '@/api/modules/dashboard'
 import ProviderMark from '@/domain/shared/ProviderMark.vue'
-import { fmtCompact, fmtPercent } from '@/utils/format'
+import { fmtPercent } from '@/utils/format'
 import { formatUsd, t } from '@/i18n'
 import AccountPoolGrid from './AccountPoolGrid.vue'
 const props = defineProps<{ pool?: DashboardPoolSummary, capacity?: DashboardCapacityInfo, strategy?: string, models: DashboardModelRank[], accounts: DashboardPoolAccount[], loading?: boolean }>()
@@ -44,8 +44,8 @@ const full = computed(() => pct.value !== null && pct.value >= 100)
             <b class="mono" :title="r.model">{{ r.model }}</b>
             <span class="pc__share"><i :style="{ width: `${r.share}%` }" /></span>
           </div>
-          <div class="pc__val"><b class="mono">{{ fmtCompact(r.calls) }}</b><small class="faint">{{ fmtPercent(r.share, 0) }}</small></div>
-          <div class="pc__val"><b class="mono">{{ r.tokens == null ? '—' : fmtCompact(r.tokens) }}</b><small class="faint">Token</small></div>
+          <div class="pc__val"><b class="mono"><UValue :value="r.calls" compact /></b><small class="faint">{{ fmtPercent(r.share, 0) }}</small></div>
+          <div class="pc__val"><b class="mono"><UValue :value="r.tokens" compact /></b><small class="faint">Token</small></div>
           <div class="pc__val"><b class="mono" :title="formatUsd(r.cost, 'exact')"><UValue :value="r.cost === null ? null : formatUsd(r.cost)" :unknown-hint="t('console.dashboard.ve9d317d523')" /></b><small class="faint">{{ t('console.dashboard.tabs.cost') }}</small></div>
         </li>
       </ol>

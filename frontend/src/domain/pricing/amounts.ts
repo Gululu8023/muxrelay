@@ -9,3 +9,8 @@ export function scaledDecimal(value: string, max: bigint): bigint | null {
   return scaled <= max ? scaled : null
 }
 export const multiplierBps = (value: string) => { const scaled = scaledDecimal(value, 1000000n); return scaled === null ? null : Number(scaled) }
+/** 基点倍率按整数换算成十进制文本，保留全部 4 位有效小数并去掉末尾 0；通用数字格式默认只留 3 位，会把 1.0001 显示成 1。 */
+export function formatMultiplier(bps: number) {
+  const fraction = String(bps % 10000).padStart(4, '0').replace(/0+$/, '')
+  return String(Math.trunc(bps / 10000)) + (fraction ? '.' + fraction : '')
+}

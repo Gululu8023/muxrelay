@@ -9,6 +9,7 @@ pub(crate) struct AdminAccountPageRows {
     pub(crate) config_revision: AdminRevision,
     pub(crate) default_concurrency: u64,
     pub(crate) accounts: Vec<ProviderAccountSummary>,
+    pub(crate) credential_configurations: BTreeMap<String, ProviderDocument>,
     pub(crate) total: u64,
     pub(crate) summary: AccountSummary,
     pub(crate) recent: BTreeMap<String, gateway_admin::model::accounts::AccountRecentUsage>,
@@ -146,6 +147,17 @@ pub(crate) async fn load_admin_account_page(
                 a.credential_state, a.quota_access_state, a.quota_evidence,
                 a.quota_observed_at, a.quota_access_observed_at, a.quota_reset_at, a.quota_limit_window_minutes, a.last_error_reason,
                 a.last_error_message, a.credential_observed_at, a.created_at, a.updated_at,
+                -- 只投影当前页公开的字符串字段；显式 null 或异常类型不能当作缺省传输策略。
+                case when a.provider_kind = 'openai' and a.authentication_kind in ('oauth', 'api_key')
+                      and (not (a.provider_credentials_json ? 'transport')
+                           or jsonb_typeof(a.provider_credentials_json->'transport') = 'string')
+                      and (a.authentication_kind = 'oauth'
+                           or jsonb_typeof(a.provider_credentials_json->'base_url') = 'string')
+                     then jsonb_strip_nulls(jsonb_build_object(
+                       'transport', a.provider_credentials_json->'transport',
+                       'base_url', case when a.authentication_kind = 'api_key'
+                                        then a.provider_credentials_json->'base_url' end
+                     )) end as credential_configuration,
                 filtered_total.filtered_total,
                 global_summary.summary_total, global_summary.summary_normal, global_summary.summary_exhausting, global_summary.summary_exhausting_unknown,
                 global_summary.summary_quota_paused, global_summary.summary_quota_exhausted, global_summary.summary_rate_limited,
@@ -278,6 +290,7 @@ pub(crate) async fn load_admin_account_page(
         disabled: unsigned_metadata(metadata, "summary_disabled")?,
         error: unsigned_metadata(metadata, "summary_error")?,
     };
+    let mut credential_configurations = BTreeMap::new();
     let accounts = rows
         .into_iter()
         .filter_map(|row| {
@@ -286,7 +299,18 @@ pub(crate) async fn load_admin_account_page(
                 .flatten()
                 .map(|_| row)
         })
-        .map(account_summary_from_row)
+        .map(|row| {
+            let configuration: Option<sqlx::types::Json<_>> =
+                get(&row, "credential_configuration")?;
+            let summary = account_summary_from_row(row)?;
+            if let Some(sqlx::types::Json(fields)) = configuration {
+                credential_configurations.insert(
+                    summary.id.clone(),
+                    ProviderDocument::new(OpaqueProviderData::new(fields)),
+                );
+            }
+            Ok(summary)
+        })
         .collect::<StoreResult<Vec<_>>>()
         .map_err(|error| admin_store_error(ENTITY, error))?;
     Ok(AdminAccountPageRows {
@@ -295,6 +319,7 @@ pub(crate) async fn load_admin_account_page(
         config_revision,
         default_concurrency,
         accounts,
+        credential_configurations,
         total,
         summary,
         recent,

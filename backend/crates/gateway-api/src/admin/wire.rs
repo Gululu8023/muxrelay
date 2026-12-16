@@ -88,8 +88,12 @@ impl AdminErrorCode {
     pub const FORBIDDEN: Self = Self(40301);
     /// 资源不存在
     pub const NOT_FOUND: Self = Self(40401);
-    /// 配置 revision 或资源状态冲突
+    /// 资源状态冲突或未细分的冲突
     pub const CONFLICT: Self = Self(40901);
+    /// 提交的资源版本已过期
+    pub const STALE_REVISION: Self = Self(40902);
+    /// 资源名称已存在
+    pub const DUPLICATE_NAME: Self = Self(40903);
     /// 登录尝试过多
     pub const TOO_MANY_LOGIN_ATTEMPTS: Self = Self(42901);
     /// 管理操作请求过于频繁
@@ -342,14 +346,21 @@ impl AdminError {
 
 /// 把管理用例的稳定错误分类映射到既有 HTTP 错误 contract
 pub(crate) fn map_admin_service_error(error: gateway_admin::model::AdminError) -> AdminError {
-    use gateway_admin::model::AdminErrorKind;
+    use gateway_admin::model::{AdminConflictReason, AdminErrorKind};
 
     let mut response = match error.kind() {
         AdminErrorKind::Invalid => AdminError::bad_request(error.message()),
         AdminErrorKind::Forbidden => AdminError::forbidden(),
         AdminErrorKind::Unauthorized => AdminError::session_required(),
         AdminErrorKind::NotFound => AdminError::not_found(error.message()),
-        AdminErrorKind::Conflict => AdminError::conflict(error.message()),
+        AdminErrorKind::Conflict => {
+            let code = match error.conflict_reason() {
+                Some(AdminConflictReason::StaleRevision) => AdminErrorCode::STALE_REVISION,
+                Some(AdminConflictReason::DuplicateName) => AdminErrorCode::DUPLICATE_NAME,
+                None => AdminErrorCode::CONFLICT,
+            };
+            AdminError::new(StatusCode::CONFLICT, code, error.message())
+        }
         AdminErrorKind::RateLimited => AdminError::rate_limited(),
         AdminErrorKind::BadGateway => AdminError::bad_gateway(),
         AdminErrorKind::UpstreamResultUnknown => AdminError::upstream_result_unknown(),

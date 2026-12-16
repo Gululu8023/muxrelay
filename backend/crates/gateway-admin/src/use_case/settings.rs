@@ -14,7 +14,7 @@ use crate::{
             RuntimeSettings,
         },
     },
-    ports::store::SettingsStore,
+    ports::store::{AdminStoreErrorKind, SettingsStore},
 };
 
 use super::{map_store_error, publish_committed};
@@ -30,7 +30,7 @@ pub trait SettingsService: Send + Sync {
     ) -> Result<RuntimeSettings, AdminError> {
         let mut current = self.load().await?;
         if current.config_revision != expected_revision {
-            return Err(AdminError::conflict(
+            return Err(AdminError::stale_revision(
                 "运行设置已更改，请保留草稿并重新读取版本",
             ));
         }
@@ -469,14 +469,13 @@ impl SettingsService for DefaultSettingsService {
             .replace_runtime_settings(command, context)
             .await
             .map_err(|error| {
-                if matches!(
-                    error.kind(),
-                    crate::ports::store::AdminStoreErrorKind::Conflict
-                        | crate::ports::store::AdminStoreErrorKind::StaleRevision
-                ) {
-                    AdminError::conflict("运行设置已变更，请刷新核对后提交")
-                } else {
-                    map_store_error(error, "runtime settings")
+                const CONFLICT_MESSAGE: &str = "运行设置已变更，请刷新核对后提交";
+                match error.kind() {
+                    AdminStoreErrorKind::StaleRevision => {
+                        AdminError::stale_revision(CONFLICT_MESSAGE)
+                    }
+                    AdminStoreErrorKind::Conflict => AdminError::conflict(CONFLICT_MESSAGE),
+                    _ => map_store_error(error, "runtime settings"),
                 }
             })?;
         publish_committed(self.snapshot.as_ref(), settings.config_revision).await?;

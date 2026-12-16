@@ -326,6 +326,21 @@ impl CodexWireProfileState {
         &self,
         selection: &ClientProfileSelection,
     ) -> Result<OpaqueProviderData, ClientProfileError> {
+        // 管理端预览与保存共用此入口。只核对明确的系统名称，保留发行版自定义值，
+        // 不从终端名称反推操作系统，也不影响已建立会话的身份解析。
+        if let Some(os) = selection.os_type.as_deref()
+            && [
+                ClientPlatform::Macos,
+                ClientPlatform::Linux,
+                ClientPlatform::Windows,
+            ]
+            .into_iter()
+            .any(|platform| {
+                platform != selection.platform && os.eq_ignore_ascii_case(platform.os_type())
+            })
+        {
+            return Err(ClientProfileError::Invalid);
+        }
         let profile = selection.resolve(self)?;
         let status = self.client_release_status(
             selection.client,

@@ -150,7 +150,7 @@ async function submit() {
           </UField>
           <UField :label="t('console.account.v44c5959863')" :error="concurrencyError"><UInput v-model="concurrency" type="number" :placeholder="t('console.account.vd60669bb26')" :aria-label="t('console.account.v44c5959863')" mono /></UField>
           <UField :label="t('console.account.weight')" required :error="weightError" :hint="t('console.account.weightHint')"><UInput v-model="weight" type="number" :aria-label="t('console.account.weight')" mono /></UField>
-          <UField :label="t('console.account.proxy')"><DirectorySelect v-model="proxyId" kind="proxies" empty-value="" :empty-label="t('console.account.defaultProxy')" :label="t('console.account.proxy')" /></UField>
+          <UField :label="t('console.account.proxy')"><DirectorySelect v-model="proxyId" kind="proxies" enabled-only empty-value="" :empty-label="t('console.account.defaultProxy')" :label="t('console.account.proxy')" /></UField>
           <UField :label="t('console.account.vb979acb7c7')">
             <div class="ac__switch"><USwitch v-model="scheduling" :label="t('console.account.v81aa81c9cf')" /><span class="faint">{{ scheduling ? t('console.account.v81aa81c9cf') : t('console.account.v95582176c6') }}</span></div>
           </UField>

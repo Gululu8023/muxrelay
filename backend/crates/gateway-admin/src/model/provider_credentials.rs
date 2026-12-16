@@ -1005,6 +1005,25 @@ pub struct ProviderResetCredit {
     pub clears: Vec<String>,
 }
 
+impl ProviderResetCredit {
+    /// 库存展示与消费前复核使用同一判定。Claude 解析时强制读取剩余次数，
+    /// 计次权益还须明确允许使用、有作用窗口且未到期。Codex 单卡允许没有到期时间。
+    pub fn can_consume_at(&self, now: DateTime<Utc>) -> bool {
+        if self.status.as_deref() != Some("available") {
+            return false;
+        }
+        match self.remaining {
+            Some(remaining) => {
+                remaining > 0
+                    && self.usable_now == Some(true)
+                    && !self.clears.is_empty()
+                    && self.expires_at.is_some_and(|end| end > now)
+            }
+            None => self.usable_now != Some(false) && self.expires_at.is_none_or(|end| end > now),
+        }
+    }
+}
+
 /// Provider 主动额度重置卡列表
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderResetCredits {
@@ -1233,6 +1252,8 @@ impl fmt::Debug for ProviderExport {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AccountDirectoryItem {
     pub account: AccountRecord,
+    /// 由 Provider 校验的公开连接设置，不包含凭据正文。
+    pub credential_configuration: Option<ProviderDocument>,
     pub subscription: Option<ProviderSubscription>,
     pub recent: Option<super::accounts::AccountRecentUsage>,
     pub capacity: super::accounts::AccountCapacity,

@@ -579,17 +579,18 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
                 &command.account_ids,
             )
             .await?;
-            delete_provider_accounts_in_transaction(
-                &mut transaction,
-                &command.scope,
-                &command.account_ids,
-            )
-            .await?;
+            // 删除前从已锁定的账号行读取展示名称，名称为空时只在展示字段使用邮箱。删除失败时审计一并回滚。
             super::super::admin_security_audit::append_safe_audits(
                 &mut transaction,
                 command.audit,
                 before,
                 revision,
+            )
+            .await?;
+            delete_provider_accounts_in_transaction(
+                &mut transaction,
+                &command.scope,
+                &command.account_ids,
             )
             .await?;
             Ok(revision)
@@ -924,7 +925,7 @@ pub(crate) async fn update_provider_accounts_scheduling_in_transaction(
 ) -> StoreResult<()> {
     let (proxy_id, proxy) = match outbound_proxy {
         Some(selection) => {
-            super::super::proxies::resolve_proxy_selection(transaction, selection).await?
+            super::super::proxies::resolve_proxy_selection(transaction, selection, false).await?
         }
         None => (None, None),
     };
@@ -1090,6 +1091,7 @@ pub(super) async fn import_provider_accounts_in_transaction(
         let (_, current) = super::super::proxies::resolve_proxy_selection(
             transaction,
             &gateway_admin::model::proxies::AccountProxySelection::Saved(binding.id.clone()),
+            true,
         )
         .await?;
         if current.as_ref() != Some(&binding.proxy) {

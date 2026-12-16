@@ -13,6 +13,11 @@ export function requestColumns(): TableColumn[] {
   }))
 }
 export type RequestSort = UsageSort
+// 历史记录只使用请求快照。OAuth 列表优先展示完整邮箱，详情与逐次尝试优先展示名称。
+export function requestAccountLabel(row: { accountName: string | null, accountEmail: string | null, accountId?: string | null }, preferEmail = false) {
+  const name = row.accountName?.trim(), email = row.accountEmail?.trim()
+  return (preferEmail ? email || name : name || email) || row.accountId || undefined
+}
 // 只认调度器明确记录的本地账号池错误；429 和缺少 accountId 都不能证明账号池耗尽。
 export function accountPoolFailure(record: Pick<UsageListRecord, 'errorKind'> | null | undefined) {
   if (record?.errorKind === 'account_pool_quota_exhausted') return 'quota'

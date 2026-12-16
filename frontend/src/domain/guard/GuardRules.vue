@@ -34,6 +34,8 @@ const { data, loading, error, refresh } = useRemoteData(async signal => {
   if (!signal.aborted) needsCheck.value = false
   return value
 }, { cache: 'guard.rules', key: () => JSON.stringify([searchQuery.value, category.value, source.value, page.value, pageSize.value]) })
+// 版本已变或结果未知时自动读取最新规则状态；读取成功即解除锁定，开关显示最新状态，由操作者核对后决定是否重新操作，不自动重发
+watch(needsCheck, value => { if (value) refresh() })
 // 命中统计与概览同为近 24 小时；统计失败不影响规则目录本身。
 const { data: stats } = useRemoteData(signal => { void state.asOf.value; return getGuardRuleStats({ protocol: state.query.value.protocol }, { signal, silent: true }) }, { cache: 'guard.ruleStats', key: () => state.query.value.protocol })
 const statsById = computed(() => new Map((stats.value?.items ?? []).map(item => [item.ruleId, item])))
@@ -68,7 +70,7 @@ async function editMetadata(row: GuardPolicy['rules'][number]) {
 </script>
 <template><div class="rules">
   <UNotice v-if="error || actionError || toggleError" tone="danger">{{ error || actionError || toggleError }}</UNotice>
-  <UNotice v-if="needsCheck" tone="warn">{{ t('console.guard.recheckOperation') }} <UButton :loading="loading" @click="refresh">{{ t('console.group.checkLatest') }}</UButton></UNotice>
+  <UNotice v-if="needsCheck || toggleError" tone="warn">{{ t(needsCheck ? (loading ? 'console.reconcile.reading' : 'console.guard.recheckOperation') : 'console.guard.recheckDone') }}<template v-if="needsCheck && !loading" #actions><UButton size="sm" @click="refresh">{{ t('console.reconcile.retry') }}</UButton></template></UNotice>
   <ListPanel><template #toolbar><ListToolbar><template #filters>
     <UInput v-model="search" @keydown.enter="submitSearch" :placeholder="t('console.guard.ruleSearch')" :aria-label="t('console.guard.ruleSearch')" clearable><template #icon><Search :size="14" /></template></UInput>
     <USelect v-model="source" :options="['', 'builtin', 'custom'].map(value => ({ value, label: t('console.guard.ruleSource.' + (value || 'all')) }))" :aria-label="t('console.guard.ruleFields.source')" />

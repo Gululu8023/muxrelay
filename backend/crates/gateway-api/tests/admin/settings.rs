@@ -1316,6 +1316,7 @@ async fn settings_update_rejects_a_stale_version_without_replacing_the_saved_val
         .await
         .unwrap();
     assert_eq!(conflict.status(), StatusCode::CONFLICT);
+    assert_eq!(response_json(conflict).await["code"], 40902);
     let current = router
         .clone()
         .oneshot(request(Method::GET, "/api/admin/settings", None))

@@ -147,7 +147,7 @@ interface ProxyMutation extends ProxyMutationResponse {
   record: OutboundProxyRecord
 }
 
-export function getProxyOptions(data: { page: number, pageSize: number, search?: string }, options: RequestOptions = {}) {
+export function getProxyOptions(data: { page: number, pageSize: number, search?: string, enabled?: boolean }, options: RequestOptions = {}) {
   return request<{ items: Pick<OutboundProxyRecord, 'id' | 'name' | 'enabled'>[], page: ProxyPage['page'] }>({ url: '/api/admin/proxies/options', params: data, ...options })
 }
 

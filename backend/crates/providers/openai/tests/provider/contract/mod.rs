@@ -174,6 +174,101 @@ async fn invalid_request_profile_preserves_diagnostic_before_any_upstream_send()
 }
 
 #[tokio::test]
+async fn follow_profile_freezes_native_headers_and_keeps_desktop_and_core_versions_separate() {
+    use gateway_core::engine::request_context::RequestHeader;
+    use provider_openai::transport::headers::build_codex_model_headers;
+    use provider_openai::transport::profile::selection::ClientKind;
+
+    let provider = provider(&Arc::new(MemoryAccountStore::default()));
+    let seed = "3b11bc82-c666-417d-b9ff-2a34fd040385";
+    let configuration = OpaqueProviderData::new(
+        json!({"mode":"follow", "installationSeed":seed})
+            .as_object()
+            .unwrap()
+            .clone(),
+    );
+    let resolve = |headers: Option<&[RequestHeader]>| {
+        let document = provider
+            .resolve_request_profile_with_headers(&configuration, headers)
+            .unwrap();
+        serde_json::from_value::<CodexWireProfile>(Value::Object(document.into_inner())).unwrap()
+    };
+    let agent = "codex_cli_rs/0.156.1 (Linux 6.8.0; x86_64) unknown (Codex Desktop; 26.917.62051)";
+    let desktop = resolve(Some(&[
+        RequestHeader::new("User-Agent", Bytes::from_static(agent.as_bytes())),
+        RequestHeader::new("Originator", Bytes::from_static(b"Codex Desktop")),
+        RequestHeader::new("version", Bytes::from_static(b"26.917.62051")),
+        RequestHeader::new(
+            "x-openai-account-routing-override",
+            Bytes::from_static(b"client"),
+        ),
+    ]));
+    assert_eq!(desktop.client_kind, ClientKind::Desktop);
+    assert_eq!(desktop.desktop_version, "26.917.62051");
+    assert_eq!(desktop.installation_seed.as_deref(), Some(seed));
+    let outbound = build_codex_model_headers(&desktop, "Bearer fixture", None).unwrap();
+    assert_eq!(outbound["user-agent"], agent);
+    assert_eq!(outbound["originator"], "Codex Desktop");
+    assert_eq!(outbound["version"], "0.156.1");
+    assert!(!outbound.contains_key("x-openai-account-routing-override"));
+
+    let cli = resolve(Some(&[RequestHeader::new(
+        "user-agent",
+        Bytes::from_static(b"codex_vscode/0.157.0"),
+    )]));
+    assert_eq!(cli.client_kind, ClientKind::Cli);
+    assert_eq!(cli.originator, "codex_vscode");
+    assert_eq!(cli.codex_version, "0.157.0");
+    assert!(cli.desktop_version.is_empty());
+    // 无客户端的管理探测只使用部署基线，不能借用前一个请求的身份。
+    let probe = resolve(None);
+    assert_eq!(probe.user_agent(), wire_profile().snapshot().user_agent());
+    assert!(probe.exact_user_agent.is_none());
+}
+
+#[tokio::test]
+async fn follow_profile_rejects_missing_duplicate_and_conflicting_identity_before_send() {
+    use gateway_core::engine::request_context::RequestHeader;
+
+    let provider = provider(&Arc::new(MemoryAccountStore::default()));
+    let configuration = OpaqueProviderData::new(Map::from_iter([("mode".into(), json!("follow"))]));
+    let agent = RequestHeader::new("user-agent", Bytes::from_static(b"codex_cli_rs/0.156.1"));
+    for headers in [
+        vec![],
+        vec![RequestHeader::new(
+            "user-agent",
+            Bytes::from_static(b"other/0.156.1"),
+        )],
+        vec![
+            agent.clone(),
+            RequestHeader::new("User-Agent", agent.value().clone()),
+        ],
+        vec![
+            agent.clone(),
+            RequestHeader::new("originator", Bytes::from_static(b"codex_exec")),
+        ],
+        vec![
+            agent.clone(),
+            RequestHeader::new("version", Bytes::from_static(b"0.155.0")),
+        ],
+        vec![
+            agent,
+            RequestHeader::new("version", Bytes::from_static(b"\xff")),
+        ],
+        vec![RequestHeader::new(
+            "user-agent",
+            Bytes::from_static(b"codex_cli_rs/0.156.1 (codex-tui; 0.155.0) (remote)"),
+        )],
+    ] {
+        let error = provider
+            .resolve_request_profile_with_headers(&configuration, Some(&headers))
+            .unwrap_err();
+        assert_eq!(error.kind(), ProviderErrorKind::InvalidRequest);
+        assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+    }
+}
+
+#[tokio::test]
 async fn responses_bill_sent_model_and_preserve_returned_model() {
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_provider_contract").await;

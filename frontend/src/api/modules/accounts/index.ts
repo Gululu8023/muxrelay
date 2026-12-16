@@ -57,10 +57,12 @@ export type {
 
 export {
   accountProfileAvatarUrl,
+  getAccountLocalActivity,
   getAccountPersonalInfo,
 } from './personal-info'
 
 export type {
+  AccountLocalActivity,
   AccountPersonalInfoResponse,
   AccountProfileActivityInsights,
   AccountProfileDailyUsage,

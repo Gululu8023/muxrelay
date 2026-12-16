@@ -16,6 +16,8 @@ import PageHeader from '@/layout/PageHeader.vue'
 import BulkBar from '@/patterns/BulkBar.vue'
 import ListPanel from '@/patterns/ListPanel.vue'
 import ListToolbar from '@/patterns/ListToolbar.vue'
+import ReconcilePanel from '@/patterns/ReconcilePanel.vue'
+import ConfigComparison from '@/patterns/ConfigComparison.vue'
 import { locationText as formatLocation } from '@/domain/proxy/locationText'
 import EgressProbeDialog from '@/domain/proxy/EgressProbeDialog.vue'
 import { useColumnVisibility } from '@/composables/useColumnVisibility'
@@ -75,12 +77,17 @@ const enabledOptions = computed(() => [{ label: t('console.proxy.enabledAll'), v
 const testOptions = computed(() => [{ label: t('console.proxy.testAll'), value: 'all' }, { label: t('console.proxy.testOk'), value: 'succeeded' }, { label: t('console.proxy.testFailed'), value: 'failed' }, { label: t('console.proxy.untested'), value: 'untested' }])
 const form = ref<{ open: boolean, proxy: OutboundProxyRecord | null }>({ open: false, proxy: null })
 const linked = ref<OutboundProxyRecord | null>(null)
-const action = ref<{ kind: 'delete' | 'toggle', proxy: OutboundProxyRecord, enabled: boolean } | null>(null)
+// original 为确认时看到的代理；冲突或结果未知后 proxy 换成最新版本，核对时两者对比
+const action = ref<{ kind: 'delete' | 'toggle', proxy: OutboundProxyRecord, original: OutboundProxyRecord, enabled: boolean } | null>(null)
 const egressOpen = ref(false)
 // 按操作的目标状态（action.enabled）命名，核对最新数据后 proxy 可能被替换，不能用其当前状态推断
 const actionTitle = computed(() => t(action.value?.kind === 'delete' ? 'console.delete' : action.value?.enabled ? 'console.proxy.enableTitle' : 'console.proxy.disableTitle'))
-const saving = ref(false), actionBlocked = ref(false), actionChecked = ref(false), actionMissing = ref(false)
+const saving = ref(false), actionBlocked = ref(false), actionChecked = ref(false), actionMissing = ref(false), actionIssue = ref<'conflict' | 'unknown'>('conflict')
 const actionError = ref('')
+// 最新版本已是目标结果（已删除或已是目标启停状态）时无需再操作，只需关闭并刷新列表
+const actionSettled = computed(() => !!action.value && (action.value.kind === 'delete' ? actionMissing.value : actionChecked.value && action.value.proxy.enabled === action.value.enabled))
+const proxyView = (proxy: OutboundProxyRecord) => ({ name: proxy.name, endpoint: proxy.endpoint, enabled: proxy.enabled })
+const proxyLabels = computed(() => ({ name: t('console.proxy.v301c2350f4'), endpoint: t('console.proxy.host'), enabled: t('console.key.status') }))
 const controller = new AbortController()
 onScopeDispose(() => controller.abort())
 const options = { signal: controller.signal, silent: true }
@@ -89,7 +96,7 @@ const uncertain = (cause: unknown) => !(cause instanceof ApiError && cause.statu
 function requestAction(kind: 'delete' | 'toggle', proxy: OutboundProxyRecord) {
   if (saving.value) return
   actionError.value = ''; actionBlocked.value = false; actionChecked.value = false; actionMissing.value = false
-  action.value = { kind, proxy, enabled: !proxy.enabled }
+  action.value = { kind, proxy, original: proxy, enabled: !proxy.enabled }
 }
 async function checkAction() {
   if (!action.value || saving.value) return
@@ -98,11 +105,14 @@ async function checkAction() {
     const latest = await getProxy(action.value.proxy.id, options)
     if (!controller.signal.aborted) { action.value.proxy = latest; actionChecked.value = true }
   } catch (cause) {
-    if (!cancelled(cause)) { actionError.value = operationError(cause); actionMissing.value = cause instanceof ApiError && cause.status === 404 }
+    if (!cancelled(cause)) { actionMissing.value = cause instanceof ApiError && cause.status === 404; actionError.value = actionMissing.value ? '' : operationError(cause) }
   } finally { if (!controller.signal.aborted) saving.value = false }
 }
-function acceptAction() { if (actionChecked.value && !saving.value) actionBlocked.value = false }
+// 冲突或结果未知时自动读取最新版本；核对后再次点击操作按钮即按最新版本执行，等同于确认已核对
+watch(actionBlocked, value => { if (value && !actionChecked.value) void checkAction() })
+function settleAction() { action.value = null; refresh() }
 async function confirmAction() {
+  if (actionBlocked.value && actionChecked.value && !saving.value) actionBlocked.value = false
   if (!action.value || saving.value || actionBlocked.value) return
   const { kind, proxy, enabled } = action.value
   saving.value = true; actionError.value = ''
@@ -113,7 +123,7 @@ async function confirmAction() {
     selection.value.delete(proxy.id); action.value = null; refresh()
     toast.push(t(kind === 'delete' ? 'console.deleted' : 'console.saved'), 'success')
   } catch (cause) {
-    if (!cancelled(cause)) { actionError.value = operationError(cause); actionBlocked.value = uncertain(cause); actionChecked.value = false }
+    if (!cancelled(cause)) { actionError.value = operationError(cause); actionIssue.value = cause instanceof ApiError && cause.status === 409 ? 'conflict' : 'unknown'; actionChecked.value = false; actionBlocked.value = uncertain(cause) }
   } finally { if (!controller.signal.aborted) saving.value = false }
 }
 const testRows = ref<TestRow[]>([])
@@ -226,12 +236,13 @@ function locationText(proxy: OutboundProxyRecord) {
     <UDialog :open="!!action" :title="actionTitle" size="sm" @close="!saving && (action = null)">
       <p>{{ t(action?.kind === 'delete' ? 'console.proxy.removeConfirm' : action?.enabled ? 'console.proxy.enableConfirm' : 'console.proxy.disableConfirm', { name: action?.proxy.name ?? '' }) }}</p>
       <UNotice tone="warn">{{ t(action?.kind === 'delete' || action?.proxy.enabled ? 'console.proxy.directWarning' : 'console.proxy.accountsWarning', { count: action?.proxy.accountCount ?? 0 }) }}</UNotice>
-      <UNotice v-if="actionError" tone="danger">{{ actionError }}</UNotice>
-      <div v-if="actionBlocked"><UNotice tone="warn">{{ t('console.proxy.reconcile') }}</UNotice><UButton :loading="saving" @click="checkAction">{{ t('console.group.checkLatest') }}</UButton>
-        <template v-if="actionChecked && action"><p>{{ action.proxy.name }} · {{ action.proxy.endpoint }} · {{ t(action.proxy.enabled ? 'console.enabled' : 'console.disabled') }} · v{{ action.proxy.revision }}</p><UButton :disabled="saving" @click="acceptAction">{{ t('console.group.confirmLatest') }}</UButton></template>
-        <p v-if="actionMissing">{{ t('console.proxy.notFound') }}</p>
-      </div>
-      <template #footer><UButton :disabled="saving" @click="action = null">{{ t('console.cancel') }}</UButton><UButton :variant="action?.kind === 'toggle' && action.enabled ? 'primary' : 'danger'" :loading="saving" :disabled="actionBlocked" @click="confirmAction">{{ actionTitle }}</UButton></template>
+      <UNotice v-if="actionError && !actionBlocked" tone="danger">{{ actionError }}</UNotice>
+      <ReconcilePanel v-if="actionBlocked && action" compact :notice="t(actionIssue === 'unknown' ? 'console.unknownResult' : 'console.conflict')" :loading="saving && !actionChecked" :error="actionError" :updated-at="actionChecked ? action.proxy.updatedAt : undefined" @retry="checkAction">
+        <UNotice v-if="actionSettled" tone="ok">{{ t(action.kind === 'delete' ? 'console.proxy.alreadyDeleted' : 'console.proxy.alreadyApplied') }}</UNotice>
+        <UNotice v-else-if="actionMissing" tone="warn">{{ t('console.proxy.notFound') }}</UNotice>
+        <ConfigComparison v-else-if="actionChecked" :before="proxyView(action.original)" :after="proxyView(action.proxy)" :labels="proxyLabels" :before-label="t('console.reconcile.selected')" caption="" />
+      </ReconcilePanel>
+      <template #footer><template v-if="actionBlocked && actionSettled"><UButton variant="primary" @click="settleAction">{{ t('console.close') }}</UButton></template><template v-else><UButton :disabled="saving" @click="action = null">{{ t('console.cancel') }}</UButton><UButton :variant="action?.kind === 'toggle' && action.enabled ? 'primary' : 'danger'" :loading="saving" :disabled="actionBlocked && !actionChecked" @click="confirmAction">{{ actionTitle }}</UButton></template></template>
     </UDialog>
   </div>
 </template>

@@ -301,6 +301,8 @@ pub struct AccountSummaryView {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credential_configuration: Option<serde_json::Value>,
     pub recent: Option<AccountRecentUsageView>,
     pub quota_limits: gateway_core::account::AccountQuotaLimits,
     pub auto_use_quota_credits: bool,
@@ -1093,6 +1095,14 @@ pub struct AccountResetCreditsData {
         Option<gateway_admin::model::provider_credentials::ResetCreditRedemption>,
 }
 
+/// 只返回本地未决记录，避免将未知的上游库存表示为零。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountPendingResetCreditData {
+    pub pending_redemption:
+        Option<gateway_admin::model::provider_credentials::ResetCreditRedemption>,
+}
+
 /// 一张安全主动额度重置卡视图
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1105,6 +1115,7 @@ pub struct AccountResetCreditView {
     pub reset_type: Option<String>,
     pub remaining: Option<u64>,
     pub usable_now: Option<bool>,
+    pub can_consume: bool,
     pub clears: Vec<String>,
 }
 
@@ -1119,6 +1130,7 @@ pub struct AccountResetCreditResultData {
 impl From<(ProviderResetCredit, crate::time::TimePresenter)> for AccountResetCreditView {
     fn from((credit, time): (ProviderResetCredit, crate::time::TimePresenter)) -> Self {
         Self {
+            can_consume: credit.can_consume_at(Utc::now()),
             id: credit.id,
             status: credit.status,
             title: credit.title,

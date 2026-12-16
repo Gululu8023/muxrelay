@@ -133,7 +133,7 @@ watch(() => route.query, query => {
   if (query.new === '1') { creating.value = true; const { new: _n, ...rest } = query; void router.replace({ query: rest }) }
 }, { immediate: true, flush: 'sync' })
 const { data: linked, error: linkedError } = useRemoteData(signal => typeof route.query.account === 'string' ? getAccountDetail({ accountId: route.query.account }, { signal, silent: true }) : Promise.resolve(null))
-watch(linked, value => { if (value) editing.value = value.account })
+watch(linked, value => { if (value) editing.value = { ...value.account, credentialConfiguration: value.credentialConfiguration } })
 </script>
 <template>
   <div class="page-fill">

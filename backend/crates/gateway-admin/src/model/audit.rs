@@ -232,6 +232,8 @@ pub struct AuditSummary {
     pub action: String,
     pub entity_kind: String,
     pub entity_ref: String,
+    /// 写入时的对象展示名称快照；早于该字段的记录及无名称对象为 None，不按当前状态补写。
+    pub entity_label: Option<String>,
     pub config_revision: Option<i64>,
     pub result: AuditResult,
     pub source_ip: Option<String>,

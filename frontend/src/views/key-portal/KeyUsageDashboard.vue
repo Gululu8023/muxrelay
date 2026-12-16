@@ -95,19 +95,19 @@ const trendSeries = computed<ChartSeries[]>(() => {
   if (trend.value === 'cache') return [{ name: t('console.requests.columns.cacheHitRate'), color: 'var(--c-purple-solid)', values: points.map(point => point.cachedTokenRate == null ? null : point.cachedTokenRate * 100) }]
   return [{ name: t('console.dashboard.tabs.requests'), color: 'var(--accent)', values: points.map(point => point.requests) }, { name: t('console.portal.failedAndInterrupted'), color: 'var(--danger-solid)', values: points.map(point => point.failedRequests + point.incompleteRequests), fill: false }]
 })
-const trendFormat = computed(() => trend.value === 'firstText' ? duration : trend.value === 'cache' ? (value: number) => fmtPercent(value, 1) : formatNumber)
+const trendFormat = computed(() => trend.value === 'firstText' ? duration : trend.value === 'cache' ? (value: number) => fmtPercent(value, 1) : fmtCompact)
 // 复用原来的四项摘要，Token 与百分比分开切换，不把命中率放到 Token 刻度上。
 const usageStats = computed(() => {
   const s = overview.value?.summary
   const compact = (value: number | null | undefined) => value == null ? null : fmtCompact(value)
-  const row = (label: string, value: string | null, hint?: string) => ({ label, value, hint })
+  const row = (label: string, value: number | string | null | undefined, hint?: string) => ({ label, value, hint })
   if (trend.value === 'firstText') return [
     ...(['P50', 'P95', 'P99'] as const).map(q => row(q, s?.[('firstText' + q + 'Ms') as 'firstTextP50Ms'] == null ? null : duration(s[('firstText' + q + 'Ms') as 'firstTextP50Ms']!))),
     row(t('console.requests.observedSamples'), compact(s?.firstTextCount), t('console.requests.firstTextSamples', { count: s?.firstTextCount ?? 0 })),
   ]
-  if (trend.value === 'tokens') return [row(t('console.portal.tokens.inputTokens'), compact(s?.inputTokens)), row(t('console.portal.tokens.outputTokens'), compact(s?.outputTokens)), row(t('console.portal.tokens.reasoningOutputTokens'), compact(s?.reasoningOutputTokens)), row('Token', compact(s?.totalTokens), s?.tokensIncomplete ? t('console.portal.partialTokens') : undefined)]
-  if (trend.value === 'cache') return [row(t('console.requests.columns.cacheHitRate'), s?.cachedTokenRate == null ? null : fmtPercent(s.cachedTokenRate * 100, 1), t('console.requests.cacheHint')), row(t('console.portal.tokens.cachedInputTokens'), compact(s?.cachedInputTokens)), row(t('console.portal.tokens.cacheWriteInputTokens'), compact(s?.cacheWriteInputTokens)), row(t('console.portal.tokens.inputTokens'), compact(s?.inputTokens))]
-  return [row(t('console.portal.requests'), compact(s?.requests)), row('Token', compact(s?.totalTokens), s?.tokensIncomplete ? t('console.portal.partialTokens') : undefined), row(t('console.dashboard.tabs.cost'), s ? formatUsd(s.costUsd) : null, s?.costIncomplete ? t('console.portal.billingHint') : undefined), row(t('common.v47d2ca1352'), s?.successRate == null ? null : fmtPercent(s.successRate * 100), t('console.requests.successRule'))]
+  if (trend.value === 'tokens') return [row(t('console.portal.tokens.inputTokens'), s?.inputTokens), row(t('console.portal.tokens.outputTokens'), s?.outputTokens), row(t('console.portal.tokens.reasoningOutputTokens'), s?.reasoningOutputTokens), row('Token', s?.totalTokens, s?.tokensIncomplete ? t('console.portal.partialTokens') : undefined)]
+  if (trend.value === 'cache') return [row(t('console.requests.columns.cacheHitRate'), s?.cachedTokenRate == null ? null : fmtPercent(s.cachedTokenRate * 100, 1), t('console.requests.cacheHint')), row(t('console.portal.tokens.cachedInputTokens'), s?.cachedInputTokens), row(t('console.portal.tokens.cacheWriteInputTokens'), s?.cacheWriteInputTokens), row(t('console.portal.tokens.inputTokens'), s?.inputTokens)]
+  return [row(t('console.portal.requests'), compact(s?.requests)), row('Token', s?.totalTokens, s?.tokensIncomplete ? t('console.portal.partialTokens') : undefined), row(t('console.dashboard.tabs.cost'), s ? formatUsd(s.costUsd) : null, s?.costIncomplete ? t('console.portal.billingHint') : undefined), row(t('common.v47d2ca1352'), s?.successRate == null ? null : fmtPercent(s.successRate * 100), t('console.requests.successRule'))]
 })
 const position = computed(() => records.value?.items.findIndex(item => item.id === selectedId.value) ?? -1)
 function move(offset: number) { const next = records.value?.items[position.value + offset]; if (next) selectedId.value = next.id }
@@ -157,7 +157,7 @@ function cost(record: KeyUsageRecord | KeyUsageRecordSummary, exact = false) { r
       <UCard :title="t('console.portal.usage')" :description="t('console.portal.ownTrend')">
         <template #actions><USegmented v-model="trend" size="sm" :options="trendOptions" :aria-label="t('console.dashboard.v7b4a01b186')" /><USegmented v-model="period" size="sm" :options="periods" :aria-label="t('console.portal.range')" /></template>
         <dl class="kp__kpi">
-          <div v-for="stat in usageStats" :key="stat.label" :title="stat.hint"><dt>{{ stat.label }}</dt><dd class="mono"><USkeleton v-if="loading" width="72px" height="24px" /><UValue v-else :value="stat.value" /></dd></div>
+          <div v-for="stat in usageStats" :key="stat.label" :title="stat.hint"><dt>{{ stat.label }}</dt><dd class="mono"><USkeleton v-if="loading" width="72px" height="24px" /><UValue v-else :value="stat.value" compact /></dd></div>
         </dl>
         <UAreaChart :series="trendSeries" :labels="overview?.trend.map(point => point.label) ?? []" :format-axis="trend === 'firstText' || trend === 'cache' ? trendFormat : undefined" :format-value="trendFormat" :height="160" />
       </UCard>
@@ -169,7 +169,7 @@ function cost(record: KeyUsageRecord | KeyUsageRecordSummary, exact = false) { r
           <template #cell-model="{ row }"><div class="kp__model"><ProviderMark :provider="row.provider ?? 'unknown'" :label="false" /><span class="mono">{{ row.model }}</span></div></template>
           <template #cell-status="{ row }"><div class="kp__res"><StatusText :tone="statusTones[row.status]">{{ t('console.portal.statuses.' + row.status) }}<template v-if="row.status === 'success' && row.latencyMs != null"> · {{ fmtMs(row.latencyMs) }}</template><template v-if="row.completedAt && row.firstTextLatencyMs != null"> · {{ t('console.requests.columns.firstText') }} {{ fmtMs(row.firstTextLatencyMs) }}</template></StatusText><span v-if="row.failureReason" class="kp__why" :title="t('console.portal.failureReasons.' + row.failureReason)">{{ t('console.portal.failureReasons.' + row.failureReason) }}</span></div></template>
           <template #cell-cost="{ row }"><UValue :value="cost(row)" :title="cost(row, true) ?? undefined" :unknown-hint="t('console.portal.billingHint')" /></template>
-          <template #cell-tokens="{ row }"><UValue :value="row.totalTokens" :format="fmtCompact" /></template>
+          <template #cell-tokens="{ row }"><UValue :value="row.totalTokens" compact /></template>
           <template #empty><UEmpty :title="t('common.v8789aaa26c')" /></template>
         </UTable>
         <UPagination v-if="(records?.total ?? 0) > 12" v-model:page="page" :page-size="12" :sizes="[12]" :total="records?.total ?? 0" :disabled="recordsLoading" />

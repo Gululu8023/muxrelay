@@ -83,7 +83,12 @@ export interface CustomClientProfileSelection {
   codexVersion?: string | null
 }
 
-export type ClientProfileSelection = PresetClientProfileSelection | CustomClientProfileSelection
+export interface FollowClientProfileSelection {
+  mode: 'follow'
+  installationSeed?: string | null
+}
+
+export type ClientProfileSelection = PresetClientProfileSelection | CustomClientProfileSelection | FollowClientProfileSelection
 
 export function isValidInstallationSeed(value: unknown) {
   return value == null || value === '' || (typeof value === 'string' && value.length === 36 && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(value))
@@ -95,9 +100,22 @@ export interface ClientProfileOptions {
   maxVersionLag: number
 }
 
-export interface ClientProfilePreview {
-  configuration: ClientProfileSelection
+interface ClientProfilePreviewBase {
   source: 'global' | 'override'
+  verifiedAt: string | null
+  verifiedAtDisplay: string | null
+  checkedAt: string | null
+  checkedAtDisplay: string | null
+  error: string | null
+}
+
+// 跟随请求时身份由实际客户端提供，预览没有固定的 User-Agent 或版本号。
+export type ClientProfilePreview = ClientProfilePreviewBase & ({
+  configuration: FollowClientProfileSelection
+  requiresClientIdentity: true
+} | {
+  configuration: PresetClientProfileSelection | CustomClientProfileSelection
+  requiresClientIdentity?: false
   originator: string
   osType: string
   osVersion: string
@@ -110,11 +128,11 @@ export interface ClientProfilePreview {
   versionSource: 'official' | 'custom'
   versionLag: number | null
   recognized?: boolean
-  verifiedAt: string | null
-  verifiedAtDisplay: string | null
-  checkedAt: string | null
-  checkedAtDisplay: string | null
-  error: string | null
+})
+
+export function previewUserAgent(preview: ClientProfilePreview | ClaudeProfilePreview) {
+  if (preview.requiresClientIdentity) return null
+  return 'effective' in preview ? preview.effective.userAgent : preview.userAgent
 }
 
 export interface ClientProfilePreset {

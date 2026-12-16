@@ -36,7 +36,8 @@ use crate::model::{
     },
     provider_credentials::{
         AuthorizationCommit, CredentialDetails, CredentialImportCommit, CredentialImportResult,
-        CredentialMutationResult, CredentialRotationCommit, ProviderExportCredentialInput,
+        CredentialMutationResult, CredentialRotationCommit, ProviderDocument,
+        ProviderExportCredentialInput,
     },
     quota_forecast_sampling::QuotaForecastHistory,
     settings::{AdminApiKey, AdminApiKeyMutation, ReplaceRuntimeSettings, RuntimeSettings},
@@ -150,6 +151,19 @@ pub trait AccountStore:
         runtime: AccountRuntimeSnapshot,
     ) -> AdminStoreResult<AccountPage>;
 
+    /// 公开连接设置必须与分页行的 updated_at 来自同一快照；不能另查凭据补齐。
+    async fn list_accounts_with_configurations(
+        &self,
+        query: AccountListQuery,
+        runtime: AccountRuntimeSnapshot,
+    ) -> AdminStoreResult<(
+        AccountPage,
+        std::collections::BTreeMap<String, ProviderDocument>,
+    )> {
+        let page = self.list_accounts(query, runtime).await?;
+        Ok((page, Default::default()))
+    }
+
     async fn load_account(
         &self,
         account_id: &str,
@@ -237,6 +251,19 @@ pub trait AccountStore:
         range: TimeRange,
         account_ids: &[String],
     ) -> AdminStoreResult<Vec<AccountUsage>>;
+
+    async fn load_account_activity(
+        &self,
+        _account: &crate::model::accounts::AccountRecord,
+        _range: TimeRange,
+        _timezone: gateway_core::time::DeploymentTimeZone,
+    ) -> AdminStoreResult<Vec<crate::model::accounts::AccountActivityDay>> {
+        Err(AdminStoreError::new(
+            AdminStoreErrorKind::Unavailable,
+            "account activity",
+            "storage unavailable",
+        ))
+    }
 
     async fn load_account_usage_by_windows(
         &self,

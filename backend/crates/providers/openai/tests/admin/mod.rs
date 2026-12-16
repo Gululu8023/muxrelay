@@ -154,6 +154,34 @@ async fn custom_identity_preview_and_dashboard_share_the_exact_request_profile()
 }
 
 #[tokio::test]
+async fn follow_preview_and_dashboard_do_not_report_the_server_identity() {
+    let bundle = provider_openai::initialize(valid_config().config, provider_ports())
+        .await
+        .unwrap();
+    let provider = bundle.admin_provider();
+    let configuration = OpaqueProviderData::new(Map::from_iter([("mode".into(), json!("follow"))]));
+    let preview = provider.preview_client_profile(&configuration).unwrap();
+    let fields = preview.expose_to_provider();
+    assert_eq!(fields["configuration"], json!({"mode":"follow"}));
+    assert_eq!(fields["requiresClientIdentity"], true);
+    assert!(!fields.contains_key("userAgent"));
+    assert!(!fields.contains_key("codexVersion"));
+    assert!(fields["verifiedAt"].is_null());
+    assert!(fields["checkedAt"].is_null());
+    let dashboard = provider.configured_wire_profile(&configuration).unwrap();
+    assert_eq!(dashboard.user_agent, "—");
+    assert_eq!(dashboard.version, "—");
+    assert!(dashboard.verified_at.is_none());
+    assert!(dashboard.release.is_none());
+    assert!(
+        dashboard
+            .attributes
+            .iter()
+            .any(|attribute| { attribute.key == "client_mode" && attribute.value == "follow" })
+    );
+}
+
+#[tokio::test]
 async fn installation_seed_is_optional_and_validated_only_for_key_profiles() {
     let bundle = provider_openai::initialize(valid_config().config, provider_ports())
         .await
@@ -3023,6 +3051,38 @@ mod errors {
             })
         }
     }
+}
+
+#[tokio::test]
+async fn listed_account_configuration_uses_only_valid_public_transport_fields() {
+    let bundle = provider_openai::initialize(valid_config().config, provider_ports())
+        .await
+        .unwrap();
+    let admin = bundle.admin_provider();
+    let listed = |kind: &str, value: Value| {
+        let fields = OpaqueProviderData::new(value.as_object().unwrap().clone());
+        admin
+            .listed_account_configuration(kind, ProviderDocument::new(fields))
+            .map(|data| Value::Object(data.into_provider_data().into_inner()))
+    };
+    assert_eq!(
+        listed("oauth", json!({"access_token":"fixture"})),
+        Some(json!({"transport":"prefer_websocket"}))
+    );
+    assert_eq!(
+        listed(
+            "oauth",
+            json!({"transport":"http","base_url":"https://ignored.example"})
+        ),
+        Some(json!({"transport":"http"}))
+    );
+    assert_eq!(
+        listed("api_key", json!({"base_url":"https://first.example/v1"})),
+        Some(json!({"base_url":"https://first.example/v1","transport":"http"}))
+    );
+    assert!(listed("oauth", json!({"transport":"unknown"})).is_none());
+    assert!(listed("api_key", json!({"base_url":"invalid"})).is_none());
+    assert!(listed("unknown", json!({})).is_none());
 }
 
 #[tokio::test]

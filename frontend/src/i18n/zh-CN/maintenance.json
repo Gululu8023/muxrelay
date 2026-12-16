@@ -2,15 +2,30 @@
   "guardWorkflow": {
     "allEvents": "全部事件",
     "followupCount": "后续拦截",
-    "evidenceLimit": "未保存原始请求内容与命中片段。这里仅有判定摘要，无法单凭摘要判断误报；请结合你掌握的请求上下文核查。",
-    "joinQueue": "加入待处理",
-    "queueReason": "说明为何需要人工跟进（必填）",
+    "evidenceLimit": "系统不保存请求原文和命中片段，仅凭本页摘要无法确认是否误报，请结合请求上下文判断",
+    "joinQueue": "稍后跟进",
+    "followupDone": "已加入待处理列表",
+    "followupBrief": "加入待处理列表，不重试请求，也不改变限制",
+    "eventCount": "{count} 个事件",
+    "reasonOptionalHint": "选填，请勿填写密码、密钥或完整请求内容",
+    "followupUnavailable": "所选记录中有已在待处理列表的事件，只能完成核查",
+    "followupHint": "放入待处理列表提醒稍后核查，不会重试请求，也不会施加或解除限制",
+    "queueReason": "完成核查时选填，稍后跟进时必填",
+    "reasonRequiredHint": "必填，请勿填写密码、密钥或完整请求内容",
+    "coverageTitle": "请求已拒绝：内容无法完整审查",
     "title": "核查信息",
     "reason": "核查说明",
     "reasonHint": "请勿填写密码、密钥或完整请求内容",
     "conclusion": "核查结论",
-    "noAction": "无需进一步处理",
-    "actionTaken": "已另行处置",
+    "noAction": "无需处理",
+    "falsePositive": "确认误报",
+    "actionTaken": "另行处置",
+    "triageSection": "人工核查",
+    "conclusionHints": {
+      "falsePositive": "请求本身正常，因规则或内容解析问题被误判",
+      "noAction": "判定成立，但风险可接受，无需后续动作",
+      "actionTaken": "已在系统外采取措施，如停用密钥或联系使用方"
+    },
     "selectedEvents": "已选择 {count} 个事件",
     "checkLatest": "重新核对",
     "viewRequest": "查看请求记录",
@@ -52,7 +67,7 @@
     "actions": {
       "keep": "保留限制",
       "release": "解除限制",
-      "resolve": "标记已核查",
+      "resolve": "完成核查",
       "reopen": "退回待核查"
     },
     "hints": {
@@ -64,7 +79,7 @@
     "history": {
       "keep": "已保留限制",
       "release": "已解除限制",
-      "resolve": "已标记核查",
+      "resolve": "已完成核查",
       "reopen": "已退回待核查"
     },
     "backToRecord": "返回原记录",
@@ -74,8 +89,7 @@
     "remainingHours": "剩余约 {hours} 小时",
     "linkedHint": "此请求被原始触发事件的限制拦截，请在原始事件中处置",
     "notRequiredHint": "此请求无需人工核查",
-    "reasonRequired": "保留、解除限制或加入待处理需填写说明",
-    "reasonPlaceholder": "核查说明，请勿填写密码、密钥或完整请求内容",
+    "reasonRequired": "必填",
     "queueReasonTitle": "纳入核查原因",
     "restrictionDetail": "限制详情",
     "lastHandled": "最近处置",

@@ -287,6 +287,60 @@ async fn prompt_guard_filters_summaries_profiles_and_key_names_share_root_facts(
 }
 
 #[tokio::test]
+async fn resolve_can_complete_an_unflagged_original_once_without_reopening() {
+    use gateway_admin::{
+        model::{AdminErrorKind, MutationActor, MutationContext},
+        ports::prompt_guard::{GuardDisposition, GuardDispositionTarget},
+    };
+
+    let Some(db) = TestDatabase::create("guard_direct_resolve").await else {
+        return;
+    };
+    let execution = PgExecutionStore::new(db.pool.clone());
+    let guard = PgPromptGuardStore::new(db.pool.clone());
+    let request = accepted_request("req_direct_resolve");
+    execution
+        .create_model_request(request.clone())
+        .await
+        .unwrap();
+    let mut assessment = PromptGuardAssessment::pending();
+    assessment.action = GuardAction::Allow;
+    assessment.would_action = GuardAction::Allow;
+    execution
+        .finalize_model_request_with_prompt_guard(early_failure(&request), Some(assessment))
+        .await
+        .unwrap();
+    let context = MutationContext {
+        source_ip: None,
+        client_ip: None,
+        ip_source: None,
+        actor: MutationActor::System,
+        request_id: "guard-direct-resolve".into(),
+    };
+    let resolve = || GuardDisposition {
+        targets: vec![GuardDispositionTarget {
+            request_id: request.id.as_str().to_owned(),
+            revision: 0,
+            lock_id: None,
+            lock_revision: None,
+        }],
+        action: "resolve".into(),
+        reason: "已核查".into(),
+    };
+    guard.dispose(&context, resolve()).await.unwrap();
+    let stale = guard.dispose(&context, resolve()).await.unwrap_err();
+    assert_eq!(stale.kind(), AdminErrorKind::Conflict);
+    let history = guard
+        .disposition_history(request.id.as_str())
+        .await
+        .unwrap();
+    assert_eq!(history.as_array().unwrap().len(), 1);
+    assert_eq!(history[0]["revision"], 1);
+    assert_eq!(history[0]["conclusion"], "resolve");
+    db.close().await;
+}
+
+#[tokio::test]
 async fn prompt_guard_summary_survives_finalization_and_duplicate_delivery() {
     let Some(db) = TestDatabase::create("prompt_guard_summary").await else {
         return;

@@ -403,6 +403,14 @@ impl Provider for CodexProvider {
         &self,
         configuration: &gateway_core::account::OpaqueProviderData,
     ) -> Result<gateway_core::account::OpaqueProviderData, ProviderError> {
+        self.resolve_request_profile_with_headers(configuration, Some(&[]))
+    }
+
+    fn resolve_request_profile_with_headers(
+        &self,
+        configuration: &gateway_core::account::OpaqueProviderData,
+        headers: Option<&[gateway_core::engine::request_context::RequestHeader]>,
+    ) -> Result<gateway_core::account::OpaqueProviderData, ProviderError> {
         let selection =
             crate::transport::profile::identity::RequestProfileSelection::parse(configuration)
                 .map_err(|error| {
@@ -413,9 +421,14 @@ impl Provider for CodexProvider {
                     .with_diagnostic(profile_diagnostic(&error))
                 })?;
         let profile = selection
-            .resolve(self.client.profile_state())
+            .resolve_with_headers(self.client.profile_state(), headers)
             .map_err(|error| {
-                provider_error(ProviderErrorKind::Unavailable, UpstreamSendState::NotSent)
+                let kind = if selection.follows_client() {
+                    ProviderErrorKind::InvalidRequest
+                } else {
+                    ProviderErrorKind::Unavailable
+                };
+                provider_error(kind, UpstreamSendState::NotSent)
                     .with_diagnostic(profile_diagnostic(&error))
             })?;
         crate::transport::profile::selection::object(&profile).map_err(|error| {

@@ -8,7 +8,7 @@ use gateway_core::policy::{ClientApiKeyId, PlaintextClientApiKey, RateLimits};
 
 use gateway_admin::{
     model::{
-        AdminErrorKind, MutationActor, MutationContext, Revision,
+        AdminConflictReason, AdminErrorKind, MutationActor, MutationContext, Revision,
         client_keys::{
             ClientKeyListQuery, ClientKeyPage, ClientKeyPageSize, ClientKeyRecord, ClientKeySecret,
             ClientKeySort, ClientKeySortField, CreateClientKey, DeleteClientKey, NewClientKey,
@@ -299,6 +299,7 @@ async fn duplicate_keys_return_actionable_conflicts_without_disclosing_the_key()
         .await
         .unwrap_err();
     assert_eq!(error.kind(), AdminErrorKind::Conflict);
+    assert_eq!(error.conflict_reason(), None);
     assert_eq!(error.message(), "API Key 已存在，请使用其他密钥");
     assert!(!format!("{error:?}").contains(key));
 }
@@ -338,6 +339,10 @@ async fn duplicate_names_report_the_same_actionable_conflict_on_create_and_updat
         .unwrap_err();
     for error in [created, updated] {
         assert_eq!(error.kind(), AdminErrorKind::Conflict);
+        assert_eq!(
+            error.conflict_reason(),
+            Some(AdminConflictReason::DuplicateName)
+        );
         assert_eq!(error.message(), "名称已存在");
     }
 }

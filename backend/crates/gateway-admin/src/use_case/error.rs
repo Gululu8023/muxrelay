@@ -4,22 +4,16 @@ use crate::model::{AdminError, AdminErrorKind};
 use crate::ports::store::{AdminStoreError, AdminStoreErrorKind};
 
 pub(super) fn map_store_error(error: AdminStoreError, resource: &'static str) -> AdminError {
-    let kind = match error.kind() {
-        AdminStoreErrorKind::Invalid => AdminErrorKind::Invalid,
-        AdminStoreErrorKind::NotFound => AdminErrorKind::NotFound,
-        AdminStoreErrorKind::StaleRevision
-        | AdminStoreErrorKind::DuplicateName
-        | AdminStoreErrorKind::Conflict => AdminErrorKind::Conflict,
-        AdminStoreErrorKind::Unavailable => AdminErrorKind::Unavailable,
+    const CONFLICT_MESSAGE: &str = "当前资源状态冲突，请刷新后重试";
+    let mapped = match error.kind() {
+        AdminStoreErrorKind::Invalid => AdminError::invalid("请求参数不合法"),
+        AdminStoreErrorKind::NotFound => AdminError::not_found("请求的资源不存在"),
+        AdminStoreErrorKind::StaleRevision => AdminError::stale_revision(CONFLICT_MESSAGE),
+        AdminStoreErrorKind::DuplicateName => AdminError::duplicate_name(CONFLICT_MESSAGE),
+        AdminStoreErrorKind::Conflict => AdminError::conflict(CONFLICT_MESSAGE),
+        AdminStoreErrorKind::Unavailable => AdminError::unavailable("依赖服务暂不可用"),
     };
-    let message = match kind {
-        AdminErrorKind::Invalid => "请求参数不合法",
-        AdminErrorKind::NotFound => "请求的资源不存在",
-        AdminErrorKind::Conflict => "当前资源状态冲突，请刷新后重试",
-        AdminErrorKind::Unavailable => "依赖服务暂不可用",
-        _ => "服务内部错误",
-    };
-    AdminError::new(kind, message).with_source(OperationFailure {
+    mapped.with_source(OperationFailure {
         operation: resource,
         source: error.into(),
     })

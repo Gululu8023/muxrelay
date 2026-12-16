@@ -10,12 +10,13 @@ import type { GuardDispositionTarget, GuardListRecord } from '@/api/modules/guar
 import { useRemoteData } from '@/composables/useRemoteData'
 import { usePageScope, usePageState } from '@/composables/usePageCache'
 import { useToast } from '@/composables/useToast'
-import { useGuardState, actionLabel, actionTone, guardCategoryLabel, guardResultLabel, guardReasonLabel, guardRuleLabel, queueReasonLabel, remainingLabel, restrictionPaused, restrictionState, upstreamPolicyLabel } from './state'
+import { useGuardState, actionLabel, actionTone, canQueueGuardRecord, guardCategoryLabel, guardResultLabel, guardReasonLabel, guardRuleLabel, queueReasonLabel, remainingLabel, restrictionPaused, restrictionState, upstreamPolicyLabel } from './state'
 import { t, formatDate, formatNumber } from '@/i18n'
 import StatusText from '@/domain/shared/StatusText.vue'
 import ProviderMark from '@/domain/shared/ProviderMark.vue'
 import ListPanel from '@/patterns/ListPanel.vue'
 import ListToolbar from '@/patterns/ListToolbar.vue'
+import BulkBar from '@/patterns/BulkBar.vue'
 import GuardRecordDialog from './GuardRecordDialog.vue'
 import GuardDispositionDialog from './GuardDispositionDialog.vue'
 
@@ -136,6 +137,28 @@ function clearFilter(param: string) { void router.replace({ query: { ...route.qu
 const releasing = ref<GuardListRecord | null>(null)
 const releaseTargets = computed<GuardDispositionTarget[]>(() => releasing.value?.workflow.restriction ? [{ requestId: releasing.value.workflow.eventRequestId, revision: releasing.value.workflow.revision, lockId: releasing.value.workflow.restriction.lockId, lockRevision: releasing.value.workflow.restriction.revision }] : [])
 function released() { releasing.value = null; toast.push(t('console.guard.released'), 'success'); refresh(); state.refreshRange() }
+
+// 批量完成核查：只勾选本页尚未处理、无生效限制的原始事件；有限制的事件须逐条选择保留或解除。
+const checked = ref(new Set<string>())
+// 刷新中及失败时列表可能还显示上次成功的快照，不能用其版本再次处置。
+const stale = computed(() => pending.value || !!error.value)
+const batchable = (row: GuardListRecord) => !stale.value && canQueueGuardRecord(row) && row.workflow.status !== 'processed' && restrictionState(row.workflow.restriction, false) !== 'active'
+const checkable = computed(() => rows.value.filter(batchable))
+const allChecked = computed(() => checkable.value.length > 0 && checkable.value.every(row => checked.value.has(row.id)))
+const someChecked = computed(() => checkable.value.some(row => checked.value.has(row.id)))
+function toggleChecked(id: string) { if (!checked.value.delete(id)) checked.value.add(id) }
+function toggleAllChecked() { const remove = allChecked.value; for (const row of checkable.value) { if (remove) checked.value.delete(row.id); else checked.value.add(row.id) } }
+// 列表数据变化（翻页、筛选、刷新）后旧 revision 不再可信，清空勾选。
+watch(data, () => checked.value.clear())
+const checkedRows = computed(() => checkable.value.filter(row => checked.value.has(row.id)))
+// 稍后跟进只对尚未入队的记录有意义；选中项含已在待处理的事件时禁用，避免无效的重复入队。
+const canFollowup = computed(() => checkedRows.value.length > 0 && checkedRows.value.every(row => row.workflow.status === 'not_required'))
+const batchAction = ref<'resolve' | 'reopen'>('resolve'), batchTargets = ref<GuardDispositionTarget[]>([]), batchOutcomes = ref<(string | null)[]>([])
+function startBatch(action: 'resolve' | 'reopen') {
+  if (stale.value || !checkedRows.value.length || (action === 'reopen' && !canFollowup.value)) return
+  batchAction.value = action; batchOutcomes.value = checkedRows.value.map(row => row.assessment?.action ?? null); batchTargets.value = checkedRows.value.map(row => ({ requestId: row.workflow.eventRequestId, revision: row.workflow.revision }))
+}
+function batchSaved() { const action = batchAction.value; batchTargets.value = []; checked.value.clear(); toast.push(t(action === 'reopen' ? 'guardWorkflow.followupDone' : 'guardWorkflow.history.resolve'), 'success'); refresh(); state.refreshRange() }
 </script>
 <template>
   <UNotice v-if="state.data.value && !state.data.value.config.enabled && data?.total" tone="info">{{ t('guardWorkflow.disabledHistory') }}</UNotice>
@@ -157,7 +180,13 @@ function released() { releasing.value = null; toast.push(t('console.guard.releas
       </template>
       <template v-if="filterTags.length" #actions><UTag v-for="tag in filterTags" :key="tag.param" :label="tag.label" :value="tag.value" @remove="clearFilter(tag.param)" /></template>
     </ListToolbar></template>
-    <UTable :columns="columns" :rows="rows" :loading="loading" @row-click="row => open(row.requestId)">
+    <template v-if="checked.size" #bulk>
+      <BulkBar :count="checked.size" @clear="checked.clear()">
+        <UButton size="sm" :disabled="!canFollowup" :title="t(canFollowup ? 'guardWorkflow.followupHint' : 'guardWorkflow.followupUnavailable')" @click="startBatch('reopen')">{{ t('guardWorkflow.joinQueue') }}</UButton>
+        <UButton size="sm" variant="primary" :disabled="!checkedRows.length" @click="startBatch('resolve')">{{ t('guardWorkflow.actions.resolve') }}</UButton>
+      </BulkBar>
+    </template>
+    <UTable :columns="columns" :rows="rows" :loading="loading" selectable :selected="checked" :all-selected="allChecked" :some-selected="someChecked" :row-selectable="batchable" @toggle="toggleChecked" @toggle-all="toggleAllChecked" @row-click="row => open(row.requestId)">
       <template #cell-startedAt="{ row }"><span class="mono muted">{{ formatDate(row.startedAt) }}</span></template>
       <template #cell-key="{ row }">{{ row.clientKeyName ?? row.clientKeyId }}</template>
       <template #cell-model="{ row }"><span class="grs__model"><ProviderMark :provider="row.protocol ?? 'unknown'" :label="false" :size="14" bare /><span class="mono">{{ row.model ?? '—' }}</span></span></template>
@@ -170,7 +199,7 @@ function released() { releasing.value = null; toast.push(t('console.guard.releas
       <template #cell-processing="{ row }"><StatusText :tone="row.workflow.status === 'pending' ? 'warn' : 'neutral'">{{ t('guardWorkflow.status.' + row.workflow.status) }}</StatusText></template>
       <template #cell-actions="{ row }"><div class="row-actions" @click.stop>
         <UIconButton :label="t('guardWorkflow.viewDetail')" size="sm" @click="open(row.requestId)"><Eye :size="15" /></UIconButton>
-        <UIconButton v-if="restrictionState(row.workflow.restriction, false) === 'active'" :label="t('guardWorkflow.actions.release')" size="sm" :tone="ACTION_TONE.toggle" @click="releasing = row"><LockOpen :size="15" /></UIconButton>
+        <UIconButton v-if="restrictionState(row.workflow.restriction, false) === 'active'" :label="t('guardWorkflow.actions.release')" size="sm" :tone="ACTION_TONE.toggle" :disabled="stale" @click="releasing = row"><LockOpen :size="15" /></UIconButton>
       </div></template>
       <template #cell-action="{ row }"><div class="grs__stack"><StatusText :tone="actionTone[row.assessment?.action ?? 'missing']">{{ actionLabel(row.assessment?.action) }}</StatusText><span v-if="row.assessment?.mode === 'observe'" class="faint grs__small">{{ t('console.guard.mode.observe') }}<template v-if="row.assessment.wouldAction !== 'allow'"> · {{ t('console.guard.v0c544fef08') }}{{ actionLabel(row.assessment.wouldAction) }}</template></span></div></template>
       <template #cell-score="{ row }"><span class="mono">{{ row.assessment ? formatNumber(row.assessment.decisionScore) : '—' }}</span></template>
@@ -182,7 +211,8 @@ function released() { releasing.value = null; toast.push(t('console.guard.releas
     <template #footer><UPagination v-model:page="page" v-model:page-size="pageSize" :total="data?.total ?? 0" :disabled="pending" /></template>
   </ListPanel>
   <GuardRecordDialog :request-id="selected" :read-only="!eventsOnly" :index="deepLink ? 0 : (page - 1) * pageSize + position" :total="deepLink ? 1 : total" :navigation-loading="pending" :navigation-error="error" @retry-navigation="refresh" @close="close" @prev="navigate(-1)" @next="navigate(1)" @saved="recordSaved" />
-  <GuardDispositionDialog :targets="releaseTargets" action="release" :context="releasing ? [releasing.clientKeyName ?? releasing.clientKeyId, releasing.protocol, releasing.workflow.restriction ? t('guardWorkflow.scopes.' + releasing.workflow.restriction.scope) : ''].filter(Boolean).join(' · ') : undefined" @close="releasing = null" @saved="released" @check="releasing = null; refresh()" />
+  <GuardDispositionDialog :targets="releaseTargets" action="release" :snapshot="data" :pending="pending" :check-error="error" :context="releasing ? [releasing.clientKeyName ?? releasing.clientKeyId, releasing.protocol, releasing.workflow.restriction ? t('guardWorkflow.scopes.' + releasing.workflow.restriction.scope) : ''].filter(Boolean).join(' · ') : undefined" @close="releasing = null" @saved="released" @check="recordSaved(false)" />
+  <GuardDispositionDialog :targets="batchTargets" :action="batchAction" :snapshot="data" :pending="pending" :check-error="error" :followup="batchAction === 'reopen'" :outcomes="batchOutcomes" @close="batchTargets = []" @saved="batchSaved" @check="recordSaved(false)" />
 </template>
 <style scoped>
 .grs__stack { display: grid; gap: 2px; min-width: 0; }

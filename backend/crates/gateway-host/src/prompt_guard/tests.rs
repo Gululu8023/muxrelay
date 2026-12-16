@@ -1,6 +1,52 @@
 use super::*;
 use gateway_admin::ports::prompt_guard::GuardRule;
 
+#[test]
+fn codex_history_preserves_plaintext_sources_and_marks_encrypted_reasoning() {
+    use gateway_core::operation::{GenerateRequest, ProtocolPayload};
+
+    let mut body = json!({
+        "input": [
+            {"type":"agent_message","content":"agent reply"},
+            {"type":"reasoning","content":null,"encrypted_content":"opaque",
+             "summary":[{"type":"summary_text","text":"visible summary"}]},
+            {"role":"user","content":[{"type":"input_text","text":"next question"}]}
+        ],
+        "stream_options":{"mode":"stream"},
+        "prompt_cache_options":{"scope":"session"},
+        "access_programs":["program"],
+        "request_country":"JP"
+    });
+    let extract = |body: &Value| {
+        let payload =
+            ProtocolPayload::json_object("openai", body.as_object().unwrap().clone()).unwrap();
+        Envelope::extract(&Operation::Generate(
+            GenerateRequest::from_protocol_payload(payload),
+        ))
+        .unwrap()
+    };
+    let envelope = extract(&body);
+    assert!(envelope.text_only);
+    assert!(!envelope.unclassified);
+    assert_eq!(
+        envelope
+            .segments
+            .iter()
+            .map(|segment| (segment.origin.label(), segment.text.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("history", "agent reply"),
+            ("history", "visible summary"),
+            ("current_user", "next question"),
+        ]
+    );
+    body["input"][1]["encrypted_content"] = json!("");
+    assert!(!extract(&body).text_only);
+    body["input"][1]["encrypted_content"] = json!("opaque");
+    body["input"][1]["content"] = json!([{"type":"unknown","text":"future block"}]);
+    assert!(extract(&body).unclassified);
+}
+
 fn candidate() -> GuardRule {
     GuardRule {
         id: "custom_block_boundary".into(),

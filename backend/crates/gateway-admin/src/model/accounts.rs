@@ -165,6 +165,26 @@ pub use super::observability::{
     CurrencyCost as AccountCost,
 };
 
+/// 按部署时区归日的本地留存请求，独立于 Provider 官方资料和累计统计。
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountLocalActivity {
+    pub start_date: chrono::NaiveDate,
+    pub end_date: chrono::NaiveDate,
+    pub time_zone: &'static str,
+    pub days: Vec<AccountActivityDay>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountActivityDay {
+    pub date: chrono::NaiveDate,
+    pub request_count: u64,
+    /// 只有部分输入或输出时保留已知部分，全天没有观测时为 None。
+    pub observed_tokens: Option<u64>,
+    pub incomplete_token_requests: u64,
+}
+
 /// 账号历史用量聚合
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountUsage {

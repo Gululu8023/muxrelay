@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { UButton, UDialog, UInput, UNotice, UPagination, UTable } from '@/ui'
 import { getProxyAccounts, removeProxyAccount } from '@/api/modules/proxies'
 import type { OutboundProxyAccount, OutboundProxyRecord } from '@/api/modules/proxies'
+import { accountLabel } from '@/domain/account/accountLabel'
 import { useRemoteData } from '@/composables/useRemoteData'
 import { operationError } from '@/utils/errors'
 import { t } from '@/i18n'
@@ -44,11 +45,12 @@ async function unlink() {
     <UInput v-model="search" :aria-label="t('console.search')" :placeholder="t('console.search')" clearable />
     <UNotice v-if="error" tone="danger">{{ error }} <UButton @click="refresh">{{ t('console.retry') }}</UButton></UNotice>
     <UTable :rows="data?.items ?? []" :columns="columns" :loading="loading" :interactive="false">
+      <template #cell-name="{ row }">{{ accountLabel(row) }}</template>
       <template #cell-actions="{ row }"><UButton size="sm" :disabled="saving" @click="pending = row; saveError = ''">{{ t('console.proxy.unlink') }}</UButton></template>
       <template #empty>{{ t('console.none') }}</template>
     </UTable>
     <UPagination v-model:page="page" v-model:page-size="pageSize" :total="data?.page.total ?? 0" :disabled="loading" />
-    <UNotice v-if="pending" tone="warn">{{ t('console.proxy.unlinkConfirm', { name: pending.name }) }}</UNotice>
+    <UNotice v-if="pending" tone="warn">{{ t('console.proxy.unlinkConfirm', { name: accountLabel(pending) }) }}</UNotice>
     <UNotice v-if="saveError" tone="danger">{{ saveError }}</UNotice>
     <template #footer><UButton :disabled="saving" @click="pending ? pending = null : emit('close')">{{ t('console.cancel') }}</UButton><UButton v-if="pending" variant="danger" :loading="saving" @click="unlink">{{ t('console.confirm') }}</UButton></template>
   </UDialog>

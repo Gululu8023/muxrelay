@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { t } from '@/i18n'
+import { formatNumber, t } from '@/i18n'
 import { LayoutGrid } from '@lucide/vue'
 import { computed } from 'vue'
 import { UPopover, UProgress } from '@/ui'
@@ -53,7 +53,7 @@ const peakTone = computed(() => toneOf(peak.value?.usedPercent))
     <div class="qc__pop">
       <section class="qc__group">
         <h5>{{ t('console.quotaCell.usageGroup') }}</h5>
-        <div class="qc__row"><span>{{ tokenLabel ?? t('console.quotaCell.windowTokens') }}</span><b class="mono">{{ tokens == null ? '—' : fmtCompact(tokens) }}</b></div>
+        <div class="qc__row"><span>{{ tokenLabel ?? t('console.quotaCell.windowTokens') }}</span><b class="mono">{{ tokens == null ? '—' : formatNumber(tokens) }}</b></div>
         <div v-if="concurrency" class="qc__row"><span>{{ t('console.key.liveConcurrency') }}</span><b class="mono">{{ concurrency.used ?? '—' }} / {{ concurrency.max ?? '∞' }}</b></div>
       </section>
       <section class="qc__group">

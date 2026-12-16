@@ -110,6 +110,29 @@ async fn create_route_should_create_an_empty_group() {
 }
 
 #[tokio::test]
+async fn group_conflicts_distinguish_duplicate_names_from_stale_edits() {
+    let fixture = authenticated_fixture().await;
+    let duplicate = json!({"name": "Alpha routing", "color": "#2563EBFF"});
+    let stale = json!({
+        "id": PRIMARY_GROUP_ID,
+        "expectedUpdatedAt": "2000-01-01T00:00:00Z",
+        "name": "Renamed routing",
+        "color": "#F43F5ECC"
+    });
+    for (uri, body, code) in [
+        ("/api/admin/account-groups/create", duplicate, 40903),
+        ("/api/admin/account-groups/update", stale, 40902),
+    ] {
+        let response = request(router(&fixture), Method::POST, uri, Some(body), true).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            response_json(response).await,
+            json!({"code": code, "message": "当前资源状态冲突，请刷新后重试", "data": null})
+        );
+    }
+}
+
+#[tokio::test]
 async fn update_route_should_replace_group_fields() {
     let fixture = authenticated_fixture().await;
     let response = request(

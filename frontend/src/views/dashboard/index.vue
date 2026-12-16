@@ -82,11 +82,13 @@ const empty = computed(() => !overview.value?.health.totalRequests)
 const labels = computed(() => (overview.value?.health.points ?? []).map(point => point.label))
 const usable = computed(() => dashboard.value?.poolSummary.normal ?? null)
 const total = computed(() => dashboard.value?.poolSummary.total ?? null)
-const token = (key: 'input' | 'output' | 'cachedInput' | 'cacheWriteInput' | 'reasoningOutput' | 'total') => {
+type TokenKey = 'input' | 'output' | 'cachedInput' | 'cacheWriteInput' | 'reasoningOutput' | 'total'
+const tokenCount = (key: TokenKey) => {
   const cost = overview.value?.cost
   const field = { input: 'inputTokens', output: 'outputTokens', cachedInput: 'cachedInputTokens', cacheWriteInput: 'cacheWriteInputTokens', reasoningOutput: 'reasoningOutputTokens', total: 'totalTokens' } as const
-  return cost?.tokenObservations[key] ? fmtCompact(cost[field[key]]) : null
+  return cost?.tokenObservations[key] ? cost[field[key]] : null
 }
+const token = (key: TokenKey) => { const value = tokenCount(key); return value == null ? null : fmtCompact(value) }
 const cacheRate = computed(() => percent(overview.value?.cost.cachedTokenRate))
 const updatedAt = computed(() => dashboard.value ? fmtClock(Date.parse(dashboard.value.asOf)) : '—')
 const series = computed<ChartSeries[]>(() => {
@@ -120,7 +122,7 @@ const summary = computed(() => {
 function point(si: number, pi: number) {
   if (tab.value === 'cost') return formatUsd(overview.value?.cost.points[pi]?.[si ? 'noCacheCost' : 'estimatedCost'] ?? null)
   const value = series.value[si]?.values[pi]
-  return value == null ? '—' : tab.value === 'latency' ? milliseconds(value) : tab.value === 'cache' ? percent(value / 100)! : formatNumber(value)
+  return value == null ? '—' : tab.value === 'latency' ? milliseconds(value) : tab.value === 'cache' ? percent(value / 100)! : fmtCompact(value)
 }
 let refreshTimer: ReturnType<typeof setTimeout> | undefined
 function refresh() { refreshTime(); refreshPool(); refreshOverview(); refreshModels(); refreshRecent(); refreshLimited() }
@@ -145,13 +147,13 @@ function move(offset: number) { selectedId.value = recent.value?.items[index.val
 
     <CardRow cols="repeat(4, minmax(0, 1fr))" class="dash__kpis">
       <StatTile :label="t('console.dashboard.availableAccounts')" :icon="Users" :hue="METRIC_HUE.accounts" :value="usable" :loading="poolLoading"  :foot="[{ label: t('common.v76e547a8fa'), value: total == null ? null : fmtCompact(total) }, { label: t('console.dashboard.healthStates.unavailable'), value: total == null || usable == null ? null : fmtCompact(total - usable), tone: (total ?? 0) - (usable ?? 0) ? 'danger' : undefined }]" />
-      <StatTile :label="t('console.requests.diagnosticColumns.requestCount')" :icon="Activity" :hue="METRIC_HUE.requests" :delta="statDelta(overview?.comparison?.requestsPercent, '%', 'up')" :value="overview?.health.totalRequests" :format="fmtCompact" :loading="loading"  :foot="[{ label: 'RPM', value: dashboard?.currentRates?.requestsPerMinute == null ? null : formatNumber(dashboard.currentRates.requestsPerMinute), tone: 'info' }, { label: 'TPM', value: dashboard?.currentRates?.tokensPerMinute == null ? null : fmtCompact(dashboard.currentRates.tokensPerMinute), tone: 'info' }]">
+      <StatTile :label="t('console.requests.diagnosticColumns.requestCount')" :icon="Activity" :hue="METRIC_HUE.requests" :delta="statDelta(overview?.comparison?.requestsPercent, '%', 'up')" :value="overview?.health.totalRequests" compact :loading="loading"  :foot="[{ label: 'RPM', value: dashboard?.currentRates?.requestsPerMinute == null ? null : formatNumber(dashboard.currentRates.requestsPerMinute), tone: 'info' }, { label: 'TPM', value: dashboard?.currentRates?.tokensPerMinute ?? null, tone: 'info' }]">
         <USparkline :points="overview?.health.points.map(point => point.totalRequests) ?? []" color="var(--c-blue-solid)" />
       </StatTile>
-      <StatTile :label="t('console.dashboard.v11ecd117e4')" :icon="Boxes" :hue="METRIC_HUE.tokens" :delta="statDelta(overview?.comparison?.tokensPercent, '%', 'up')" :value="token('total')" :loading="loading"  :note="overview ? t('console.requests.coverage', { ...overview.cost.coverage }) : undefined" :foot="[{ label: t('common.vef899af5d2'), value: (token('input') ?? '—') + ' / ' + (token('output') ?? '—') }, { label: t('console.dashboard.vdd4e402aba'), value: overview ? formatUsd(overview.cost.estimatedCost) : null, tone: overview && (overview.cost.coverage.partial + overview.cost.coverage.unknown) ? 'warn' : undefined }]">
+      <StatTile :label="t('console.dashboard.v11ecd117e4')" :icon="Boxes" :hue="METRIC_HUE.tokens" :delta="statDelta(overview?.comparison?.tokensPercent, '%', 'up')" :value="tokenCount('total')" compact :loading="loading"  :note="overview ? t('console.requests.coverage', { ...overview.cost.coverage }) : undefined" :foot="[{ label: t('common.vef899af5d2'), value: [tokenCount('input'), tokenCount('output')] }, { label: t('console.dashboard.vdd4e402aba'), value: overview ? formatUsd(overview.cost.estimatedCost) : null, tone: overview && (overview.cost.coverage.partial + overview.cost.coverage.unknown) ? 'warn' : undefined }]">
         <USparkline v-if="overview?.cost.points.every(point => point.tokenObservations.input > 0)" :points="overview.cost.points.map(point => point.inputTokens)" color="var(--c-cyan-solid)" />
       </StatTile>
-      <StatTile :label="t('console.requests.columns.cacheHitRate')" :icon="Database" :hue="METRIC_HUE.cache" :delta="statDelta(overview?.comparison?.cachePoints, 'pt', 'up')" :value="cacheRate" :loading="loading"  :foot="[{ label: t('console.dashboard.v0be6347efb'), value: token('cachedInput') }, { label: t('console.portal.tokens.inputTokens'), value: token('input') }]">
+      <StatTile :label="t('console.requests.columns.cacheHitRate')" :icon="Database" :hue="METRIC_HUE.cache" :delta="statDelta(overview?.comparison?.cachePoints, 'pt', 'up')" :value="cacheRate" :loading="loading"  :foot="[{ label: t('console.dashboard.v0be6347efb'), value: tokenCount('cachedInput') }, { label: t('console.portal.tokens.inputTokens'), value: tokenCount('input') }]">
         <USparkline v-if="overview?.cost.points.every(point => point.cachedTokenRate != null)" :points="overview.cost.points.map(point => point.cachedTokenRate! * 100)" color="var(--c-purple-solid)" />
       </StatTile>
     </CardRow>

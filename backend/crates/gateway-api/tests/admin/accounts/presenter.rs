@@ -1,4 +1,4 @@
-//! 验证账号额度预测与原生模型目录的展示投影
+//! 验证账号额度预测、重置权益与原生模型目录的展示投影
 
 use bytes::Bytes;
 use gateway_admin::model::{
@@ -9,6 +9,61 @@ use gateway_api::admin::accounts::{
     AccountModelCatalogData, AccountQuotaForecastData, UnsupportedModelCatalogDocument,
 };
 use gateway_core::operation::RawJsonPayload;
+
+#[test]
+fn reset_credit_view_distinguishes_inventory_from_permission_to_consume() {
+    use chrono::{TimeDelta, Utc};
+    use gateway_admin::model::provider_credentials::ProviderResetCredit;
+    use gateway_api::admin::accounts::AccountResetCreditView;
+
+    let now = Utc::now();
+    let future = Some(now + TimeDelta::days(1));
+    let past = Some(now - TimeDelta::days(1));
+    let available = "available";
+    for (status, remaining, usable, expires_at, clears, expected) in [
+        (available, None, None, None, false, true),
+        (available, None, None, past, false, false),
+        (available, Some(2), Some(true), future, true, true),
+        (available, Some(0), Some(true), future, true, false),
+        (available, Some(2), None, future, true, false),
+        (available, Some(2), Some(false), future, true, false),
+        (available, Some(2), Some(true), future, false, false),
+        (available, Some(2), Some(true), None, true, false),
+        (available, Some(2), Some(true), past, true, false),
+        ("ineligible", Some(2), Some(true), future, true, false),
+        (
+            "eligibility_unknown",
+            Some(2),
+            Some(true),
+            future,
+            true,
+            false,
+        ),
+    ] {
+        let credit = ProviderResetCredit {
+            id: "credit_1".into(),
+            status: Some(status.into()),
+            title: None,
+            expires_at,
+            reset_type: None,
+            remaining,
+            usable_now: usable,
+            clears: if clears {
+                vec!["weekly".into()]
+            } else {
+                vec![]
+            },
+        };
+        let view = AccountResetCreditView::from((
+            credit,
+            gateway_api::TimePresenter::new(Default::default()),
+        ));
+        let value = serde_json::to_value(view).unwrap();
+        assert_eq!(value["canConsume"], expected, "{value}");
+        assert_eq!(value["usableNow"], serde_json::json!(usable));
+        assert_eq!(value["remaining"], serde_json::json!(remaining));
+    }
+}
 
 #[test]
 fn quota_forecast_projection_formats_capacity_and_preserves_null_zero() {

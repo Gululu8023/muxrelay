@@ -91,6 +91,11 @@ pub(crate) async fn live_call(
         Ok(prepared) => prepared,
         Err(error) => return gateway_error_response(&error),
     };
+    // Live 引导不经过 invoke_request，同样要让 Provider 能读取本次握手的原始身份。
+    let prepared = match crate::middleware::current() {
+        Some(origin) => prepared.with_request_scope(origin.extensions),
+        None => prepared,
+    };
     let request_id = prepared.request_id().clone();
     let started = match service
         .start_prepared_provider_endpoint(

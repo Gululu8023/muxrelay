@@ -850,7 +850,12 @@ impl<'a> AnalyticsSnapshot<'a> {
                 .map(|item| item.key.clone())
                 .collect::<Vec<_>>();
             let statement = if dimension == DiagnosticDimension::Account {
-                "select requested.id, historical.provider_kind, historical.provider_account_authentication_kind_snapshot as authentication_kind, historical.provider_account_plan_type_snapshot as plan_type, coalesce(historical.provider_account_email_snapshot,historical.provider_account_name_snapshot,requested.id) as name from unnest($1::text[]) requested(id) left join lateral (select provider_kind,provider_account_authentication_kind_snapshot,provider_account_plan_type_snapshot,provider_account_email_snapshot,provider_account_name_snapshot from model_request_observations mr where mr.provider_account_ref=requested.id order by mr.started_at desc,mr.id desc limit 1) historical on true"
+                // 历史快照允许空名称，空白邮箱或名称不能遮住后续的账号标识。
+                "select requested.id, historical.provider_kind, historical.provider_account_authentication_kind_snapshot as authentication_kind, historical.provider_account_plan_type_snapshot as plan_type, coalesce(
+                    nullif(regexp_replace(historical.provider_account_email_snapshot, '^[[:space:]]+|[[:space:]]+$', '', 'g'), ''),
+                    nullif(regexp_replace(historical.provider_account_name_snapshot, '^[[:space:]]+|[[:space:]]+$', '', 'g'), ''),
+                    requested.id
+                ) as name from unnest($1::text[]) requested(id) left join lateral (select provider_kind,provider_account_authentication_kind_snapshot,provider_account_plan_type_snapshot,provider_account_email_snapshot,provider_account_name_snapshot from model_request_observations mr where mr.provider_account_ref=requested.id order by mr.started_at desc,mr.id desc limit 1) historical on true"
             } else {
                 "select requested.id, null::text as provider_kind, null::text as authentication_kind, null::text as plan_type,coalesce(historical.client_api_key_name_snapshot,requested.id) as name from unnest($1::text[]) requested(id) left join lateral (select client_api_key_name_snapshot from model_request_observations mr where mr.client_api_key_ref=requested.id order by mr.started_at desc,mr.id desc limit 1) historical on true"
             };

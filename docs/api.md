@@ -138,7 +138,9 @@ HTTPS 来源以及缺失、`null` 或非法来源保留 `Secure`。`HttpOnly`、
 | 401 | `40101` / `40102` / `40103` | 会话缺失、过期或吊销 / 登录凭据错误 / 管理 API Key 错误 |
 | 403 | `40301` | 有效会话的身份无权访问目标接口；不清除会话 |
 | 404 | `40401` | 资源或管理接口不存在 |
-| 409 | `40901` | 资源状态冲突 |
+| 409 | `40901` | 资源状态冲突或未细分的冲突 |
+| 409 | `40902` | 提交的资源版本已过期 |
+| 409 | `40903` | 资源名称已存在 |
 | 429 | `42901` | 登录尝试过多 |
 | 429 | `42902` | 管理操作请求过于频繁；安全文案可说明具体受限操作 |
 | 500 | `50001` | 服务内部错误 |
@@ -152,11 +154,19 @@ HTTPS 来源以及缺失、`null` 或非法来源保留 `Secure`。`HttpOnly`、
 `50201`、`50202` 和 `50301` 的 `message` 提供可安全展示的具体原因；缺少安全消息时使用通用提示。
 认证错误和未知内部错误使用固定文案，不公开 Provider 内部 message、原始响应或凭据
 
+账号、分组和 Client Key 的单项与逐项批量编辑，以及运行设置、审查配置、已有审查规则和 Codex 隐私策略的编辑，仅在操作者主动保存且首次提交返回 HTTP 409（`40902`）时尝试自动合并。
+界面读取最新详情，核对编辑前的值、已提交草稿和最新值。若修改已全部生效，则不再写入。若改动相互独立且满足该页面的合并条件，则保留其余最新配置，携带对应接口的最新版本自动重提一次。后台刷新和手动重读都不会触发写入。
+
+单项编辑核对时选择保留本次修改，界面以草稿中已改的值为准，保留其余最新配置。校验通过且无需另行确认凭据目标时，按核对的版本直接提交一次。再次过期须重新核对。选择最新版本或已无差异时不写入。
+同一字段出现其他值、再次冲突或回读失败时交由操作者核对。涉及无法回读的新凭据或需要更换现有密钥的发送地址时，也须人工确认。
+创建、删除、重名和旧服务端的 `40901` 均不触发自动重提。结果未知时不自动重放，批量操作还会暂停后续提交。
+
 手动刷新令牌时，按错误类型处理：
 
 | `code` | 场景 | 调用方处理 |
 | --- | --- | --- |
-| `40901` | 刷新容量、账号租约占用或账号快照冲突 | 按提示等待，或重新查询账号后操作 |
+| `40901` | 刷新容量、账号租约占用或账号身份快照冲突 | 按提示等待，或重新查询账号后操作 |
+| `40902` | 提交刷新结果时凭据版本已变化 | 先核对账号状态，不自动重做上游刷新 |
 | `40001` | 缺少或无效的凭据、已确认刷新令牌失效或账号停用 | 检查凭据或重新授权 |
 | `50201` | 明确的上游失败，且未归类为凭据永久失效 | 根据安全消息处理上游拒绝、限流或服务异常 |
 | `50202` | 无法确认令牌轮换结果，包括 Claude 刷新响应无法确认 | 先核对账号状态，不要自动重发可能已轮换的一次性令牌 |
@@ -1026,8 +1036,10 @@ config 返回 `{ name, plaintextKey, providerKinds, claudePublicUrl }`，仅读�
 | `GET` | `/api/admin/accounts/quota-forecast` | `accountId` | 按需读取周/月容量预测、源窗口剩余估算与采样依据，不刷新上游额度 |
 | `POST` | `/api/admin/accounts/quota/refresh` | `{ accountId }` | 读取账号原生上游额度，同时同步额度所属状态 |
 | `GET` | `/api/admin/accounts/personal-info` | `accountId` | 按需汇聚 Provider 上游个人资料、累计活动与订阅信息，不更新额度或 credential |
+| `GET` | `/api/admin/accounts/local-activity` | `accountId` | 按部署时区统计 Claude OAuth 账号在本实例留存的请求活动 |
 | `GET` | `/api/admin/accounts/profile-avatar` | `accountId`、可选 `version` | 返回支持头像能力的 Provider 字节流，需要管理员会话；`version` 仅区分浏览器缓存 |
 | `GET` | `/api/admin/accounts/reset-credits` | `accountId` | 查询支持该能力的 Provider 重置卡，不读取本地库存 |
+| `GET` | `/api/admin/accounts/reset-credits/pending` | `accountId` | 只读当前账号的本地未决兑换记录，无需上游库存可用 |
 | `POST` | `/api/admin/accounts/reset-credits` | `{ accountId, creditId?, redeemRequestId }` | 使用 UUIDv4 操作标识消费 Provider 重置权益，重发规则按平台区分 |
 | `POST` | `/api/admin/accounts/reset-credits/resolve` | `{ accountId, redeemRequestId, confirm: "verified_upstream" }` | 人工核对后解除 Claude 未决消费的本地锁定，不发送上游请求 |
 | `GET` | `/api/admin/accounts/reset-credits/automation` | `accountId` | 读取自动使用开关与本地计划，不查询上游 |
@@ -1039,7 +1051,7 @@ config 返回 `{ name, plaintextKey, providerKinds, claudePublicUrl }`，仅读�
 | `POST` | `/api/admin/accounts/oauth/start` | `{ provider, name, accountId?, outboundProxyId?, outboundProxyUrl? }` | 为支持登录的 Provider 创建 flow；`accountId` 表示重新授权 |
 | `POST` | `/api/admin/accounts/oauth/complete` | `{ provider, flowId, callbackUrl, settings? }` | 消费 OAuth callback；首次授权可附带账号设置，重新授权保留原设置 |
 
-账号更新的 `expectedUpdatedAt` 是详情返回的 `updatedAt`；批量更新为与 `accountIds` 完全对应的 ID → 时间映射，不能缺项或额外带项。所有版本在配置锁和账号行锁内核对，任一冲突返回 409，整条命令不落部分字段；包含连接配置的保存与凭据 CAS 共用该事务。后台额度或凭据观测也会推进账号更新时间，编辑冲突须先读取最新事实，不能自动覆盖或重放。
+账号更新的 `expectedUpdatedAt` 使用编辑基线所在列表行或详情的原始 `updatedAt`。批量更新为与 `accountIds` 完全对应的 ID → 时间映射，不能缺项或额外带项。所有版本在配置锁和账号行锁内核对，任一版本过期返回 HTTP 409（`40902`），整条命令不落部分字段；包含连接配置的保存与凭据 CAS 共用该事务。后台额度或凭据观测也会推进账号更新时间。批量添加或移除分组只核对所选分组的成员关系，保留其他分组的最新变更。替换分组时核对完整分组集合。
 
 ### 查询与账号字段
 
@@ -1160,7 +1172,7 @@ profile 未提供套餐时保留原值；profile 查询失败仍保存成功取�
 编辑时省略或 `null` 表示保持原配置，空字符串表示清除代理并直连。列表和详情返回绑定的
 `outboundProxyId`（未绑定时为 `null`，禁用代理仍保留 ID）和不含认证信息的 `outboundProxyEndpoint`
 （未配置时为 `null`）；只有显式敏感导出包含完整 URL。
-指定代理后，推理、OAuth 服务端交换/刷新及账号辅助请求使用同一出口；代理失败不会退回直连。
+代理启用后，推理、OAuth 服务端交换/刷新及账号辅助请求使用同一出口；代理失败不会退回直连。
 浏览器打开的第三方 OAuth 授权页仍使用浏览器自身网络。
 账号出口与连接隔离见 [架构说明](architecture.md#账号出站代理)
 
@@ -1258,7 +1270,8 @@ Images 和 Search 按原始请求正文的模型 ID 检查，不依赖模型目�
 
 代理默认启用，更新 `enabled: false` 后保留配置、测试结果和账号绑定，关联账号的新请求改为直连，
 不应用该代理的位置覆盖；重新启用后恢复原出口及位置规则。省略 `enabled` 保留当前状态。
-禁用代理仍可执行连接测试，但不能以 ID 选择用于账号绑定、新的账号授权或导入
+已有账号的单项编辑和批量设置均可按 ID 绑定停用代理。停用期间请求直连，启用后新请求自动使用该代理，无需重新保存账号。
+停用代理仍可执行连接测试。新账号授权和导入按 ID 指定代理时，代理必须已启用。
 
 `detectLocation: true` 在测试连接时解析出口位置；结果 `location.status` 为 `notRequested`、
 `detected`、`failed` 或 `conflict`。`detected` 携带 `location`，`failed` 携带安全错误说明；
@@ -1482,8 +1495,9 @@ sub2api 的 `credentials.model_mapping` 不转换为本项目的账号模型限�
 Codex OAuth 账号只接受 `connection: { transport }`，不接受 `baseUrl`、`apiKey` 或 OAuth token。
 连接设置不能修改账号 ID、Provider 或认证类型，也不接受通用凭据文档。
 凭据与设置在同一事务中保存，任一校验或持久化失败均不落库。
-`GET /api/admin/accounts/detail` 对 API Key 账号额外返回 `credentialConfiguration: { base_url, transport }`；
-OAuth 账号返回 `credentialConfiguration: { transport }`。响应不回显密钥或 token；不适用的账号省略该字段。
+`GET /api/admin/accounts` 在当前页的账号条目内返回 `credentialConfiguration`，与该行的 `updatedAt` 一起用于编辑。
+`GET /api/admin/accounts/detail` 在响应数据顶层返回同名字段。OpenAI API Key 账号返回 `{ base_url, transport }`，
+OpenAI OAuth 账号返回 `{ transport }`。响应不回显密钥或 token。不适用的账号省略该字段。
 更新会推进凭据 revision 并失效目录与连接；旧版本会话不可静默续接到新上游
 
 OAuth start 使用：
@@ -1631,6 +1645,7 @@ OAuth 账号的额度、个人资料、订阅与重置卡请求先使用 `openai
 `GET /api/admin/accounts/personal-info?accountId=...` 需要管理员会话，提供 Codex、Claude OAuth 账号的个人信息。后端按账号能力并发读取资料统计与订阅，不支持的部分不发起查询，
 一次返回；每次请求均重新查询，不刷新 credential，不读取本地 usage/billing 记录，也不缓存或估算统计结果。
 OpenAI 查询沿用上述 404 路由回退；Claude 只读取官方订阅元数据和已保存的基础身份，不接入官方个人统计。
+Claude 个人信息弹窗另外查询[本地活动](#claude-本地活动)，单独显示数据来源和时间范围。该查询不会填充 `profile` 或改变资料与订阅的读取结果。
 
 响应 `data` 包含：
 
@@ -1683,6 +1698,23 @@ OpenAI 使用当前凭据、绑定的上游账号 ID 和账号出站代理访问
 保存时在账号行锁内核对 credential revision、Provider、认证类型与上游身份；读取也核对当前身份，换绑或删除后的旧观测不能混入新账号。
 OpenAI 查询含 404 回退共用最多 5 秒预算，响应最多 64 KiB；个人资料统计继续按需读取，不随订阅监督任务预取。
 
+### Claude 本地活动
+
+`GET /api/admin/accounts/local-activity?accountId=...` 需要管理员会话，仅支持 Claude OAuth 账号。
+统计范围为部署时区本周及之前 51 周，周日为每周第一天，当天统计到查询时刻。响应 `data` 包含：
+
+| 字段 | 类型 | 含义 |
+| --- | --- | --- |
+| `startDate`、`endDate` | 日期字符串 | 首日和当日，均包含在内，格式为 `YYYY-MM-DD` |
+| `timeZone` | 字符串 | 划分自然日所用的部署时区 |
+| `days` | 数组 | 按日期升序排列，每日一条，含 `date`、`requestCount`、`observedTokens` 和 `incompleteTokenRequests` |
+
+按请求开始时间归属自然日。`requestCount` 只统计该账号在当前实例仍有明细的已结束请求，包含失败、取消和中断，排除已恢复的原请求及单独导入的汇总。
+请求数为零表示当天没有留存的匹配记录。清理明细会影响结果，不能据此判断账号在其他客户端或实例上的使用情况。
+
+`observedTokens` 优先累加请求记录中的总量。缺少总量时只累加已观测的输入和输出，当天完全没有 Token 观测时返回 `null`。
+`incompleteTokenRequests` 是缺少总量且至少一侧输入或输出未知的请求数。该值非零时，已观测用量和日峰值可能偏低。
+
 ### 主动额度重置卡
 
 `GET /api/admin/accounts/reset-credits?accountId=...` 每次都查询对应 Provider，不用本地计划代替库存。
@@ -1702,13 +1734,25 @@ OpenAI 与 Anthropic 为 OAuth 账号提供，Claude 手动消费为尚待真实
     "resetType": "...",
     "remaining": null,
     "usableNow": null,
+    "canConsume": true,
     "clears": []
   }],
   "pendingRedemption": null
 }
 ```
 
-Claude 权益保留原生剩余次数 `remaining`、此刻可用状态 `usableNow` 和作用范围 `clears`，未知保持 `null`，不影响库存总量的含义。`pendingRedemption` 是本地未决消费记录 `{ requestId, creditId, outcome: null }`，与上游库存分开。
+管理端共用选卡、确认和结果反馈流程。每张卡的 `canConsume` 表示查询时该卡是否符合使用条件，仍须满足账号的 `consumeResetCredit` 能力且没有未决消费。
+Codex 卡需为 `available`，有到期时间时必须尚未到期。`canConsume` 仅供界面显示，消费请求不接受客户端传入此字段作为授权依据。
+
+Claude 的 `availableCount` 汇总已生效、未过期且未暂停的权益剩余次数。明细保留原生剩余次数 `remaining`、此刻可用状态 `usableNow` 和作用范围 `clears`，`usableNow` 未知时为 `null`。
+上游返回完整的非空明细时，可计入库存的权益按兑换资格标记为 `available`、`ineligible`（不具备资格）或 `eligibility_unknown`（资格未知）。
+只有 `available` 且 `usableNow = true`、`clears` 非空并仍在有效期内的权益才允许提交消费。
+上游未提供完整库存，或未确认资格且返回空列表时，查询报错，不能据此推断库存为零。
+
+`pendingRedemption` 是本地未决消费记录 `{ requestId, creditId, outcome: null }`，与上游库存分开。
+
+当 Claude 库存查询失败时，管理员可单独调用 `GET /api/admin/accounts/reset-credits/pending?accountId=...`。
+响应 `data` 仅含 `pendingRedemption`，无未决记录时该字段为 `null`。此查询不访问上游，不能用于判断库存数量或兑换是否成功。
 
 消费请求的 `redeemRequestId` 必须是小写、带连字符的 canonical UUIDv4。Codex 的 `creditId` 可省略，由上游选择
 可用卡。一次请求发出后若传输结果不明确，重试必须复用完全相同的 `redeemRequestId`、`creditId` 和
@@ -1720,7 +1764,11 @@ Codex 在确需重试时复用原 `redeemRequestId`。Codex 明确的上游 HTTP
 
 Claude 必须选择具体 `creditId`，发送前重新确认权益可用与组织身份。只有上游 `result: "reset"` 计为成功，5xx、408、丢失回包及未知结果均保留未决记录并返回 `50202`。当前不依赖未经实测的上游幂等行为，重复未决请求不会重发，不同操作标识在已有未决消费时返回 `409`。已成功的同一标识仅返回已存结果；已拒绝或人工核对结束的标识不得重放。明确的上游 4xx 拒绝返回公开的校验错误，不输出上游正文。
 
-到官方核对未决消费后，显式提交 `/reset-credits/resolve`。此接口按账号串行，只把该条未决记录标为人工核对，不宣称消费成功或修改库存，也不会触发上游消费。不得仅凭库存减少或额度回落自动解除未决状态
+浏览器未收到服务端回包时，刷新库存后可用原卡和原操作标识手动重试。即使卡已耗尽，服务端仍可返回已保存的成功结果。
+若首次请求从未到达服务端，重试可能在核验通过后实际消费权益。存在未决记录时须先核对，不能更换操作标识再次消费。
+
+到官方核对未决消费后，显式提交 `/reset-credits/resolve`。人工确认只对核对过的 `requestId` 有效，刷新后若换成另一笔记录，须重新核对。
+此接口按账号串行，只把该条未决记录标为人工核对，不宣称消费成功或修改库存，也不会触发上游消费。不得仅凭库存减少或额度回落自动解除未决状态
 
 ```json
 {
@@ -1806,7 +1854,7 @@ Codex 模型目录投影 `multi_agent_version: "disabled"`，并在 HTTP / 每�
 | `POST` | `/api/admin/account-groups/disable` | `{ id, expectedUpdatedAt }` | 禁用；已绑定 Key 保持受限，不回退到全部账号 |
 | `POST` | `/api/admin/account-groups/delete` | `{ id, expectedUpdatedAt }` | 删除未被 Client Key 引用的组 |
 
-写入请求拒绝未知字段。`expectedUpdatedAt` 为列表或详情返回的 `updatedAt`，在分组行锁内核对，不一致返回 409。
+写入请求拒绝未知字段。`expectedUpdatedAt` 为列表或详情返回的 `updatedAt`，在分组行锁内核对，不一致返回 HTTP 409（`40902`）。批量编辑策略时，安全重提沿用最新名称、描述和颜色。
 写入返回 `{ id, record, configRevision }`。删除或已提交变更的展示数据暂不可用时，`record` 为 `null`；
 客户端可重查列表获取展示数据
 
@@ -1874,7 +1922,7 @@ Key 列表还支持 `groupId`，用于分组绑定名单的服务端筛选与分
 - `contributionCount`、`hasMissingContributionCost`：外部汇总数量与缺失费用标记；汇总按桶起始时间归属，不伪造逐请求覆盖。
 
 普通详情不执行列表用量统计，`today` 与 `liveConcurrency` 为 `null`。编辑在控制面版本锁和 Key 行锁内检查 `expectedUpdatedAt`；
-不一致返回 `409`。调用方保留草稿、读取详情并让操作者核对，不能自动使用新版本覆盖。最近使用和预算结算不改变此配置版本。
+不一致返回 HTTP 409（`40902`）。单把编辑按 Provider 分别核对身份配置和安装种子。同一平台的身份配置整体取舍，种子单独合并。最近使用和预算结算不改变此配置版本。
 
 ### 批量编辑与模型统计
 
@@ -1885,7 +1933,7 @@ Key 列表还支持 `groupId`，用于分组绑定名单的服务端筛选与分
 仅明确提交时同时更新 OpenAI 和 Anthropic 的种子。画像设为 `null` 恢复继承且保留原种子。
 批量编辑不清零费用、不重置已有预算窗口，不修改名称或密钥值。
 `expectedUpdatedAt` 是与 `ids` 一一对应的 `{ "Key ID": "更新时间" }` 映射，必须完整提供，不能包含额外 Key。
-控制面事务持锁后核对全部版本，任一版本冲突整条命令回滚。新前端逐把调用以提供成功、失败、冲突及未执行结果；
+控制面事务持锁后核对全部版本，任一版本冲突整条命令回滚。管理界面逐把调用，版本过期时按本次修改的限额、分组集合和各 Provider 的画像覆盖分别核对，保留最新安装种子。
 结果未知时停止后续提交，读取详情并由操作者核对后才允许重发，已成功项不会重发。
 
 模型明细返回 `{ items, total, page, pageSize }`，`page` 默认 1，`pageSize` 默认 20、范围 1–100。
@@ -2015,7 +2063,7 @@ HTTP 返回 `429`，`error.code` 为 `key_daily_budget_exceeded` 或 `key_weekly
 | `POST` | `/api/admin/settings/admin-api-key/regenerate` | 重新生成并一次性返回完整管理 API Key |
 
 读取设置返回 `configRevision`。更新请求必须携带读取时的同一版本；版本比较、设置替换和审计在同一事务内完成。
-并发修改导致版本过期时返回 `409`，不保存当前请求；读取最新设置并确认差异后再提交，不能静默重试覆盖。
+并发修改导致版本过期时返回 HTTP 409（`40902`），不保存当前请求。管理界面按业务字段核对，使用最新 `configRevision` 提交。请求身份按平台整体取舍，预热开关与计划等关联配置不得跨版本拼接。
 成功响应返回新版本，后续请求使用发布后的快照
 
 位置检测返回 `status: detected` 与 `location`，双栈出口时区不一致时返回 `conflict`，
@@ -2052,7 +2100,8 @@ Claude 映射作用于 Messages、count_tokens 与原生模型目录：先映射
 `promptGuard` 核对 codex2api 提交 `811ad451e29d752cc01a13acaacc25074b515034`，使用 MuxRelay 的来源、类别与复审合同 `muxrelay-guard-v2`。内部职责见 [Prompt 审查架构](architecture.md#prompt-审查)。
 覆盖 Codex Responses HTTP／WebSocket、Claude Messages 和 count_tokens；本地分析读取最终原文，Claude 外部复审投影先经 veil。
 同一规则在重复归一化视图中不重复计分；只有当前用户文本参与决策，历史／系统／工具内容只形成审计证据。纯信号和仅观察类别不推高决策分。普通命中遵循本地告警／阻断策略，严格规则独立达到阈值后直接终止，不调用外部复审。
-图片、二进制与签名历史按 `text_only` 明示范围；意外遗漏的可执行文本属于覆盖不足
+Codex 子代理消息（`agent_message`）和推理历史中的明文按历史内容审查。图片、二进制、签名历史与加密内容块按 `text_only` 明示范围。`reasoning` 的 `encrypted_content` 非空时，即使 `content` 为 `null` 也标为 `text_only`，明文摘要仍参与审查。若另有无法归类的内容，`incomplete` 优先。
+无法归类的可执行内容仍属于覆盖不足，强制模式下返回 400，不受普通命中动作或外部复审失败策略影响。
 
 | 字段 | 默认值与合同 |
 | --- | --- |
@@ -2091,8 +2140,8 @@ Claude 与审查配置不属于通用设置更新，使用以下管理员接口�
 | `GET /api/admin/claude/privacy/status` | 动态健康、映射容量与计数，不含规则目录；管理端只在该页可见时低频刷新 |
 | `GET /api/admin/claude/privacy/rules` | 与完整入口相同的规则分页参数和安全投影，只读运行时内存规则，不读取映射库或运行健康探针；未初始化时为 null |
 | `GET /api/admin/claude/models?keyId=…` | 指定 Key 的有效原生模型集合；不存在 404、禁用 403、依赖不可用 503 |
-| `GET /api/admin/prompt-guard/settings` | `{configRevision, config, retentionDays}`，密钥只返回配置状态 |
-| `POST /api/admin/prompt-guard/settings/update` | `{configRevision, config}`，revision 冲突 409；密钥省略保留、空字符串清除 |
+| `GET /api/admin/prompt-guard/settings` | `{configRevision, config, retentionDays}`，复审密钥只返回 `hasApiKey` 和 `apiKeyCount`，数量相同不能证明密钥相同 |
+| `POST /api/admin/prompt-guard/settings/update` | `{configRevision, config}`，版本过期返回 HTTP 409（`40902`）；密钥省略保留、空字符串清除。复审地址变化、替换或清除密钥时不自动重提 |
 | `GET /api/admin/prompt-guard/policy` | 当前配置 `configRevision`、规则版本与 `rulesRevision`、类别用途、阈值、表达式和启停状态；仅 `source=custom` 的规则包含字符串 `name`、`summary` |
 | `GET /api/admin/prompt-guard/rules` | 必填 `page/pageSize`，可按 `search/category/source/enabled` 筛选；完整目录先筛选再分页，返回 `items/total/categories/configRevision` 和策略元信息 |
 | `GET /api/admin/prompt-guard/rules/stats` | 可选 `protocol`；按规则 ID 汇总最近 24 小时的 `{ruleId, hits, blocked, observed}`，返回 `items/windowHours/observedAt`。同一请求对同一规则只计一次，`blocked` 为最终处置 block，`observed` 为观察模式下拟告警或拟拦截；同协议结果最多复用 60 秒 |
@@ -2116,7 +2165,7 @@ Claude 与审查配置不属于通用设置更新，使用以下管理员接口�
 
 `eventsOnly=true` 仅返回原始处置事件，覆盖保留期，不受 `start/end` 时间窗限制；可组合 `processingStatus=pending|processed` 和其他筛选，分别读取全部、待处理或已处理事件。单独提供 `processingStatus` 也沿用同一事件范围。自动待办仅来自当前有效锁或明确的 `cyber_policy/content_policy_violation`；已有人工处置的事件保留处理或重开状态。普通告警、本地观察、复审故障、取消和原生 refusal 不自动进入待办；未人工处理且仅因锁进入的事件在锁到期后自然离开。被已有锁拦下的后续请求继承原事件状态，不重复形成事件。每条记录的 `workflow` 包含 `eventRequestId`、`needsReview`、`status`（`not_required/pending/processed`）、`revision`、`followupCount`、处理结论及 `restriction` 当前事实；`followupCount` 为当前仍保留的关联后续被锁请求数。`summary.pending` 与 `summary.activeRestrictions` 是当前查询集合内的待办和有效限制事件数，完整事件和限制数量分别通过事件列表及 `/locks` 获取。普通审查日志省略人工状态筛选，沿用请求时间窗。可选 `restriction=active` 仅返回限制仍在生效的原始事件，同样覆盖保留期；可选 `sort=restricted_first` 让限制生效的记录排在最前，其余仍按时间倒序，省略时按时间倒序。
 
-处置 `targets` 为 1–100 项 `{requestId, revision, lockId?, lockRevision?}`，revision 使用 `workflow.revision`，初次为 0。`keep/release` 必须提供非空原因及当前锁版本；`release` 仅接受单事件，`resolve` 不接受仍有有效限制的事件。批量操作原子提交，过期版本返回 409，不能覆盖其他管理员的结论；理由最多 1000 个 Unicode 字符。`reopen` 必须提供去除首尾空白后非空的原因，可将已终结（`outcome != running`）、具有真实非 disabled 摘要的原始请求首次加入待处理，也可重开已处理事件；后续被锁请求、缺摘要或未执行审查的请求不能另造事件。人工入队不改变请求结论、规则或锁，操作、审计与处置历史同事务保存；重新打开和再次处理均保留历史。
+处置 `targets` 为 1–100 项 `{requestId, revision, lockId?, lockRevision?}`，revision 使用 `workflow.revision`，初次为 0。`keep/release` 必须提供非空原因及当前锁版本；`release` 仅接受单事件，`resolve` 不接受仍有有效限制的事件。批量操作原子提交，过期版本返回 409，不能覆盖其他管理员的结论；理由最多 1000 个 Unicode 字符。`reopen` 必须提供去除首尾空白后非空的原因，可将已终结（`outcome != running`）、具有真实非 disabled 摘要的原始请求首次加入待处理，也可重开已处理事件；同范围内无需核查的原始请求也可直接 `resolve` 记录核查结论。后续被锁请求、缺摘要或未执行审查的请求不能另造事件。人工入队或核查不改变请求结论、规则或锁，操作、审计与处置历史同事务保存；重新打开和再次处理均保留历史。
 
 限制状态为 `active/released/expired/superseded`，最后一项表示已被后续事件替代；范围为 `session/prompt/session_and_prompt`。接口保留未到期锁的事实，界面结合当前审查模式说明限制是否暂停；停用或观察模式不执行限制，恢复强制模式及锁定功能后未到期锁继续生效。触发请求先于锁过期被清理时，仍可通过 `/locks` 的事件、版本和范围解除，不能伪造缺失的审查详情。处置历史保留至请求及有效限制都不存在后按保留期清理。
 列表 assessment 仅保留 `action/wouldAction/mode/decisionScore/coverage/totalMs/upstreamPolicy/reasonCode/categoryNames`，完整命中和复审数据按详情读取。
@@ -2137,6 +2186,8 @@ Claude 与审查配置不属于通用设置更新，使用以下管理员接口�
 候选状态为 `pending → published → disabled`，待审核项可 `dismiss`，已忽略项可 `reopen`。普通保存仅允许 pending/disabled，已发布规则的匹配内容须先停用再修改；人工新建规则同样须发布后才生效。
 候选的 `rule` 可为 `null`；非空规则包含字符串 `name`、`summary`，旧 JSON 缺字段时读出空字符串，显式 `null` 不接受。保存时先拒绝控制字符和换行（含 U+2028、U+2029），再去首尾空白；空字符串表示未填写。名称最多 40 个、说明最多 200 个 Unicode 标量值字符。模型生成不要求这两个字段，重新生成保留管理员已有名称和说明，不采用模型返回的展示信息。策略目录的内置规则不返回这两个字段，由界面语言包提供名称和说明。
 `candidates/metadata` 只接受 `id`、`revision`、`name`、`summary`，`id/revision` 须为正整数，两个展示字段均必填且为字符串；匹配内容和 rationale 保持不变。成功返回管理信封 `data` 为完整候选，`status=published`，候选 revision 推进 3 次，全局规则代次推进 2 次；状态不符或版本过期返回 409。停用、保存、重新发布及审计在一个事务提交，任何失败整体回滚，沿用 `rule/rationale` 和 `status:*` 审计字段。
+已有候选的 `candidates/save` 和已发布规则的 `candidates/metadata` 仅在当前状态允许编辑且提交的版本较旧时返回 `40902`。状态不允许编辑等冲突仍为 `40901`。
+自动重提前须核对候选 ID、状态和规则 ID 均未改变。匹配条件整体取舍，已发布规则只提交名称和说明。生成、发布、驳回、停用和重新打开不自动重提。
 修改展示字段不会批量重新发布已有规则。
 最多同时启用 256 条自定义规则，不能覆盖内置 ID 或发布匹配空串的规则。生成结果必须通过结构和正则校验，并按运行时归一化、逐块匹配和有效计分规则命中来源证据，表达式的泛化范围仍由管理员审核。候选 `evidence` 保持文本预览；内部保留脱敏块边界。候选的 `evidenceQuality` 为 `complete`、`truncated`、`unavailable`、`no_current_user`、`disabled`、`manual` 或 `expired`（证据超过保留期后由清理任务写入），只有 `complete` 可调用学习模型生成规则，其余仅支持人工分析和编辑。
 候选保存、状态变更与解锁均携带 revision，过期返回 409；状态、规则代次及管理审计在同一事务提交。证据仅管理员可见，反馈与学习证据沿用 `usageRetentionDays` 清理，管理审计沿用审计保留期。
@@ -2148,7 +2199,7 @@ Claude 与审查配置不属于通用设置更新，使用以下管理员接口�
 
 - `GET /api/admin/audit`：必填 `page`、`pageSize`（1–100）；可选 `actor`、`action`、`entityKind`、`entityRef`、`requestId`、`result`、`start`、`end`。
 - 文本字段精确匹配；`result` 为 `succeeded / failed / conflict`。时间须带时区，范围为 `[start, end)`；服务端按 `createdAt DESC, id DESC` 稳定分页，计数与页内容共用一个语句快照。
-- 返回 `{items,total,page,pageSize,entityKinds}`，列表包含事件 ID、操作者类型与标识、请求 ID、动作、对象类型及标识、配置版本、结果、涉及字段名和创建时间。`sourceIp` 保留连接对端语义；`clientIp` 和 `ipSource` 分别为可信边界解析的客户端地址及来源（`peer/x-forwarded-for/x-real-ip/cf-connecting-ip`），历史未采集时为 null。失败登录另提供 `attemptedUsername`，不授予认证身份；未采集、超过 128 字节或含控制字符的输入不记录该字段。搜索匹配尝试用户名和两种 IP。`entityKinds` 的完整历史类别最多缓存 60 秒，本页出现的新类别立即加入；缓存不参与记录计数和分页。
+- 返回 `{items,total,page,pageSize,entityKinds}`，列表包含事件 ID、操作者类型与标识、请求 ID、动作、对象类型及标识、配置版本、结果、涉及字段名和创建时间。`entityLabel` 为写入事务内取得的对象展示名称快照，仅账号、Key、分组和代理提供。删除时取删除前的名称，账号名称为空时仍用邮箱，邮箱不写入字段差异。早于该字段的记录或无名称对象为 null，不按当前状态补写。搜索同时匹配该名称。`sourceIp` 保留连接对端语义；`clientIp` 和 `ipSource` 分别为可信边界解析的客户端地址及来源（`peer/x-forwarded-for/x-real-ip/cf-connecting-ip`），历史未采集时为 null。失败登录另提供 `attemptedUsername`，不授予认证身份；未采集、超过 128 字节或含控制字符的输入不记录该字段。搜索匹配尝试用户名和两种 IP。`entityKinds` 的完整历史类别最多缓存 60 秒，本页出现的新类别立即加入；缓存不参与记录计数和分页。
 - `GET /api/admin/audit/{id}` 按需读取详情，在摘要字段之外返回 `beforeValues / afterValues`。无记录返回 404；不根据当前配置补造历史值。
 
 字段差异来自服务端静态白名单，同业务写入事务保存。账号和 Key 批量写入、导入及定价变更按对象单独记录；金额保持十进制字符串。凭据、代理认证地址、隐私规则正文与映射、学习证据不进入差异。没有安全差异不等于操作没有执行。来源 IP 只取服务端连接对端，不信任客户端转发头；未观测时为 null。
@@ -2202,7 +2253,8 @@ Claude 仅覆盖原生 `web_search_*` 的 `user_location`，不插入 Codex 环�
 `GET /api/admin/privacy/codex` 返回 `{ revision, configRevision, policy }`；`POST` 同一路径接收 `{ revision, policy }`。`revision` 是隐私编辑版本，`configRevision` 是持久化后推进的运行快照发布版本。
 草稿最多 32 条规则、合计最多 32 步，搜索、分页和批量启停在本地草稿执行；最终由服务端统一编译与保存。有筛选时不调整规则顺序。
 `policy` 为必填对象，默认 `{ enabled: false, onError: "skip_rule", rules: [] }`。
-专项保存锁定现有配置行，只比较并推进 `codex_privacy_revision`，只写隐私字段；同一事务内推进全局 `config_revision` 并写安全审计。其他页面保存不会令未变更的隐私草稿冲突；同领域并发冲突返回 `409`。普通系统保存不写隐私列、不编译隐私规则。预览使用同一套生产编译和执行规则，不持久化样例或预览结果。
+专项保存锁定现有配置行，只比较并推进 `codex_privacy_revision`，只写隐私字段；同一事务内推进全局 `config_revision` 并写安全审计。其他页面保存不会令未变更的隐私草稿冲突；同领域版本过期返回 HTTP 409（`40902`）。普通系统保存不写隐私列、不编译隐私规则。预览使用同一套生产编译和执行规则，不持久化样例或预览结果。
+管理界面按 ID 合并整条规则，不拆分步骤。规则内容或顺序需要选择时保留草稿。全局开关、失败处理方式或规则序列不同且合并会产生双方都未提交过的执行组合时，须人工核对。
 保存成功表示数据库已提交；当前实例的运行应用状态通过 `/api/admin/system/config-status` 核对。待应用时才进行短期查询，不把当前实例状态当作其他实例的确认。
 通用设置的读写合同不包含 `codexPrivacyPolicy`、`promptGuard` 和 `claudePublicUrl`；这些字段只能通过各自的专项命令保存。
 只处理经网关发送的 OpenAI Responses HTTP／WebSocket 和独立 JSON 端点请求，不控制客户端直接发送的遥测。
@@ -2444,6 +2496,9 @@ models.dev 同步按档位导入可表示的 OpenAI/Anthropic Token 价格和对
 `POST /api/admin/settings/client-profiles/{provider}/preview`。OpenAI 保持既有返回格式。
 Anthropic 返回自身配置和有效身份，使用 `providerRequestProfiles.anthropic` 与 Key 的同名覆盖项。
 
+管理端按平台核对整份客户端身份。发生并发修改时，本地未改动的平台使用最新配置，双方都修改同一平台时按整份选择取舍。
+Key 的安装种子单独核对。保留修改后按核对的版本提交，服务端对提交的身份执行与预览相同的 Provider 校验。
+
 ### Claude 上游客户端身份
 
 默认配置为 `mode=preset`、`client=cli`、`platform=macos`、`arch=arm64`、`versionMode=latest`。
@@ -2459,8 +2514,10 @@ UA、SDK 头、正文版本标记来自请求内同一快照。设备身份按�
 Key 仅设置种子时使用 `{"inherit":{"installationSeed":"<UUID>"}}`，保持继承全局画像。
 控制请求使用默认画像的身份头，不携带推理 metadata、billing 或 Key 会话；count_tokens 不注入生成 metadata/billing。
 
-后台启动及每 24 小时在分布式租约内读取官方 latest/stable，先提交共享发布缓存再发布内存状态；
-每进程每分钟读取共享缓存。失败保留最后成功版本，离线基线标注日期。
+各进程启动时及正常运行期间每分钟读取共享发布缓存。持有分布式租约的任务正常每小时检查官方 latest/stable，
+先提交共享缓存再发布内存状态。短暂的缓存读错单独提示，回读成功后清除，不改变上次官方检查结论。
+官方检查失败时仍可使用上次核验的客户端身份，最新版本显示为未知。离线基线标注日期。
+固定版本、自定义和跟随请求的预览不显示自动发布通道的检查时间或同步错误。
 预览返回有效身份、发布来源、核验/检查时间、同步错误和独立模板修订；CLI 版本同步不代表模板重新核验。
 已有 Thread 恢复保存的身份；自动发布更新不使它失效，显式配置、安装种子或模板变化会拒绝续接。
 
@@ -2468,8 +2525,14 @@ Key 仅设置种子时使用 `{"inherit":{"installationSeed":"<UUID>"}}`，保�
 
 `providerRequestProfiles.openai` 保存通用选择，首次默认 `MacOS · Desktop · 自动最新`。
 更新语义见上节。初始化不读取 YAML 身份字段。
-该配置作用于 Client Key 的 OpenAI 模型请求与原生模型目录，适用于 HTTP/SSE、WebSocket、Images 和 Search。
+该配置作用于 Client Key 的 OpenAI 请求，适用于 HTTP/SSE、WebSocket、Images、Search 和 Live 通话引导。
 不改变 Anthropic、入站客户端版本门禁、账号认证或后台 Desktop 专属操作
+
+选择 `{"mode":"follow"}` 后，服务端按请求读取原生 Codex 的 `User-Agent` 和可选的 `originator`、`version`。
+UA 需以 Codex Desktop 或版本门禁支持的 Core 产品名及其 SemVer 开头。缺少有效 UA、身份头重复或互相冲突时，
+请求在发送上游前被拒绝。出站模型的 `version` 使用 UA 中的 Core 版本，Desktop 应用版本独立处理。
+Key 可另外指定安装种子。此模式的预览返回 `requiresClientIdentity=true`，没有预先确定的 UA 和版本。
+后台账号操作与目录发现没有入站身份，使用服务端默认画像。原生模型列表读取已发现的目录，不以客户端身份重新发起发现。
 
 自定义配置使用 `{ "mode": "custom", "userAgent": "完整 UA" }`。
 已识别的 `Codex Desktop`、`codex-tui`、`codex_exec`、`codex_cli_rs` 前缀由后端解析 `originator` 和 Core `version`，
@@ -2496,7 +2559,9 @@ UA 须为 1 至 4096 字节的单行可见 ASCII 文本，首尾不能含空白�
 
 TUI 默认标识为 `codex-tui`，Exec 为 `codex_exec`，入口后缀使用同一次解析的 Core 版本。
 `originator` 覆盖只更改产品名前缀和配套头，后缀仍表示所选入口。省略 `osType` 使用平台名称；
-自定义运行环境在自动更新时保持不变。未指定 `cliEntry` 时使用 `codex_cli_rs` 默认值且不添加入口后缀
+自定义运行环境在自动更新时保持不变。未指定 `cliEntry` 时使用 `codex_cli_rs` 默认值且不添加入口后缀。
+预览与保存预设时，`osType` 若为内置系统名 `Mac OS`、`Linux` 或 `Windows`，必须与所选平台一致。
+可自定义发行版名称，不按终端名称推断平台。已识别的自定义 UA 如带有 `codex-tui` 或 `codex_exec` 入口后缀，其版本必须与 Core 一致。
 
 `terminal` 填写官方客户端的真实终端标记，如 `iTerm.app/3.5.0`、`vscode/1.99.0`、`Apple_Terminal`、
 `Ghostty`、`WindowsTerminal`、`tmux-256color`、`xterm-256color`。省略时使用 `unknown`：

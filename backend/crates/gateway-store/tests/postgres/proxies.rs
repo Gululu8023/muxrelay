@@ -234,13 +234,13 @@ async fn disabled_proxy_projects_direct_while_preserving_bindings_and_credential
         seed.access_token_expires_at = Some(chrono::Utc::now());
         accounts.insert_provider_account(seed).await.unwrap();
     }
-    let original: Vec<serde_json::Value> =
-        sqlx::query_scalar("select to_jsonb(a) from provider_accounts a order by id")
-            .fetch_all(&database.pool)
-            .await
-            .unwrap();
     let original_revision = accounts.list_accounts().await.unwrap()[0].revision();
     for enabled in [false, true] {
+        let original: Vec<serde_json::Value> =
+            sqlx::query_scalar("select to_jsonb(a) from provider_accounts a order by id")
+                .fetch_all(&database.pool)
+                .await
+                .unwrap();
         let stale_revision = saved.revision;
         saved = proxies
             .update(
@@ -350,37 +350,46 @@ async fn disabled_proxy_projects_direct_while_preserving_bindings_and_credential
         );
         drop(reservation);
         if !enabled {
-            let error = admin
+            // 先解除原绑定，确保单项和批量保存都确实写入停用代理，重新启用时无需再保存。
+            let ids = vec![
+                "acct_enabled_openai".to_owned(),
+                "acct_enabled_xai".to_owned(),
+            ];
+            for id in &ids {
+                admin
+                    .update_account(
+                        update(&database.pool, id, AccountProxySelection::Direct).await,
+                        &context(),
+                    )
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(proxies.get(&saved.id).await.unwrap().account_count, 0);
+            admin
                 .update_account(
                     update(
                         &database.pool,
-                        "acct_enabled_openai",
+                        &ids[0],
                         AccountProxySelection::Saved(saved.id.clone()),
                     )
                     .await,
                     &context(),
                 )
                 .await
-                .unwrap_err();
-            assert_eq!(error.kind(), AdminStoreErrorKind::Conflict);
-            let error = admin
+                .expect("bind a disabled proxy to an existing account");
+            assert_eq!(proxies.get(&saved.id).await.unwrap().account_count, 1);
+            admin
                 .batch_update_accounts(
                     BatchUpdateAccounts {
                         expected_updated_at: crate::postgres::account_versions(
                             &database.pool,
-                            &[
-                                "acct_enabled_openai".to_owned(),
-                                "acct_enabled_xai".to_owned(),
-                            ],
+                            &ids,
                         )
                         .await,
                         quota_limits: Default::default(),
                         auto_use_quota_credits: None,
-                        account_ids: vec![
-                            "acct_enabled_openai".to_owned(),
-                            "acct_enabled_xai".to_owned(),
-                        ],
-                        enabled: Some(false),
+                        account_ids: ids,
+                        enabled: None,
                         concurrency_limit: None,
                         weight: None,
                         model_access: None,
@@ -391,14 +400,18 @@ async fn disabled_proxy_projects_direct_while_preserving_bindings_and_credential
                     &context(),
                 )
                 .await
-                .unwrap_err();
-            assert_eq!(error.kind(), AdminStoreErrorKind::Conflict);
-            let unchanged: Vec<serde_json::Value> =
-                sqlx::query_scalar("select to_jsonb(a) from provider_accounts a order by id")
-                    .fetch_all(&database.pool)
-                    .await
-                    .unwrap();
-            assert_eq!(unchanged, original);
+                .expect("batch bind a disabled proxy to existing accounts");
+            assert_eq!(proxies.get(&saved.id).await.unwrap().account_count, 2);
+            let rebound = accounts.list_accounts().await.unwrap();
+            assert_eq!(rebound.len(), 2);
+            assert!(
+                rebound
+                    .iter()
+                    .all(|account| account.outbound_proxy().is_none()
+                        && account.request_location().is_none()
+                        && account.revision() == original_revision
+                        && account.enabled())
+            );
         }
     }
     database.close().await;

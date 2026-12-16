@@ -412,6 +412,16 @@ impl AccountStore for PgAdminAccountStore {
         query: AdminAccountListQuery,
         runtime: gateway_admin::model::accounts::AccountRuntimeSnapshot,
     ) -> AdminStoreResult<AccountPage> {
+        self.list_accounts_with_configurations(query, runtime)
+            .await
+            .map(|(page, _)| page)
+    }
+
+    async fn list_accounts_with_configurations(
+        &self,
+        query: AdminAccountListQuery,
+        runtime: gateway_admin::model::accounts::AccountRuntimeSnapshot,
+    ) -> AdminStoreResult<(AccountPage, BTreeMap<String, ProviderDocument>)> {
         if query.page == 0 {
             return Err(AdminStoreError::new(
                 AdminStoreErrorKind::Invalid,
@@ -465,14 +475,15 @@ impl AccountStore for PgAdminAccountStore {
                 })
             })
             .collect::<AdminStoreResult<Vec<_>>>()?;
-        Ok(AccountPage {
+        let result = AccountPage {
             exhausting_unknown: page.exhausting_unknown,
             exhausting: page.exhausting,
             config_revision: page.config_revision,
             items,
             total: page.total,
             summary: page.summary,
-        })
+        };
+        Ok((result, page.credential_configurations))
     }
 
     async fn load_account(
@@ -536,6 +547,59 @@ impl AccountStore for PgAdminAccountStore {
             .into_iter()
             .map(admin_account_usage)
             .collect())
+    }
+
+    async fn load_account_activity(
+        &self,
+        account: &AccountRecord,
+        range: TimeRange,
+        timezone: gateway_core::time::DeploymentTimeZone,
+    ) -> AdminStoreResult<Vec<gateway_admin::model::accounts::AccountActivityDay>> {
+        use crate::postgres::observability::{begin_snapshot, get, optional_unsigned, unsigned};
+        use gateway_admin::model::accounts::AccountActivityDay;
+
+        self.query_budget
+            .run(&self.pool, "load account activity", |mut connection| async move {
+                let mut tx = begin_snapshot(&mut connection).await?;
+                // 仅统计仍有明细的终态请求，排除已恢复的中间失败，不混入外部汇总。
+                // 总量缺失时沿用账号窗口的已知分项口径，两个分项都缺失时保留 NULL。
+                let rows = sqlx::query(
+                    "select (started_at at time zone $5)::date as day,
+                            count(*) as request_count,
+                            sum(coalesce(total_tokens, input_tokens::numeric + output_tokens,
+                                         input_tokens, output_tokens))::bigint as observed_tokens,
+                            count(*) filter (where total_tokens is null and
+                                (input_tokens is null or output_tokens is null)) as incomplete_token_requests
+                     from model_requests
+                     where provider_account_ref = $1 and provider_kind = $2
+                       and started_at >= $3 and started_at < $4
+                       and outcome <> 'running' and recovered_at is null
+                     group by 1",
+                )
+                .bind(&account.id)
+                .bind(account.provider_kind.as_str())
+                .bind(range.start)
+                .bind(range.end)
+                .bind(timezone.name())
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(|error| postgres_unavailable("read account activity", error))?;
+                tx.commit()
+                    .await
+                    .map_err(|error| postgres_unavailable("finish account activity", error))?;
+                rows.iter()
+                    .map(|row| {
+                        Ok(AccountActivityDay {
+                            date: get(row, "day")?,
+                            request_count: unsigned(row, "request_count")?,
+                            observed_tokens: optional_unsigned(row, "observed_tokens")?,
+                            incomplete_token_requests: unsigned(row, "incomplete_token_requests")?,
+                        })
+                    })
+                    .collect()
+            })
+            .await
+            .map_err(|error| admin_store_error(ENTITY, error))
     }
 
     async fn load_account_usage_by_windows(

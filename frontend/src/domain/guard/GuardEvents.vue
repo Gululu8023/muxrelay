@@ -61,7 +61,7 @@ function released() { releasing.value = null; toast.push(t('console.guard.releas
       </UTable>
     </details>
     <GuardRecords :key="guardListKey(route.query)" events-only />
-    <GuardDispositionDialog :targets="targets" action="release" :context="releasing ? [releasing.client_key_name ?? releasing.client_key_id, releasing.protocol, t('guardWorkflow.scopes.' + releasing.scope)].join(' · ') : undefined" @close="releasing = null" @saved="released" @check="releasing = null; refreshLocks()" />
+    <GuardDispositionDialog :targets="targets" action="release" :snapshot="locks" :pending="pending" :check-error="error" :context="releasing ? [releasing.client_key_name ?? releasing.client_key_id, releasing.protocol, t('guardWorkflow.scopes.' + releasing.scope)].join(' · ') : undefined" @close="releasing = null" @saved="released" @check="refreshLocks" />
   </div>
 </template>
 <style scoped>

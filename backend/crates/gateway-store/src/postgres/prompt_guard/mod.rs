@@ -117,6 +117,30 @@ impl CandidateRow {
     }
 }
 
+async fn candidate_edit_conflict(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: i64,
+    revision: i64,
+    allowed: &[&str],
+    message: &'static str,
+) -> AdminError {
+    // 写前审计快照已锁住候选行。只在写入未命中时核实版本，状态不符或记录消失不能重提。
+    let current = sqlx::query_scalar::<_, i64>(
+        "select revision from prompt_guard_candidates where id=$1 and status=any($2)",
+    )
+    .bind(id)
+    .bind(allowed)
+    .fetch_optional(&mut **tx)
+    .await;
+    match current {
+        Ok(Some(current)) if revision > 0 && revision < current => {
+            AdminError::stale_revision(message)
+        }
+        Ok(_) => AdminError::conflict(message),
+        Err(error) => unavailable(error),
+    }
+}
+
 async fn save_candidate_in_transaction(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     context: &MutationContext,
@@ -130,9 +154,21 @@ async fn save_candidate_in_transaction(
         sqlx::query_as::<_, CandidateRow>("insert into prompt_guard_candidates(fingerprint, source, protocol, evidence_quality, rule_json, rationale) values('manual:' || $1,'manual','', 'manual',$2,$3) returning *")
             .bind(&update.rule.id).bind(rule).bind(&update.rationale).fetch_one(&mut **tx).await.map_err(unavailable)?
     } else {
-        sqlx::query_as::<_, CandidateRow>("update prompt_guard_candidates set rule_json=$1, rationale=$2, revision=revision+1 where id=$3 and revision=$4 and status in ('pending','disabled') returning *")
-            .bind(rule).bind(&update.rationale).bind(update.id).bind(update.revision).fetch_optional(&mut **tx).await.map_err(unavailable)?
-            .ok_or_else(|| AdminError::conflict("候选已更新或正在生效，请刷新后重试"))?
+        const EDITABLE: &[&str] = &["pending", "disabled"];
+        let Some(row) = sqlx::query_as::<_, CandidateRow>("update prompt_guard_candidates set rule_json=$1, rationale=$2, revision=revision+1 where id=$3 and revision=$4 and status=any($5) returning *")
+            .bind(rule).bind(&update.rationale).bind(update.id).bind(update.revision).bind(EDITABLE)
+            .fetch_optional(&mut **tx).await.map_err(unavailable)?
+        else {
+            return Err(candidate_edit_conflict(
+                tx,
+                update.id,
+                update.revision,
+                EDITABLE,
+                "候选已更新或正在生效，请刷新后重试",
+            )
+            .await);
+        };
+        row
     };
     audit(
         tx,
@@ -150,6 +186,7 @@ async fn transition_in_transaction(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     context: &MutationContext,
     action: CandidateAction,
+    editing_metadata: bool,
 ) -> Result<RuleCandidate, AdminError> {
     let (target, allowed): (&str, &[&str]) = match action.action.as_str() {
         "publish" => ("published", &["pending", "disabled"]),
@@ -175,9 +212,16 @@ async fn transition_in_transaction(
         }
     }
     let before = safe_candidate_snapshot(tx, "prompt_guard_candidate", action.id).await?;
-    let row = sqlx::query_as::<_, CandidateRow>("update prompt_guard_candidates set status=$1, revision=revision+1 where id=$2 and revision=$3 and status=any($4) and ($1 <> 'published' or rule_json is not null) returning *")
+    let Some(row) = sqlx::query_as::<_, CandidateRow>("update prompt_guard_candidates set status=$1, revision=revision+1 where id=$2 and revision=$3 and status=any($4) and ($1 <> 'published' or rule_json is not null) returning *")
         .bind(target).bind(action.id).bind(action.revision).bind(allowed).fetch_optional(&mut **tx).await.map_err(unavailable)?
-        .ok_or_else(|| AdminError::conflict("候选状态或版本已变化，证据记录须先形成规则草稿"))?;
+    else {
+        const MESSAGE: &str = "候选状态或版本已变化，证据记录须先形成规则草稿";
+        // 仅编辑已发布规则的首步使用外部草稿版本，独立的状态操作始终交给管理员确认。
+        if editing_metadata {
+            return Err(candidate_edit_conflict(tx, action.id, action.revision, allowed, MESSAGE).await);
+        }
+        return Err(AdminError::conflict(MESSAGE));
+    };
     if matches!(target, "published" | "disabled") {
         sqlx::query("update prompt_guard_rule_revision set revision=revision+1 where id=1")
             .execute(&mut **tx)
@@ -354,7 +398,7 @@ impl PromptGuardStore for PgPromptGuardStore {
         action: CandidateAction,
     ) -> Result<RuleCandidate, AdminError> {
         let mut tx = self.pool.begin().await.map_err(unavailable)?;
-        let candidate = transition_in_transaction(&mut tx, context, action).await?;
+        let candidate = transition_in_transaction(&mut tx, context, action, false).await?;
         tx.commit().await.map_err(unavailable)?;
         Ok(candidate)
     }
@@ -374,6 +418,7 @@ impl PromptGuardStore for PgPromptGuardStore {
                 revision: update.revision,
                 action: "disable".into(),
             },
+            true,
         )
         .await?;
         let mut rule = disabled
@@ -401,6 +446,7 @@ impl PromptGuardStore for PgPromptGuardStore {
                 revision: saved.revision,
                 action: "publish".into(),
             },
+            false,
         )
         .await?;
         tx.commit().await.map_err(unavailable)?;

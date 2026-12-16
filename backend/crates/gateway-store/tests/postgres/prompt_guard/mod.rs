@@ -1,7 +1,7 @@
 use super::TestDatabase;
 use gateway_admin::ports::retention::RetentionStore as _;
 use gateway_admin::{
-    model::{MutationActor, MutationContext},
+    model::{AdminConflictReason, AdminErrorKind, MutationActor, MutationContext},
     ports::prompt_guard::{
         CandidateAction, CandidateMetadataUpdate, CandidateUpdate, GuardIncident, GuardListQuery,
         PromptGuardStore,
@@ -39,20 +39,20 @@ async fn published_metadata_update_is_atomic_and_preserves_matching_rules() {
         )
         .await
         .unwrap();
-    assert!(
-        store
-            .update_published_metadata(
-                &context,
-                CandidateMetadataUpdate {
-                    id: draft.id,
-                    revision: draft.revision,
-                    name: "wrong state".into(),
-                    summary: String::new(),
-                }
-            )
-            .await
-            .is_err()
-    );
+    let wrong_state = store
+        .update_published_metadata(
+            &context,
+            CandidateMetadataUpdate {
+                id: draft.id,
+                revision: draft.revision,
+                name: "wrong state".into(),
+                summary: String::new(),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(wrong_state.kind(), AdminErrorKind::Conflict);
+    assert_eq!(wrong_state.conflict_reason(), None);
     let published = store
         .transition(
             &context,
@@ -69,19 +69,22 @@ async fn published_metadata_update_is_atomic_and_preserves_matching_rules() {
         .fetch_one(&db.pool)
         .await
         .unwrap();
-    assert!(
-        store
-            .update_published_metadata(
-                &context,
-                CandidateMetadataUpdate {
-                    id: published.id,
-                    revision: draft.revision,
-                    name: "stale".into(),
-                    summary: String::new(),
-                }
-            )
-            .await
-            .is_err()
+    let stale = store
+        .update_published_metadata(
+            &context,
+            CandidateMetadataUpdate {
+                id: published.id,
+                revision: draft.revision,
+                name: "stale".into(),
+                summary: String::new(),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(stale.kind(), AdminErrorKind::Conflict);
+    assert_eq!(
+        stale.conflict_reason(),
+        Some(AdminConflictReason::StaleRevision)
     );
     // 在重新发布的最后一次审计处注入失败，验证停用、保存、规则代次和先前审计全部回滚。
     sqlx::raw_sql("create function reject_guard_republish_audit() returns trigger language plpgsql as $$

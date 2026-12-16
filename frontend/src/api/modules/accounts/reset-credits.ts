@@ -11,6 +11,7 @@ export interface AccountResetCredit {
   resetType: string | null
   remaining: number | null
   usableNow: boolean | null
+  canConsume: boolean
   clears: string[]
 }
 
@@ -46,6 +47,15 @@ interface AccountResetCreditAutomationParam extends AccountIdParam {
 export function getAccountResetCredits(data: AccountIdParam, options: RequestOptions = {}) {
   return request<AccountResetCreditsResponse>({
     url: '/api/admin/accounts/reset-credits',
+    method: 'GET',
+    params: data,
+    ...options,
+  })
+}
+
+export function getPendingAccountResetCredit(data: AccountIdParam, options: RequestOptions = {}) {
+  return request<Pick<AccountResetCreditsResponse, 'pendingRedemption'>>({
+    url: '/api/admin/accounts/reset-credits/pending',
     method: 'GET',
     params: data,
     ...options,

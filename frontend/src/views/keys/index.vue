@@ -2,9 +2,9 @@
 import { useDebouncedSearch } from '@/composables/useDebouncedSearch'
 import { useRoute } from 'vue-router'
 import { keyAvailability } from '@/domain/key/keyAvailability'
-import { ChartColumn, Copy, Ellipsis, Pencil, Plus, Power, RotateCcw, Search, Trash2, SquareTerminal } from '@lucide/vue'
+import { ChartColumn, Copy, Ellipsis, KeyRound, Pencil, Plus, Power, RotateCcw, Search, Trash2, SquareTerminal } from '@lucide/vue'
 import { computed, ref, watch, onScopeDispose } from 'vue'
-import { ACTION_TONE, UButton, UColumnSettings, UDialog, UEmpty, UIconButton, UInput, UMenu, UNotice, UPagination, USelect, UTable, UUnlimited } from '@/ui'
+import { ACTION_TONE, UButton, UColumnSettings, UDialog, UEmpty, UField, UIconButton, UInput, UMenu, UNotice, UPagination, USegmented, USelect, UTable, UUnlimited } from '@/ui'
 import type { MenuItem, TableColumn } from '@/ui'
 import PageHeader from '@/layout/PageHeader.vue'
 import StatusText from '@/domain/shared/StatusText.vue'
@@ -18,6 +18,8 @@ import KeyQuotaInline from '@/domain/key/KeyQuotaInline.vue'
 import KeyBatchDialog from '@/domain/key/KeyBatchDialog.vue'
 import KeyStatisticsDialog from '@/domain/key/KeyStatisticsDialog.vue'
 import BulkBar from '@/patterns/BulkBar.vue'
+import BatchSummary from '@/patterns/BatchSummary.vue'
+import BatchResults from '@/patterns/BatchResults.vue'
 import ListPanel from '@/patterns/ListPanel.vue'
 import ListToolbar from '@/patterns/ListToolbar.vue'
 import { useColumnVisibility } from '@/composables/useColumnVisibility'
@@ -82,26 +84,35 @@ const allColumns = computed<TableColumn[]>(() => [
 const { columns, options: columnOptions, toggle: toggleColumn, reset: resetColumns } = useColumnVisibility('keys', () => allColumns.value, ['name', 'prefix', 'status', 'groups', 'quota', 'limits', 'today', 'lastUsedAt', 'actions'], ['name'])
 const form = ref<{ open: boolean, key: ApiKey | null }>({ open: false, key: null })
 const using = ref<ApiKey | null>(null)
-const statistics = ref<ApiKey | null>(null), batch = ref<ApiKey[] | null>(null), resetPeriod = ref<BudgetPeriod>('all')
+const statistics = ref<ApiKey | null>(null), batch = ref<ApiKey[] | null>(null), resetPeriod = ref<BudgetPeriod>('daily')
 const menu = (): MenuItem[] => [
   { key: 'statistics', label: t('console.key.statistics.open'), icon: ChartColumn },
   { key: 'reset-budget', label: t('console.key.reset'), icon: RotateCcw },
   { key: 'delete', label: t('console.delete'), icon: Trash2, danger: true, divider: true },
 ]
 const pending = ref<{ action: KeyAction, items: ApiKey[] } | null>(null)
-const busy = ref(false), stopped = ref(false), resultOpen = ref(false)
-type Outcome = { id: string, name: string, state: 'pending' | 'success' | 'failed' | 'skipped' | 'unknown', message?: string }
+const busy = ref(false), stopped = ref(false)
+type Outcome = { id: string, label: string, state: 'pending' | 'success' | 'failed' | 'skipped' | 'unknown', message?: string }
 const outcomes = ref<Outcome[]>([])
 const controller = new AbortController()
 onScopeDispose(() => controller.abort())
-function requestAction(action: KeyAction, items: ApiKey[]) { if (!busy.value) { pending.value = { action, items }; resetPeriod.value = 'all' } }
+function requestAction(action: KeyAction, items: ApiKey[]) { if (!busy.value) { pending.value = { action, items }; outcomes.value = []; resetPeriod.value = 'daily' } }
+function closeAction() { if (!busy.value) { pending.value = null; outcomes.value = [] } }
+// 确认与结果在同一弹窗：删除与重置置顶警告（重置文案随范围变化），启用与停用的说明放描述；摘要按当前状态分布。
+const actionWarning = computed(() => pending.value?.action === 'delete' ? t('console.key.actionHint.delete') : pending.value?.action === 'reset-budget' ? t('console.key.resetHints.' + resetPeriod.value) : '')
+const actionDescription = computed(() => pending.value && (pending.value.action === 'enable' || pending.value.action === 'disable') && !outcomes.value.length ? t('console.key.actionHint.' + pending.value.action) : undefined)
+const actionSummary = computed(() => {
+  const items = pending.value?.items ?? []
+  return (['enabled', 'disabled'] as const).map(key => ({ key, label: t('console.' + key), count: items.filter(item => item.enabled === (key === 'enabled')).length })).filter(group => group.count)
+})
+const actionItems = computed(() => (pending.value?.items ?? []).map(item => ({ id: item.id, label: item.name, key: item })))
 function menuAction(action: string, item: ApiKey) { if (action === 'statistics') statistics.value = item; else requestAction(action as KeyAction, [item]) }
 function batchSaved(ids: string[]) { for (const id of ids) selection.value.delete(id); refresh() }
 async function confirm() {
   if (!pending.value || busy.value) return
   const { action, items } = pending.value
-  pending.value = null; resultOpen.value = true; busy.value = true; stopped.value = false
-  outcomes.value = items.map(item => ({ id: item.id, name: item.name, state: 'pending' }))
+  busy.value = true; stopped.value = false
+  outcomes.value = items.map(item => ({ id: item.id, label: item.name, state: 'pending' }))
   for (const [index, item] of items.entries()) {
     const result = outcomes.value[index]!
     if (stopped.value || controller.signal.aborted) { result.state = 'skipped'; continue }
@@ -171,16 +182,25 @@ function saved() { if (form.value.key) selection.value.delete(form.value.key.id)
     <KeyUseDialog :key-item="using" @close="using = null" />
     <KeyStatisticsDialog :key-item="statistics" @close="statistics = null" />
     <KeyBatchDialog :items="batch" @close="batch = null" @saved="batchSaved" />
-    <UDialog :open="!!pending" :title="t('console.key.action.' + (pending?.action ?? 'delete'))" @close="pending = null">
-      <p>{{ pending?.items.map(item => item.name).join(', ') }}</p>
-      <UNotice tone="warn">{{ t('console.key.actionHint.' + (pending?.action ?? 'delete')) }}</UNotice>
-      <USelect v-if="pending?.action === 'reset-budget'" v-model="resetPeriod" :aria-label="t('console.key.quota')" :options="(['daily', 'weekly', 'all'] as const).map(value => ({ value, label: t(value === 'all' ? 'console.all' : 'console.key.' + value) }))" />
-      <template #footer><UButton @click="pending = null">{{ t('console.cancel') }}</UButton><UButton variant="primary" @click="confirm">{{ t('console.confirm') }}</UButton></template>
-    </UDialog>
-    <UDialog :open="resultOpen" :title="t('console.key.results')" @close="!busy && (resultOpen = false)">
-      <UNotice v-if="outcomes.some(item => item.state === 'unknown')" tone="warn">{{ t('console.unknownResult') }}</UNotice>
-      <div v-for="item in outcomes" :key="item.id" class="keys__result"><b>{{ item.name }}</b><span>{{ t('console.' + item.state) }}</span><p v-if="item.message">{{ item.message }}</p></div>
-      <template #footer><UButton v-if="busy" :disabled="stopped" @click="stopped = true">{{ t('console.key.stop') }}</UButton><UButton v-else @click="resultOpen = false">{{ t('console.close') }}</UButton></template>
+    <UDialog :open="!!pending" :title="t('console.key.action.' + (pending?.action ?? 'delete'))" :description="actionDescription" size="sm" @close="closeAction">
+      <div class="keys__batch">
+        <template v-if="!outcomes.length">
+          <UNotice v-if="actionWarning" tone="warn">{{ actionWarning }}</UNotice>
+          <BatchSummary :title="t('console.key.selectedCount', { count: pending?.items.length ?? 0 })" :groups="actionSummary" :items="actionItems">
+            <template #item="{ item }"><KeyRound :size="15" class="key-icon" /><span class="key-name">{{ item.label }}</span></template>
+            <template #meta="{ item }"><span v-if="!item.key.enabled" class="faint">{{ t('console.disabled') }}</span><GroupSwatches v-if="item.key.groups.length" :groups="item.key.groups" labeled /><span v-else>{{ t('console.key.allAccounts') }}</span></template>
+          </BatchSummary>
+          <UField v-if="pending?.action === 'reset-budget'" :label="t('console.key.resetScope')">
+            <USegmented v-model="resetPeriod" class="keys__period" :options="(['daily', 'weekly', 'all'] as const).map(value => ({ value, label: t(value === 'all' ? 'console.all' : 'console.key.' + value) }))" :aria-label="t('console.key.resetScope')" />
+          </UField>
+        </template>
+        <BatchResults v-else :items="outcomes" />
+      </div>
+      <template #footer>
+        <UButton v-if="busy" :disabled="stopped" @click="stopped = true">{{ t('console.key.stop') }}</UButton>
+        <UButton v-else @click="closeAction">{{ t(outcomes.length ? 'console.close' : 'console.cancel') }}</UButton>
+        <UButton v-if="!outcomes.length" :variant="pending?.action === 'delete' ? 'danger' : 'primary'" @click="confirm">{{ t('console.key.action.' + (pending?.action ?? 'delete')) }}</UButton>
+      </template>
     </UDialog>
   </div>
 </template>
@@ -193,7 +213,11 @@ function saved() { if (form.value.key) selection.value.delete(form.value.key.id)
 .kl { display: inline-flex; align-items: center; gap: 4px; }
 .kl b { font-weight: 600; }
 
-.keys__result { display: grid; grid-template-columns: 1fr auto; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--line); }.keys__result p { grid-column: 1 / -1; margin: 0; }
+.key-icon { flex: none; color: var(--text-3); }
+.key-name { overflow: hidden; text-overflow: ellipsis; }
+.keys__batch { display: grid; gap: var(--space-4); }
+.keys__period { display: flex; width: 100%; }
+.keys__period :deep(.u-seg__item) { flex: 1; justify-content: center; }
 .keys__state { display: grid; gap: 2px; min-width: 0; }
 .keys__recover { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-xs); color: var(--text-2); }
 </style>

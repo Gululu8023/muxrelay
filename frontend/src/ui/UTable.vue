@@ -39,6 +39,8 @@ const props = withDefaults(defineProps<{
   rowHeight?: string
   /** 返回 true 的行整体淡化（停用的资源）；操作列保持原样，便于直接启用 */
   rowDim?: (row: T) => boolean
+  /** 返回 false 的行禁用勾选框（不满足批量操作条件），未提供时全部可选 */
+  rowSelectable?: (row: T) => boolean
 }>(), { interactive: true, rowTier: 'single' })
 
 const emit = defineEmits<{
@@ -148,7 +150,7 @@ function cellValue(row: T, key: string) {
               </button>
             </td>
             <td v-if="selectable" class="is-check">
-              <UCheckbox :label="t('console.selectRow')" :model-value="!!selected?.has(row.id)" @update:model-value="emit('toggle', row.id)" />
+              <UCheckbox :label="t('console.selectRow')" :model-value="!!selected?.has(row.id)" :disabled="rowSelectable ? !rowSelectable(row) : false" @update:model-value="emit('toggle', row.id)" />
             </td>
             <td v-for="c in columns" :key="c.key" :class="{ 'is-nowrap': c.nowrap, 'is-num': c.kind === 'number', 'is-actions': c.kind === 'actions' }" :style="{ textAlign: alignOf(c) }">
               <slot :name="`cell-${c.key}`" :row="row">{{ cellValue(row, c.key) }}</slot>

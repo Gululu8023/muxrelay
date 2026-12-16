@@ -247,8 +247,16 @@ pub(crate) async fn append_safe_audits(
     revision: Revision,
 ) -> StoreResult<()> {
     let single = before.len() == 1;
+    let deleting_account = (event.action.as_str(), event.entity_kind.as_str())
+        == gateway_admin::model::audit::MutationAuditOperation::ProviderAccountDelete
+            .classification();
     for (id, values) in before {
-        let after = safe_snapshot(transaction, &event.entity_kind, &id).await?;
+        // 账号删除审计先于 DELETE 写入，差异仍应以删除后的空快照为准。
+        let after = if deleting_account {
+            Map::new()
+        } else {
+            safe_snapshot(transaction, &event.entity_kind, &id).await?
+        };
         let mut item = event.clone();
         if !single {
             item.id = format!("audit_{}", uuid::Uuid::now_v7().simple());

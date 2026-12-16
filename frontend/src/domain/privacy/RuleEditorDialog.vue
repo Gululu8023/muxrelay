@@ -44,7 +44,9 @@ function remove(index: number) { draft.value.steps.splice(index, 1); values.valu
 function save() {
   error.value = ''
   if (!draft.value.name.trim() || new TextEncoder().encode(draft.value.name.trim()).length > 192) { error.value = t('console.privacy.nameInvalid'); return }
-  if (total.value > 32 || !draft.value.steps.length) { error.value = t('console.privacy.stepsInvalid'); return }
+  // 合并后可能已超出上限：超限时只允许不增加总步骤数的修改，让操作者能逐步删减而不是只能整条删除
+  const before = props.otherSteps + (props.rule?.steps.length ?? 0)
+  if ((total.value > MAX_STEPS && total.value > before) || !draft.value.steps.length) { error.value = t('console.privacy.stepsInvalid'); return }
   const next = JSON.parse(JSON.stringify(draft.value)) as PrivacyRule
   for (const [index, item] of next.steps.entries()) {
     if (!item.selector.trim()) { selected.value = index; error.value = t('console.privacy.selectorRequired'); return }

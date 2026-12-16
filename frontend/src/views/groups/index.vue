@@ -10,9 +10,12 @@ import { inkOnColor } from '@/domain/shared/tint'
 import { useTheme } from '@/theme/useTheme'
 import LinkedNamesPopover from '@/domain/shared/LinkedNamesPopover.vue'
 import GroupFormDialog from '@/domain/group/GroupFormDialog.vue'
+import GroupBatchDialog from '@/domain/group/GroupBatchDialog.vue'
 import BulkBar from '@/patterns/BulkBar.vue'
 import ListPanel from '@/patterns/ListPanel.vue'
 import ListToolbar from '@/patterns/ListToolbar.vue'
+import ReconcilePanel from '@/patterns/ReconcilePanel.vue'
+import ConfigComparison from '@/patterns/ConfigComparison.vue'
 import { useColumnVisibility } from '@/composables/useColumnVisibility'
 import { useRemoteData } from '@/composables/useRemoteData'
 import { usePageState } from '@/composables/usePageCache'
@@ -82,29 +85,48 @@ function policySlots(group: AccountGroup) {
   ]
 }
 const menu = (group: AccountGroup): MenuItem[] => [{ key: 'delete', label: t(group.clientKeyCount ? 'console.group.deleteBlocked' : 'console.delete'), icon: Trash2, danger: true, disabled: group.clientKeyCount > 0 }]
-const pending = ref<{ kind: 'delete' | 'toggle', groups: AccountGroup[] } | null>(null)
+const pending = ref<{ kind: 'delete' | 'toggle', groups: AccountGroup[], targetEnabled: boolean } | null>(null)
 const busy = ref(false)
 type Outcome = { id: string, name: string, state: 'pending' | 'success' | 'failed' | 'skipped' | 'unknown', message?: string }
 const outcomes = ref<Outcome[]>([])
-const resultOpen = ref(false), actionError = ref(''), fresh = ref<AccountGroup | null>(null)
+const actionError = ref(''), fresh = ref<AccountGroup | null>(null)
+// 冲突或结果未知时进入核对：自动读取最新版本并对比，读取失败可重试；其他明确失败只显示原因
+const review = ref<'conflict' | 'unknown' | null>(null), readError = ref('')
+const groupView = (group: AccountGroup) => ({ name: group.name, enabled: group.enabled, clientKeyCount: group.clientKeyCount })
+const groupLabels = computed(() => ({ name: t('console.group.name'), enabled: t('console.key.status'), clientKeyCount: t('console.group.keys') }))
+// 批量操作走 GroupBatchDialog（显式目标状态、跳过不适用项）；本页确认弹窗只处理单行启停与删除。
+const batch = ref<{ action: 'edit' | 'enable' | 'disable' | 'delete', groups: AccountGroup[] } | null>(null)
+function batchSaved(ids: string[]) { for (const id of ids) selection.value.delete(id); refresh() }
 function requestAction(kind: 'delete' | 'toggle', groups: AccountGroup[]) {
-  actionError.value = ''; fresh.value = null; pending.value = { kind, groups }
+  // 固定用户点击时的启停目标。结果未知后只更新版本，不按最新状态反向操作。
+  actionError.value = ''; fresh.value = null; review.value = null; readError.value = ''; pending.value = { kind, groups, targetEnabled: !groups[0]!.enabled }
 }
+watch(review, value => { if (value && !fresh.value) void checkLatest() })
 async function checkLatest() {
   const group = pending.value?.groups[0]
   if (!group || busy.value) return
-  busy.value = true
-  try { fresh.value = await getAccountGroup(group.id, { silent: true }) }
-  catch (cause) { actionError.value = operationError(cause) }
+  busy.value = true; fresh.value = null; readError.value = ''
+  try {
+    const record = await getAccountGroup(group.id, { silent: true })
+    // 最新版本已是目标状态时操作已生效，直接结束
+    if (pending.value?.kind === 'toggle' && record.enabled === pending.value.targetEnabled) {
+      selection.value.delete(record.id); pending.value = null; refresh()
+      toast.push(t('console.reconcile.applied'), 'success')
+    } else fresh.value = record
+  }
+  catch (cause) {
+    if (pending.value?.kind === 'delete' && cause instanceof ApiError && cause.status === 404) {
+      selection.value.delete(group.id); pending.value = null; refresh()
+      toast.push(t('console.deleted'), 'success')
+    } else readError.value = operationError(cause)
+  }
   finally { busy.value = false }
 }
-function reconcile() {
-  if (!fresh.value || !pending.value) return
-  pending.value.groups = [fresh.value]; actionError.value = ''; fresh.value = null
-}
 async function confirm() {
-  if (!pending.value || busy.value || actionError.value) return
-  const { kind, groups } = pending.value
+  // 核对过最新版本后再次确认，即以最新版本为底稿执行
+  if (pending.value && review.value && fresh.value && !busy.value) { pending.value.groups = [fresh.value]; fresh.value = null; review.value = null; actionError.value = '' }
+  if (!pending.value || busy.value || actionError.value || review.value) return
+  const { kind, groups, targetEnabled } = pending.value
   busy.value = true
   outcomes.value = groups.map(group => ({ id: group.id, name: group.name, state: 'pending' }))
   let stopped = false
@@ -114,7 +136,7 @@ async function confirm() {
     try {
       const command = { id: group.id, expectedUpdatedAt: group.updatedAt }
       if (kind === 'delete') await deleteAccountGroup(command, { silent: true })
-      else await (group.enabled ? disableAccountGroup : enableAccountGroup)(command, { silent: true })
+      else await (targetEnabled ? enableAccountGroup : disableAccountGroup)(command, { silent: true })
       row.state = 'success'; selection.value.delete(group.id)
     }
     catch (cause) {
@@ -123,18 +145,20 @@ async function confirm() {
       row.state = knownRejection ? 'failed' : 'unknown'
       // 无法确定服务端是否已提交时停止后续操作，不自动重放未知结果。
       if (!knownRejection) stopped = true
-      if (groups.length === 1) actionError.value = row.message || t('console.unknownResult')
+      if (groups.length === 1) {
+        if (cause instanceof ApiError && cause.status === 409) review.value = 'conflict'
+        else if (!knownRejection) review.value = 'unknown'
+        else actionError.value = row.message
+      }
     }
   }
   busy.value = false; refresh()
-  if (groups.length > 1) { pending.value = null; resultOpen.value = true }
-  else if (!actionError.value) { pending.value = null; toast.push(t(kind === 'delete' ? 'console.deleted' : 'console.saved'), 'success') }
+  if (!actionError.value && !review.value) { pending.value = null; toast.push(t(kind === 'delete' ? 'console.deleted' : 'console.saved'), 'success') }
 }
 function saved() {
   if (form.value.group) selection.value.delete(form.value.group.id)
   refresh()
 }
-const boundSelection = computed(() => [...selection.value.values()].some(group => group.clientKeyCount > 0))
 </script>
 <template>
   <div class="page-fill">
@@ -145,7 +169,7 @@ const boundSelection = computed(() => [...selection.value.values()].some(group =
         <template #filters><UInput v-model="search" @keydown.enter="submitSearch" :placeholder="t('console.group.search')" :aria-label="t('console.group.search')" clearable><template #icon><Search :size="14" /></template></UInput><USelect v-model="status" :options="statusOptions" :aria-label="t('console.group.status')" /></template>
         <template #actions><UColumnSettings :options="columnOptions" @toggle="toggleColumn" @reset="resetColumns" /><UButton variant="primary" @click="form = { open: true, group: null }"><template #icon><Plus :size="15" /></template>{{ t('console.group.create') }}</UButton></template>
       </ListToolbar></template>
-      <template v-if="selection.size" #bulk><BulkBar :count="selection.size" @clear="selection.clear()"><UButton size="sm" variant="danger" :disabled="boundSelection || busy" :title="boundSelection ? t('console.group.deleteBlocked') : undefined" @click="requestAction('delete', [...selection.values()])">{{ t('console.delete') }}</UButton></BulkBar></template>
+      <template v-if="selection.size" #bulk><BulkBar :count="selection.size" @clear="selection.clear()"><UButton v-for="action in (['edit', 'enable', 'disable', 'delete'] as const)" :key="action" size="sm" :variant="action === 'delete' ? 'danger' : 'secondary'" :disabled="busy" @click="batch = { action, groups: [...selection.values()] }">{{ t('console.group.batch.actions.' + action) }}</UButton></BulkBar></template>
       <UTable :columns="columns" :rows="rows" :loading="loading" selectable row-tier="double" :row-dim="row => !row.enabled" :selected="selected" :all-selected="allSelected" :some-selected="someSelected" @toggle="toggle" @toggle-all="toggleAll" :interactive="false">
         <template #cell-name="{ row }"><div class="gp__row"><span class="gp__mark" :class="`is-ink-${inkOnColor(row.color, theme.mode)}`" :style="{ '--g': row.color }" aria-hidden="true"><Layers :size="16" :stroke-width="2.2" /></span><div class="gp__name"><span class="gp__title">{{ row.name }}</span><span class="faint">{{ row.description }}</span></div></div></template>
         <template #cell-enabled="{ row }"><StatusText :tone="row.enabled ? 'ok' : 'neutral'">{{ t(row.enabled ? 'console.enabled' : 'console.disabled') }}</StatusText></template>
@@ -182,11 +206,13 @@ const boundSelection = computed(() => [...selection.value.values()].some(group =
     <UDialog :open="!!pending" :title="t(pending?.kind === 'delete' ? 'console.delete' : 'console.group.status')" @close="!busy && (pending = null)">
       <p>{{ pending?.groups.map(group => group.name).join(', ') }}</p>
       <UNotice tone="warn">{{ t(pending?.kind === 'delete' ? 'console.group.deleteHint' : 'console.group.toggleHint') }}</UNotice>
-      <UNotice v-if="actionError" tone="danger">{{ actionError }}<UButton v-if="pending?.groups.length === 1" size="sm" :loading="busy" @click="checkLatest">{{ t('console.group.checkLatest') }}</UButton></UNotice>
-      <UNotice v-if="fresh" tone="info">{{ fresh.name }} · {{ t(fresh.enabled ? 'console.enabled' : 'console.disabled') }} · {{ t('console.group.keys') }}: {{ fresh.clientKeyCount }}<UButton size="sm" @click="reconcile">{{ t('console.group.confirmLatest') }}</UButton></UNotice>
-      <template #footer><UButton :disabled="busy" @click="pending = null">{{ t('console.cancel') }}</UButton><UButton variant="danger" :loading="busy" :disabled="!!actionError || (pending?.kind === 'delete' && pending.groups.some(group => group.clientKeyCount > 0))" @click="confirm">{{ t('console.confirm') }}</UButton></template>
+      <UNotice v-if="actionError" tone="danger">{{ actionError }}</UNotice>
+      <ReconcilePanel v-if="review && pending" compact :notice="t(review === 'unknown' ? 'console.unknownResult' : 'console.conflict')" :loading="busy && !fresh" :error="readError" :updated-at="fresh?.updatedAt" @retry="checkLatest">
+        <ConfigComparison v-if="fresh" :before="groupView(pending.groups[0]!)" :after="groupView(fresh)" :labels="groupLabels" :before-label="t('console.reconcile.selected')" caption="" />
+      </ReconcilePanel>
+      <template #footer><UButton :disabled="busy" @click="pending = null">{{ t('console.cancel') }}</UButton><UButton variant="danger" :loading="busy" :disabled="!!actionError || (!!review && !fresh) || (pending?.kind === 'delete' && (fresh ?? pending.groups[0])!.clientKeyCount > 0)" @click="confirm">{{ t('console.confirm') }}</UButton></template>
     </UDialog>
-    <UDialog :open="resultOpen" :title="t('console.group.batchResults')" @close="resultOpen = false"><div v-for="outcome in outcomes" :key="outcome.id" class="gp__result"><b>{{ outcome.name }}</b><span>{{ t('console.' + outcome.state) }}</span><p v-if="outcome.message">{{ outcome.message }}</p></div></UDialog>
+    <GroupBatchDialog :items="batch?.groups ?? null" :action="batch?.action ?? 'edit'" @close="batch = null" @saved="batchSaved" />
   </div>
 </template>
 
@@ -219,5 +245,4 @@ const boundSelection = computed(() => [...selection.value.values()].some(group =
 .gp__usage { display: inline-grid; gap: 2px; line-height: 1.35; font-size: var(--text-sm); }
 .gp__usage span { display: flex; justify-content: flex-end; gap: 8px; }
 .gp__usage i { font-style: normal; font-size: var(--text-xs); }
-.gp__result { display: grid; grid-template-columns: 1fr auto; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--line); } .gp__result p { grid-column: 1 / -1; margin: 0; }
 </style>

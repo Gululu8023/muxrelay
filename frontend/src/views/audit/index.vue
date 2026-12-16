@@ -49,8 +49,19 @@ function actor(row: AuditSummary) {
   if (['anonymous', 'admin_api_key', 'system'].includes(row.actorRef)) return label('actors', row.actorRef)
   return row.actorRef
 }
+// 全局唯一的设置对象没有可读标识；管理请求失败记录的是固定路由，按资源与动作翻译。
+const singletonKinds = new Set(['runtime_settings', 'codex_privacy', 'backup_settings'])
+const routeKinds: Record<string, string> = { accounts: 'provider_account', 'client-keys': 'client_api_key', proxies: 'outbound_proxy', 'account-groups': 'account_group', settings: 'runtime_settings', privacy: 'codex_privacy' }
+/** 对象优先显示写入时的名称快照；没有快照的旧记录回退原始标识，原始标识可悬停或在详情中核对。 */
 function entity(row: AuditSummary) {
   if (row.entityKind === 'admin_session' && row.entityRef === 'login') return label('actions', 'admin.login')
+  if (row.entityLabel) return row.entityLabel
+  if (singletonKinds.has(row.entityKind)) return '—'
+  if (row.entityKind === 'admin_command') {
+    const match = /^\/api\/admin\/([a-z-]+)\/([a-z-]+)$/.exec(row.entityRef)
+    const kind = match ? routeKinds[match[1]!] : undefined, verb = match?.[2]!.replaceAll('-', '_')
+    if (kind && verb && i18n.global.te('console.audit.actions.' + verb)) return label('categories', kind) + ' · ' + label('actions', verb)
+  }
   return row.entityRef
 }
 const { data: bounds, loading: boundsLoading, pending: boundsPending, error: boundsError, refresh: refreshBounds } = useRemoteData(signal => getTimeRange(timeQuery.value, { signal, silent: true }), { cache: 'audit.bounds', key: resourceKey })
@@ -68,9 +79,11 @@ const facts = computed(() => {
   const row = detail.value
   if (!row) return []
   // 两列排布：成对的短字段在前，较长的标识独占一行放最后。
-  return ['actorRef', 'actorKind', 'attemptedUsername', 'entityKind', 'entityRef', 'clientIp', 'sourceIp', 'ipSource', 'configRevision', 'requestId', 'id'].map(key => ({
-    key, label: t('console.audit.fields.' + key), value: row[key as keyof typeof row],
-    text: key === 'actorRef' ? actor(row) : key === 'actorKind' ? label('actors', row.actorKind) : key === 'entityKind' ? label('categories', row.entityKind) : key === 'entityRef' ? entity(row) : key === 'ipSource' && row.ipSource === 'peer' ? t('console.audit.directPeer') : display(row[key as keyof typeof row]),
+  // 对象显示名称与原始标识不同时，额外列出原始标识供核对。
+  const keys = ['actorRef', 'actorKind', 'attemptedUsername', 'entityKind', 'entityRef', ...(entity(row) !== row.entityRef ? ['entityId'] : []), 'clientIp', 'sourceIp', 'ipSource', 'configRevision', 'requestId', 'id']
+  return keys.map(key => ({
+    key, label: t('console.audit.fields.' + key), value: key === 'entityId' ? row.entityRef : row[key as keyof typeof row],
+    text: key === 'actorRef' ? actor(row) : key === 'actorKind' ? label('actors', row.actorKind) : key === 'entityKind' ? label('categories', row.entityKind) : key === 'entityRef' ? entity(row) : key === 'entityId' ? row.entityRef : key === 'ipSource' && row.ipSource === 'peer' ? t('console.audit.directPeer') : display(row[key as keyof typeof row]),
   }))
 })
 // 副标题只放时间；操作者、对象等在下方事件信息里各出现一次，不在副标题、摘要条和标签页间重复。
@@ -120,7 +133,7 @@ watch(data, value => { if (value && pendingPosition.value !== null) { position.v
     <template #cell-clientIp="{ row }"><CopyText v-if="row.clientIp || row.sourceIp" :text="row.clientIp ?? row.sourceIp!" @click.stop /><span v-else class="faint">—</span><span v-if="!row.clientIp && row.sourceIp" class="faint au__unauthenticated">{{ t('console.audit.peerOnly') }}</span></template>
     <template #cell-action="{ row }"><b :title="row.action">{{ label('actions', row.action) }}</b></template>
     <template #cell-entityKind="{ row }"><span v-if="categoryTint[row.entityKind]" class="au__cat" :class="categoryTint[row.entityKind]">{{ label('categories', row.entityKind) }}</span><EnumChip v-else :label="label('categories', row.entityKind)" /></template>
-    <template #cell-entityRef="{ row }"><span :title="row.entityRef">{{ entity(row) }}</span></template>
+    <template #cell-entityRef="{ row }"><span :title="row.entityRef" :class="{ faint: entity(row) === '—' }">{{ entity(row) }}</span></template>
     <template #cell-result="{ row }"><StatusText :tone="tones[row.result]">{{ t('console.audit.results.' + row.result) }}</StatusText></template>
     <template #empty><UEmpty :title="t('console.audit.empty')" :hint="t('console.audit.noRecordsHint')" /></template>
   </UTable><template #footer><UPagination v-model:page="page" v-model:page-size="pageSize" :total="data?.total ?? 0" :disabled="loading" /></template></ListPanel>

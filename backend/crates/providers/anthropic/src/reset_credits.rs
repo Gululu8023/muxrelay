@@ -100,18 +100,13 @@ pub(crate) async fn consume(
         .credit_id
         .as_deref()
         .ok_or_else(|| ProviderAdminError::new(ProviderAdminErrorKind::Invalid))?;
-    // 必须重新读取原生权益，库存数量不能代替 usable_now、有效期与暂停状态。
+    // 列表中的可用状态只是查询时的快照，消费前必须重新读取并校验所选权益。
     let inventory = read(credentials, &command.account_id).await?;
     let credit = inventory
         .credits
         .iter()
         .find(|credit| credit.id == credit_id)
-        .filter(|credit| {
-            credit.status.as_deref() == Some("available")
-                && credit.usable_now == Some(true)
-                && !credit.clears.is_empty()
-                && credit.expires_at.is_some_and(|end| end > Utc::now())
-        })
+        .filter(|credit| credit.can_consume_at(Utc::now()))
         .ok_or_else(|| {
             ProviderAdminError::new(ProviderAdminErrorKind::Invalid)
                 .with_public_message("所选重置权益当前不可使用，请刷新库存")
@@ -201,34 +196,31 @@ fn parse_inventory(
     now: DateTime<Utc>,
 ) -> Result<ProviderResetCredits, ProviderAdminError> {
     let inventory = &raw["cedar_ember"];
-    match inventory["eligible"].as_bool() {
-        Some(true) => {}
-        Some(false) => {
-            return Err(unavailable().with_public_message("上游未开放该账号或客户端的重置权益查询"));
-        }
-        None => {
-            return Err(
-                unavailable().with_public_message("上游未返回重置权益库存，无法确认可用数量")
-            );
-        }
+    let eligible = inventory["eligible"].as_bool();
+    let unreadable = || {
+        unavailable().with_public_message("Claude 未返回可确认的重置权益库存，请到官方用量页核对")
+    };
+    let grants = inventory["grants"].as_array().ok_or_else(unreadable)?;
+    // 上游未确认资格时，空列表不足以证明没有库存；非空明细仍可按原生字段展示。
+    if grants.is_empty() && eligible != Some(true) {
+        return Err(unreadable());
     }
-    let grants = inventory["grants"].as_array().ok_or_else(unavailable)?;
     let mut available_count = 0_u64;
     let mut credits = Vec::with_capacity(grants.len());
     for grant in grants {
         let id = grant["id"]
             .as_str()
             .filter(|id| !id.is_empty())
-            .ok_or_else(unavailable)?;
-        let remaining = grant["resets_left"].as_u64().ok_or_else(unavailable)?;
-        let paused = grant["paused"].as_bool().ok_or_else(unavailable)?;
-        let starts_at = date(&grant["starts_at"]).ok_or_else(unavailable)?;
-        let expires_at = date(&grant["ends_at"]).ok_or_else(unavailable)?;
+            .ok_or_else(unreadable)?;
+        let remaining = grant["resets_left"].as_u64().ok_or_else(unreadable)?;
+        let paused = grant["paused"].as_bool().ok_or_else(unreadable)?;
+        let starts_at = date(&grant["starts_at"]).ok_or_else(unreadable)?;
+        let expires_at = date(&grant["ends_at"]).ok_or_else(unreadable)?;
         let scopes = grant["clears"]
             .as_array()
-            .ok_or_else(unavailable)?
+            .ok_or_else(unreadable)?
             .iter()
-            .map(|scope| scope.as_str().ok_or_else(unavailable))
+            .map(|scope| scope.as_str().ok_or_else(unreadable))
             .collect::<Result<Vec<_>, _>>()?;
         let status = if expires_at <= now {
             "expired"
@@ -239,11 +231,15 @@ fn parse_inventory(
         } else if paused {
             "paused"
         } else {
-            // 库存数量和此刻是否允许消费是不同概念；usable_now 不能抹掉仍持有的权益。
+            // 库存按生效权益计数，资格限制只影响兑换，不覆盖每项原生的 usable_now。
             available_count = available_count
                 .checked_add(remaining)
-                .ok_or_else(unavailable)?;
-            "available"
+                .ok_or_else(unreadable)?;
+            match eligible {
+                Some(true) => "available",
+                Some(false) => "ineligible",
+                None => "eligibility_unknown",
+            }
         };
         credits.push(ProviderResetCredit {
             id: id.to_owned(),

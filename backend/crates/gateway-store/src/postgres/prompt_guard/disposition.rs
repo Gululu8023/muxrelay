@@ -18,9 +18,10 @@ impl PgPromptGuardStore {
         let mut tx = self.pool.begin().await.map_err(unavailable)?;
         let mut targets = Vec::new();
         for target in input.targets {
-            // 主动加入待办只能选已终结的原始审查记录，后续被锁请求不能另造事件。
+            // 主动加入待办或直接完成核查无需核查的记录，只能选已终结的原始审查记录，后续被锁请求不能另造事件。
             let row: Option<(String, String, String)> = sqlx::query_as("select guard_event_id, client_api_key_ref, protocol from prompt_guard_record_workflow where id=$1 and prompt_guard_summary is not null and prompt_guard_action <> 'disabled'
-                and ($2 <> 'reopen' or (outcome <> 'running' and guard_event_id=id and prompt_guard_summary->>'reasonCode' is distinct from 'prompt_guard_conversation_locked'))")
+                and (($2 <> 'reopen' and ($2 <> 'resolve' or guard_workflow->>'needsReview' = 'true'))
+                    or (outcome <> 'running' and guard_event_id=id and prompt_guard_summary->>'reasonCode' is distinct from 'prompt_guard_conversation_locked'))")
                 .bind(&target.request_id).bind(&input.action).fetch_optional(&mut *tx).await.map_err(unavailable)?;
             let row = if let Some(row) = row {
                 row
@@ -54,6 +55,8 @@ impl PgPromptGuardStore {
             MutationActor::AdminApiKey => "admin_api_key".to_owned(),
             MutationActor::System => "system".to_owned(),
         };
+        // 无需核查的原始事件可人工加入待办或直接完成核查；资格已在上方按原始事件校验。
+        let manual_entry = matches!(input.action.as_str(), "reopen" | "resolve");
         for ((event_id, key, protocol), target) in targets {
             sqlx::query("select id from model_requests where id=$1 for update")
                 .bind(&event_id)
@@ -69,7 +72,7 @@ impl PgPromptGuardStore {
             .map_err(unavailable)?;
             let workflow = if workflow
                 .as_ref()
-                .is_some_and(|value| value["needsReview"] == true || input.action == "reopen")
+                .is_some_and(|value| value["needsReview"] == true || manual_entry)
             {
                 workflow.expect("checked review record")
             } else if matches!(input.action.as_str(), "keep" | "release") {
@@ -83,7 +86,7 @@ impl PgPromptGuardStore {
                     "此记录无需人工核查或审查结果尚未写入，请刷新后核对",
                 ));
             };
-            if (workflow["needsReview"] != true && input.action != "reopen")
+            if (workflow["needsReview"] != true && !manual_entry)
                 || workflow["revision"].as_i64() != Some(target.revision)
             {
                 return Err(AdminError::conflict("处理状态已变化，请刷新后核对"));

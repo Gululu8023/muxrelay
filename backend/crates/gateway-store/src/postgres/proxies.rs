@@ -364,6 +364,7 @@ pub(crate) async fn ensure_proxy_for_url(
 pub(crate) async fn resolve_proxy_selection(
     transaction: &mut Transaction<'_, Postgres>,
     selection: &AccountProxySelection,
+    require_enabled: bool,
 ) -> StoreResult<(Option<String>, Option<OutboundProxy>)> {
     match selection {
         AccountProxySelection::Direct => Ok((None, None)),
@@ -384,7 +385,8 @@ pub(crate) async fn resolve_proxy_selection(
                 entity: ENTITY,
                 id: id.clone(),
             })?;
-            if !enabled {
+            // 已有账号可先保存绑定，运行时按启用状态选择出口。新账号授权和导入提交时仍须确认代理已启用。
+            if require_enabled && !enabled {
                 return Err(conflict(id));
             }
             Ok((

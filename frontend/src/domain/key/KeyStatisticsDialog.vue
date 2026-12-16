@@ -8,6 +8,7 @@ import { getKeyStatistics, getKeyModelTotals } from '@/api/modules/keys'
 import type { ApiKey, KeyStatisticsPeriod, KeyUsageMetric } from '@/api/modules/keys'
 import { useRemoteData } from '@/composables/useRemoteData'
 import { formatDate, formatNumber, formatUsd, t } from '@/i18n'
+import { fmtCompact } from '@/utils/format'
 
 const props = defineProps<{ keyItem: ApiKey | null }>()
 defineEmits<{ close: [] }>()
@@ -38,7 +39,7 @@ const chart = computed<ChartSeries[]>(() => rawSeries.value.map((series, index) 
 })))
 function pointValue(series: number, point: number) {
   const value = rawSeries.value[series]!.values[point]!
-  return value === null ? t('console.unknown') : metric.value === 'costUsd' ? formatUsd(value) : formatNumber(Number(value))
+  return value === null ? t('console.unknown') : metric.value === 'costUsd' ? formatUsd(value) : fmtCompact(Number(value))
 }
 const rows = computed(() => models.value?.items.map(row => ({ ...row, id: row.model })) ?? [])
 const columns = computed<TableColumn[]>(() => [
@@ -70,7 +71,7 @@ const limits = computed(() => data.value ? keyBudgetWindows(data.value.budget) :
         <section class="ks__panel">
           <dl class="ks__sum">
             <div><dt>{{ t('console.portal.requests') }}</dt><dd class="mono">{{ formatNumber(data.totals.requests) }}</dd></div>
-            <div><dt>Token</dt><dd class="mono"><UValue :value="data.totals.tokens" :format="formatNumber" /></dd></div>
+            <div><dt>Token</dt><dd class="mono"><UValue :value="data.totals.tokens" compact /></dd></div>
             <div><dt>{{ t('console.portal.cost') }}</dt><dd class="mono" :title="data.totals.hasMissingCost ? t('console.portal.partialCost') : undefined">{{ data.totals.hasEstimatedCost ? '≈ ' : '' }}{{ formatUsd(data.totals.costUsd) }}<sup v-if="data.totals.hasMissingCost" class="ks__mark">†</sup></dd></div>
           </dl>
           <UAreaChart v-if="chart.length" :series="chart" :labels="data.dates" :height="200" :format-point="pointValue" :aria-label="t('console.key.statistics.trend')" />
@@ -92,7 +93,7 @@ const limits = computed(() => data.value ? keyBudgetWindows(data.value.budget) :
           <template #cell-model="{ row }"><span class="mono">{{ row.model || t('console.unknown') }}</span></template>
           <template #cell-cost="{ row }"><span :title="row.totals.hasMissingCost ? t('console.portal.partialCost') : undefined">{{ row.totals.hasEstimatedCost ? '≈ ' : '' }}{{ formatUsd(row.totals.costUsd) }}{{ row.totals.hasMissingCost ? ' †' : '' }}</span></template>
           <template #cell-requests="{ row }">{{ formatNumber(row.totals.requests) }}</template>
-          <template #cell-tokens="{ row }"><UValue :value="row.totals.tokens" :format="formatNumber" /></template>
+          <template #cell-tokens="{ row }"><UValue :value="row.totals.tokens" compact /></template>
           <template #cell-activeDays="{ row }">{{ formatNumber(row.activeDays) }}</template>
           <template #cell-peakRequests="{ row }">{{ formatNumber(row.peakRequests) }}</template>
           <template #empty><UEmpty :title="t('console.none')" /></template>

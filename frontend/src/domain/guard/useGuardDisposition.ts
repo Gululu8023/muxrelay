@@ -11,12 +11,14 @@ export const reasonRequired = (action: GuardDispositionAction) => action === 'ke
 export function dispositionReason(action: GuardDispositionAction, conclusion: string, note: string) {
   return action === 'resolve' ? [t('guardWorkflow.' + conclusion), note.trim()].filter(Boolean).join(' · ') : note.trim()
 }
-export const reasonTooLong = (reason: string) => Array.from(reason).length > 1000
+/** 完成核查的结论选项，按“请求正常 → 判定成立但无需动作 → 已在外部处置”排列；结论只并入说明文字保存，不改变接口结构。 */
+export const conclusionOptions = ['falsePositive', 'noAction', 'actionTaken'] as const
+export type GuardConclusion = typeof conclusionOptions[number]
+export const reasonTooLong =(reason: string) => Array.from(reason).length > 1000
 
 /**
  * 人工核查提交：记录详情底栏与批量／解除弹窗共用。
- * 失败时结果未知，needsCheck 置位后只允许重新核对；核对后再提交仍携带旧 revision，
- * 若上次实际已生效，服务端以 409 拒绝，不会重复处置。
+ * 失败时结果未知，只有切换目标或读取到新快照才能重置。提交不自动重试。
  */
 export function useGuardDisposition() {
   const busy = ref(false), error = ref(''), needsCheck = ref(false)
@@ -24,7 +26,7 @@ export function useGuardDisposition() {
   onScopeDispose(() => controller?.abort())
   onBeforeRouteLeave(() => !busy.value)
   onBeforeRouteUpdate(() => !busy.value)
-  function reset() { controller?.abort(); error.value = ''; needsCheck.value = false }
+  function reset() { controller?.abort(); busy.value = false; error.value = ''; needsCheck.value = false }
   async function submit(targets: GuardDispositionTarget[], action: GuardDispositionAction, reason: string) {
     if (busy.value || needsCheck.value || !targets.length) return false
     controller?.abort(); controller = new AbortController(); const signal = controller.signal
@@ -35,7 +37,7 @@ export function useGuardDisposition() {
     } catch (cause) {
       if (!signal.aborted) { error.value = operationError(cause); needsCheck.value = true }
       return false
-    } finally { busy.value = false }
+    } finally { if (!signal.aborted) busy.value = false }
   }
   return { busy, error, needsCheck, submit, reset }
 }

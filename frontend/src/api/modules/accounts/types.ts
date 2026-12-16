@@ -156,6 +156,8 @@ export interface Account {
   planType: string | null
   planTypeDisplay: string
   authenticationKind: string
+  /** 列表行携带同一版本的公开连接配置，不包含密钥或令牌。 */
+  credentialConfiguration?: Record<string, unknown>
   hasRefreshToken: boolean
   status: AccountStatus
   errorReason: AccountErrorReason | null

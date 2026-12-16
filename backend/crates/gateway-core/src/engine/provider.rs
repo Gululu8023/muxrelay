@@ -711,6 +711,15 @@ pub trait Provider: Send + Sync {
         Ok(configuration.clone())
     }
 
+    /// 仅需要跟随客户端的 Provider 解释入口头。None 代表管理探测，普通请求缺头仍传空切片。
+    fn resolve_request_profile_with_headers(
+        &self,
+        configuration: &crate::account::OpaqueProviderData,
+        _headers: Option<&[super::request_context::RequestHeader]>,
+    ) -> Result<crate::account::OpaqueProviderData, ProviderError> {
+        self.resolve_request_profile(configuration)
+    }
+
     /// 没有持久选择时返回 Provider 的已准备默认画像；结果仍由 Core 按请求冻结
     fn default_request_profile(
         &self,

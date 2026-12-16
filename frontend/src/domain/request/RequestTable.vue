@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { CornerDownRight, RotateCw } from '@lucide/vue'
+import { Brain, CornerDownRight, RotateCw, Shrink, Zap } from '@lucide/vue'
 import { UEmpty, UPopover, UTable, UValue } from '@/ui'
 import type { TableColumn } from '@/ui'
 import type { UsageListRecord } from '@/api/modules/usage'
@@ -10,7 +10,7 @@ import PlanTag from '@/domain/shared/PlanTag.vue'
 import StatusText from '@/domain/shared/StatusText.vue'
 import RequestCostDetails from './RequestCostDetails.vue'
 import RequestLatencyDetails from './RequestLatencyDetails.vue'
-import { accountPoolFailure, accountPoolHint, cacheRate as recordedCacheRate, count, milliseconds, outcomeLabel } from './requestColumns'
+import { accountPoolFailure, accountPoolHint, cacheRate as recordedCacheRate, count, milliseconds, outcomeLabel, requestAccountLabel } from './requestColumns'
 const props = withDefaults(defineProps<{ columns: TableColumn[], rows: UsageListRecord[], loading?: boolean, sortKey?: string | null, sortDir?: 'asc' | 'desc' }>(), { sortKey: null, sortDir: 'desc' })
 const emit = defineEmits<{ rowClick: [row: UsageListRecord], sort: [key: string] }>()
 type Transport = 'sse' | 'ws' | 'http' | 'unknown'
@@ -18,15 +18,21 @@ const TRANSPORT: Record<Transport, string> = { sse: 'SSE', ws: 'WS', http: 'HTTP
 const TRANSPORT_TINT: Record<Transport, string> = { sse: 'tint-cyan', ws: 'tint-purple', http: '', unknown: '' }
 const EFFORT_TINT: Record<string, string> = { minimal: 'tint-cyan', low: 'tint-cyan', medium: 'tint-blue', high: 'tint-orange', xhigh: 'tint-purple', max: 'tint-purple' }
 const transportOf = (value: string | null): Transport => value === 'http_sse' ? 'sse' : value === 'websocket' ? 'ws' : value === 'http_json' ? 'http' : 'unknown'
+// 速度档位按平台判断：Anthropic 只看实际 speed（Priority 容量档位不等于 Fast）；OpenAI 看最终发送的 service_tier。
+function speedMode(row: UsageListRecord): 'fast' | 'ultrafast' | null {
+  if (row.provider === 'anthropic') return row.speed === 'fast' ? 'fast' : null
+  const tier = row.serviceTier?.toLowerCase()
+  return tier === 'ultrafast' ? 'ultrafast' : tier === 'priority' || tier === 'fast' ? 'fast' : null
+}
 function extra(row: UsageListRecord) { return {
   outcome: row.logicalOutcome, retries: Math.max(0, row.attemptCount - 1), upstreamModel: row.upstreamModel && row.upstreamModel !== row.requestedModel ? row.upstreamModel : null,
-  effort: row.reasoningEffort, reasoning: row.thinkingMode === 'enabled' || row.thinkingMode === 'adaptive', fast: row.speed === 'fast',
+  effort: row.reasoningEffort, reasoning: row.thinkingMode === 'enabled' || row.thinkingMode === 'adaptive', speed: speedMode(row),
   clientTransport: transportOf(row.clientTransport), upstreamTransport: transportOf(row.upstreamTransport), endpoint: row.route,
   clientIp: row.clientIp, userAgent: row.userAgent,
 } }
 const n = (value: number | null | undefined) => value == null ? '—' : formatNumber(value)
 const tokenCompact = (value: number | null | undefined) => value == null ? '—' : fmtCompact(value)
-const accountLabel = (row: UsageListRecord) => row.authenticationKind === 'oauth' ? row.accountEmail ?? row.accountName ?? row.accountId ?? '—' : row.accountName ?? row.accountEmail ?? row.accountId ?? '—'
+const accountLabel = (row: UsageListRecord) => requestAccountLabel(row, row.authenticationKind === 'oauth')
 const failed = (row: UsageListRecord) => row.logicalOutcome === 'failed'
 const hasIssue = (row: UsageListRecord) => failed(row) || row.logicalOutcome === 'incomplete'
 const status = (row: UsageListRecord) => row.clientStatusCode ?? row.upstreamStatusCode
@@ -105,7 +111,7 @@ const highCost = (row: UsageListRecord) => row.aboveCostP95 === true
     <template #cell-key="{ row }"><span :title="row.clientApiKeyId">{{ row.clientApiKeyName ?? row.clientApiKeyId ?? '—' }}</span></template>
 
     <template #cell-account="{ row }">
-      <span v-if="row.accountId || row.accountName || row.accountEmail" class="rt__line">
+      <span v-if="accountLabel(row)" class="rt__line">
         <!-- 完整邮箱；列宽不够时末尾截断，保住有区分度的前缀；API Key 账号没有邮箱，显示名称 -->
         <span class="rt__name" :title="accountLabel(row)">{{ accountLabel(row) }}</span>
       </span>
@@ -130,9 +136,11 @@ const highCost = (row: UsageListRecord) => row.aboveCostP95 === true
         <span class="mono rt__name">{{ row.requestedModel ?? row.model ?? '—' }}</span>
         <span v-if="extra(row).upstreamModel" class="rt__mapped" :title="t('console.requests.v4d16ab40ce', { value0: extra(row).upstreamModel ?? '' })"><CornerDownRight :size="13" /></span>
         <span v-if="extra(row).effort" class="rt__flag" :class="EFFORT_TINT[extra(row).effort!]" :title="t('common.vc8c14507b2')">{{ extra(row).effort }}</span>
-        <span v-if="row.provider === 'anthropic' && extra(row).reasoning" class="rt__flag tint-blue" :title="t('console.requests.vc426b09b61')">thinking</span>
-        <!-- 只显示会改变行为的速度模式；服务档位（priority 等）属于计费信息，在费用明细里看 -->
-        <span v-if="extra(row).fast" class="rt__flag tint-orange" :title="t('console.requests.v5cb3b3b641')">fast</span>
+        <!-- 只有取值多档的推理强度用胶囊；思考、速度、压缩是有无类标记，按固定顺序用图标，避免一行多个胶囊 -->
+        <span v-if="row.provider === 'anthropic' && extra(row).reasoning" class="rt__mark is-thinking" role="img" :title="t('console.requests.vc426b09b61')" :aria-label="t('console.requests.vc426b09b61')"><Brain :size="14" /></span>
+        <span v-if="extra(row).speed === 'fast'" class="rt__mark is-speed" role="img" :title="t('console.requests.v5cb3b3b641')" :aria-label="t('console.requests.v5cb3b3b641')"><Zap :size="14" /></span>
+        <span v-else-if="extra(row).speed === 'ultrafast'" class="rt__mark is-speed is-double" role="img" :title="t('console.requests.ultrafastHint')" :aria-label="t('console.requests.ultrafastHint')"><Zap :size="14" /><Zap :size="14" /></span>
+        <span v-if="row.compact" class="rt__mark is-compact" role="img" :title="t('console.requests.compactHint')" :aria-label="t('console.requests.compactHint')"><Shrink :size="14" /></span>
       </span>
     </template>
 
@@ -232,6 +240,12 @@ const highCost = (row: UsageListRecord) => row.aboveCostP95 === true
 .rt__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .rt__retry { display: inline-flex; align-items: center; gap: 2px; color: var(--text-3); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 .rt__mapped { display: inline-flex; color: var(--info); cursor: pointer; }
+/* 有无类标记：图标按语义着色，Ultrafast 用两枚闪电重叠表示 */
+.rt__mark { display: inline-flex; flex: none; align-items: center; cursor: default; }
+.rt__mark.is-thinking { color: var(--info); }
+.rt__mark.is-speed { color: var(--warn); }
+.rt__mark.is-double > svg + svg { margin-left: -7px; }
+.rt__mark.is-compact { color: var(--text-3); }
 .rt__flag { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: var(--radius-pill); font-family: var(--font-mono); font-size: var(--text-xs); font-weight: 600; background: var(--tint-bg); color: var(--tint-fg); }
 .rt__arrow { margin: 0 3px; color: var(--text-3); }
 .rt__tok { display: inline-flex; gap: 8px; cursor: pointer; }

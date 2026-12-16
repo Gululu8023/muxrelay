@@ -23,9 +23,10 @@ use crate::{
     model::{
         AdminError, MutationContext,
         accounts::{
-            AccountConnectionTestEvent, AccountConnectionTestEventStream, AccountListQuery,
-            AccountPageItem, AccountUpdateResult, AccountUsage, AccountUsageWindowQuery,
-            AccountsUpdateResult, BatchUpdateAccounts, UpdateAccount,
+            AccountActivityDay, AccountConnectionTestEvent, AccountConnectionTestEventStream,
+            AccountListQuery, AccountLocalActivity, AccountPageItem, AccountUpdateResult,
+            AccountUsage, AccountUsageWindowQuery, AccountsUpdateResult, BatchUpdateAccounts,
+            UpdateAccount,
         },
         observability::TimeRange,
         provider_credentials::{
@@ -141,6 +142,13 @@ pub trait AccountsService: Send + Sync {
         _account_id: &ProviderAccountId,
     ) -> Result<AccountPersonalInfo, AdminError> {
         Err(AdminError::invalid("该服务商不支持个人信息查询"))
+    }
+
+    async fn local_activity(
+        &self,
+        _account_id: &ProviderAccountId,
+    ) -> Result<AccountLocalActivity, AdminError> {
+        Err(AdminError::invalid("该账号不支持本地活动统计"))
     }
 
     async fn profile_avatar(
@@ -497,6 +505,7 @@ impl DefaultAccountsService {
             .map_err(|error| map_store_error(error, "account subscription"))?
             .remove(&stored.account.id);
         Ok(AccountDirectoryItem {
+            credential_configuration: None,
             subscription,
             recent: stored.recent,
             capacity: stored.capacity,
@@ -659,9 +668,9 @@ impl AccountsService for DefaultAccountsService {
             .active_rate_limits()
             .await
             .map_err(|error| map_store_error(error, "account runtime"))?;
-        let page = self
+        let (page, mut configurations) = self
             .accounts
-            .list_accounts(query, runtime)
+            .list_accounts_with_configurations(query, runtime)
             .await
             .map_err(|error| map_store_error(error, "account directory"))?;
         let now = Utc::now();
@@ -748,10 +757,14 @@ impl AccountsService for DefaultAccountsService {
             .map(|(mut item, quota)| {
                 let id = ProviderAccountId::new(item.account.id.clone())
                     .map_err(|_| AdminError::invalid("服务商账号 ID 不合法"))?;
-                let capabilities = providers
+                let (capabilities, credential_configuration) = providers
                     .require(&item.account.provider_kind)
                     .map(|provider| {
-                        provider.account_capabilities(&id, &item.account.authentication_kind)
+                        let kind = &item.account.authentication_kind;
+                        let configuration = configurations
+                            .remove(&item.account.id)
+                            .and_then(|fields| provider.listed_account_configuration(kind, fields));
+                        (provider.account_capabilities(&id, kind), configuration)
                     })
                     .unwrap_or_default();
                 let usage = api_key_usage.remove(&item.account.id).or_else(|| {
@@ -760,6 +773,7 @@ impl AccountsService for DefaultAccountsService {
                         .and_then(|(window, _)| window.local_usage.clone())
                 });
                 Ok(AccountDirectoryItem {
+                    credential_configuration,
                     subscription: subscriptions.remove(&item.account.id),
                     recent: item.recent,
                     capacity: crate::model::accounts::AccountCapacity {
@@ -1205,6 +1219,59 @@ impl AccountsService for DefaultAccountsService {
             account_id: account_id.to_string(),
             generated_at: now,
             forecasts,
+        })
+    }
+
+    async fn local_activity(
+        &self,
+        account_id: &ProviderAccountId,
+    ) -> Result<AccountLocalActivity, AdminError> {
+        use chrono::Datelike as _;
+
+        let account = self
+            .accounts
+            .load_account_record(account_id)
+            .await
+            .map_err(|error| map_store_error(error, "provider account"))?
+            .ok_or_else(|| AdminError::not_found("服务商账号不存在"))?;
+        if account.provider_kind.as_str() != "anthropic" || account.authentication_kind != "oauth" {
+            return Err(AdminError::invalid("该账号不支持本地活动统计"));
+        }
+
+        // 与活动日历一样从周日开始，包含当周在内共 52 周；按部署日历找日界，不能减固定小时数。
+        let end = Utc::now();
+        let end_date = self.timezone.local(end).date_naive();
+        let offset = 51 * 7 + i64::from(end_date.weekday().num_days_from_sunday());
+        let start_date = end_date - Duration::days(offset);
+        let start = self
+            .timezone
+            .date_start(start_date)
+            .ok_or_else(|| AdminError::internal("无法计算本地活动统计起点"))?;
+        let mut recorded = self
+            .accounts
+            .load_account_activity(&account, TimeRange { start, end }, self.timezone)
+            .await
+            .map_err(|error| map_store_error(error, "account activity"))?
+            .into_iter()
+            .map(|day| (day.date, day))
+            .collect::<BTreeMap<_, _>>();
+        let days = start_date
+            .iter_days()
+            .take_while(|date| *date <= end_date)
+            .map(|date| {
+                recorded.remove(&date).unwrap_or(AccountActivityDay {
+                    date,
+                    request_count: 0,
+                    observed_tokens: None,
+                    incomplete_token_requests: 0,
+                })
+            })
+            .collect();
+        Ok(AccountLocalActivity {
+            start_date,
+            end_date,
+            time_zone: self.timezone.name(),
+            days,
         })
     }
 

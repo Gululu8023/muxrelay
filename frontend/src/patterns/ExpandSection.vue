@@ -12,7 +12,7 @@ defineProps<{ title: string, description?: string, fixed?: boolean }>()
   <section class="xs" :class="{ 'is-fixed': fixed }">
     <header class="xs__head">
       <h4>{{ title }}</h4>
-      <span v-if="description" class="xs__desc">{{ description }}</span>
+      <span v-if="description || $slots.description" class="xs__desc"><slot name="description">{{ description }}</slot></span>
       <span v-if="$slots.actions" class="xs__actions"><slot name="actions" /></span>
     </header>
     <div class="xs__body"><slot /></div>

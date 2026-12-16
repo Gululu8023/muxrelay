@@ -61,11 +61,19 @@ impl AdminErrorKind {
     }
 }
 
+/// 仅在原因已确定时细分冲突，审计仍统一使用 `AdminErrorKind::Conflict`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdminConflictReason {
+    StaleRevision,
+    DuplicateName,
+}
+
 /// 管理用例的安全消息与内部原因分离，原始来源不进入响应
 #[derive(Debug, Clone, thiserror::Error)]
 #[error("{message}")]
 pub struct AdminError {
     kind: AdminErrorKind,
+    conflict_reason: Option<AdminConflictReason>,
     message: String,
     source: Option<gateway_core::error::ErrorSource>,
     sensitive_context_redacted: bool,
@@ -76,6 +84,7 @@ impl AdminError {
     pub fn new(kind: AdminErrorKind, message: impl Into<String>) -> Self {
         Self {
             kind,
+            conflict_reason: None,
             message: message.into(),
             source: None,
             sensitive_context_redacted: false,
@@ -108,6 +117,18 @@ impl AdminError {
         self.kind
     }
 
+    #[must_use]
+    pub const fn conflict_reason(&self) -> Option<AdminConflictReason> {
+        self.conflict_reason
+    }
+
+    /// 复用编辑逻辑的操作若不能重放，只撤去冲突细分，保留原始诊断与脱敏标记。
+    #[must_use]
+    pub fn without_conflict_reason(mut self) -> Self {
+        self.conflict_reason = None;
+        self
+    }
+
     /// 返回已脱敏、可公开给管理员的文案
     #[must_use]
     pub fn message(&self) -> &str {
@@ -132,6 +153,22 @@ impl AdminError {
     #[must_use]
     pub fn conflict(message: impl Into<String>) -> Self {
         Self::new(AdminErrorKind::Conflict, message)
+    }
+
+    #[must_use]
+    pub fn stale_revision(message: impl Into<String>) -> Self {
+        Self {
+            conflict_reason: Some(AdminConflictReason::StaleRevision),
+            ..Self::conflict(message)
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn duplicate_name(message: impl Into<String>) -> Self {
+        Self {
+            conflict_reason: Some(AdminConflictReason::DuplicateName),
+            ..Self::conflict(message)
+        }
     }
 
     #[must_use]

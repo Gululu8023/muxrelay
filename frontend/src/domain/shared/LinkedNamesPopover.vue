@@ -2,6 +2,7 @@
 import { ref } from 'vue'
 import { UButton, UPopover } from '@/ui'
 import { getProxyAccounts } from '@/api/modules/proxies'
+import { accountLabel } from '@/domain/account/accountLabel'
 import { getApiKeys } from '@/api/modules/keys'
 import { useRemoteData } from '@/composables/useRemoteData'
 import { formatNumber, t } from '@/i18n'
@@ -15,7 +16,7 @@ const { data, loading, error, refresh } = useRemoteData(async signal => {
   const options = { signal, silent: true }
   if (props.kind === 'proxy') {
     const result = await getProxyAccounts({ proxyId: props.id, page: page.value, pageSize: 20 }, options)
-    return { items: result.items, total: result.page.total }
+    return { items: result.items.map(account => ({ id: account.id, name: accountLabel(account) })), total: result.page.total }
   }
   const result = await getApiKeys({ groupId: props.id, page: page.value, pageSize: 20 }, options)
   return { items: result.items, total: result.total }

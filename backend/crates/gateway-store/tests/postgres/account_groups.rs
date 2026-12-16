@@ -28,6 +28,49 @@ const MIXED_GROUP: &str = "grp_00000000000000000000000000000001";
 const EMPTY_GROUP: &str = "grp_00000000000000000000000000000002";
 
 #[tokio::test]
+async fn group_name_conflicts_are_distinct_from_duplicate_ids() {
+    let Some(database) = TestDatabase::create("group_name_conflict").await else {
+        return;
+    };
+    let groups =
+        PgAccountGroupRepository::new(database.pool.clone(), super::observability_query_budget());
+    let group = |id: &str, name: &str| NewAccountGroup {
+        id: group_id(id),
+        name: name.to_owned(),
+        description: None,
+        color: group_color("#2563EBFF"),
+        fast_mode: FastMode::Default,
+        allow_subagents: true,
+        allow_image_generation: true,
+        model_access: Default::default(),
+    };
+    let created = groups
+        .create_account_group(group(MIXED_GROUP, "Production"), &context("create"))
+        .await
+        .unwrap();
+    for (id, name, expected) in [
+        (
+            EMPTY_GROUP,
+            "production",
+            AdminStoreErrorKind::DuplicateName,
+        ),
+        (MIXED_GROUP, "Other", AdminStoreErrorKind::Conflict),
+    ] {
+        let error = groups
+            .create_account_group(group(id, name), &context("duplicate"))
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), expected);
+    }
+    assert_eq!(
+        current_revision(&database.pool).await,
+        created.config_revision.get()
+    );
+    assert_eq!(audit_count(&database.pool).await, 1);
+    database.close().await;
+}
+
+#[tokio::test]
 async fn groups_aggregate_cross_provider_members_and_key_bindings_without_multiplication() {
     let Some(database) = TestDatabase::create("account_group_aggregate").await else {
         return;
