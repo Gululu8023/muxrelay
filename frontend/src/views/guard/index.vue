@@ -30,8 +30,8 @@ watch(() => route.query, value => {
 }, { immediate: true })
 watch(tab, refreshRange, { flush: 'sync' })
 const help = computed({ get: () => route.query.help === '1', set: value => { void router.replace({ query: { ...route.query, help: value ? '1' : undefined } }) } })
-const config = ref(false), cfgGroup = ref<'local' | 'review' | 'lock' | 'learning'>('local')
-function openConfig(value: 'local' | 'review' | 'lock' | 'learning' = 'local') { if (help.value) help.value = false; cfgGroup.value = value; config.value = true }
+const config = ref(false), cfgGroup = ref<'local' | 'lock' | 'learning'>('local')
+function openConfig(value: 'local' | 'lock' | 'learning' = 'local') { if (help.value) help.value = false; cfgGroup.value = value; config.value = true }
 function navigate(value: 'overview' | 'events' | 'records' | 'rules' | 'learning' | 'profiles') {
   void router.replace({ query: { tab: value === 'learning' ? 'rules' : value === 'profiles' ? 'overview' : value, view: value === 'learning' ? 'candidates' : undefined } })
 }

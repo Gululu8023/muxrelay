@@ -44,7 +44,11 @@ const { data: overview, loading, pending: overviewPending, error } = useRemoteDa
 const state = computed(() => overview.value ? keyAvailability(overview.value.key) : null)
 const budgets = computed(() => overview.value ? keyBudgetWindows(overview.value.key) : [])
 const { data: records, loading: recordsLoading, pending: recordsPending, error: recordsError } = useRemoteData(signal => getKeyUsageRecords({ ...query.value, kind: kind.value, currentPage: page.value, pageSize: 12 }, { signal, silent: true, retry: false }), { key: () => [period.value, kind.value, page.value].join('|') })
-const { data: selected, loading: detailLoading, error: detailError, refresh: refreshDetail } = useRemoteData(signal => selectedId.value ? getKeyUsageRecord({ id: selectedId.value, ...query.value }, { signal, silent: true }) : Promise.resolve(null))
+// 同次打开内翻条可保留已显示的记录；关闭或切换查询范围后不能沿用上次的详情。
+const { data: selected, loading: detailLoading, pending: detailPending, error: detailError, refresh: refreshDetail } = useRemoteData(
+  signal => selectedId.value ? getKeyUsageRecord({ id: selectedId.value, ...query.value }, { signal, silent: true }) : Promise.resolve(null),
+  { key: () => selectedId.value ? [period.value, kind.value, page.value].join('|') : null },
+)
 // 真实轮询只推进同一屏幕的共享锚点；分页不会改变查询时间范围。
 let poll: ReturnType<typeof setTimeout> | undefined
 function schedule() {
@@ -109,7 +113,7 @@ const usageStats = computed(() => {
   if (trend.value === 'cache') return [row(t('console.requests.columns.cacheHitRate'), s?.cachedTokenRate == null ? null : fmtPercent(s.cachedTokenRate * 100, 1), t('console.requests.cacheHint')), row(t('console.portal.tokens.cachedInputTokens'), s?.cachedInputTokens), row(t('console.portal.tokens.cacheWriteInputTokens'), s?.cacheWriteInputTokens), row(t('console.portal.tokens.inputTokens'), s?.inputTokens)]
   return [row(t('console.portal.requests'), compact(s?.requests)), row('Token', s?.totalTokens, s?.tokensIncomplete ? t('console.portal.partialTokens') : undefined), row(t('console.dashboard.tabs.cost'), s ? formatUsd(s.costUsd) : null, s?.costIncomplete ? t('console.portal.billingHint') : undefined), row(t('common.v47d2ca1352'), s?.successRate == null ? null : fmtPercent(s.successRate * 100), t('console.requests.successRule'))]
 })
-const position = computed(() => records.value?.items.findIndex(item => item.id === selectedId.value) ?? -1)
+const position = computed(() => records.value?.items.findIndex(item => item.id === (selected.value?.id ?? selectedId.value)) ?? -1)
 function move(offset: number) { const next = records.value?.items[position.value + offset]; if (next) selectedId.value = next.id }
 const detailStats = computed(() => selected.value ? [
   { label: t('console.portal.duration'), value: selected.value.latencyMs == null ? null : duration(selected.value.latencyMs) },
@@ -176,11 +180,13 @@ function cost(record: KeyUsageRecord | KeyUsageRecordSummary, exact = false) { r
       </UCard>
     </main>
     <KeyUseDialog :self="configuring && overview ? overview.key : null" @close="configuring = false" />
-    <RecordDialog :open="!!selectedId" :title="selected?.id ?? selectedId ?? ''" :subtitle="detailSubtitle" :index="Math.max(position, 0)" :total="records?.items.length ?? 0" :busy="detailLoading" @close="selectedId = null" @prev="move(-1)" @next="move(1)">
+    <RecordDialog :open="!!selectedId" :record-key="selected?.id" :title="selected?.id ?? selectedId ?? ''" :subtitle="detailSubtitle" :index="Math.max(position, 0)" :total="records?.items.length ?? 0" :busy="detailPending || !!detailError || position < 0" @close="selectedId = null" @prev="move(-1)" @next="move(1)">
       <template #status><StatusText v-if="selected" :tone="statusTones[selected.status]">{{ t('console.portal.statuses.' + selected.status) }}<template v-if="selected.statusCode != null"> · {{ selected.statusCode }}</template></StatusText></template>
       <template #summary><RecordStats v-if="selected" :items="detailStats" /></template>
-      <template #main>
+      <template #navigationError>
         <UNotice v-if="detailError" tone="danger">{{ detailError }} <UButton @click="refreshDetail">{{ t('console.retry') }}</UButton></UNotice>
+      </template>
+      <template #main>
         <p v-if="detailLoading && !selected" class="faint">{{ t('console.loading') }}</p>
         <template v-if="selected">
           <div class="kp__detail">

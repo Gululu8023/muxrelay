@@ -62,8 +62,8 @@ const preset = computed({
 })
 const presetOptions = computed(() => [
   ...(catalog.value?.presets.filter(item => item.available || item.configuration.platform + '-' + item.configuration.client === preset.value).map(item => ({ value: item.configuration.platform + '-' + item.configuration.client, label: String(item.configuration.platform) + ' · ' + String(item.configuration.client) })) ?? []),
-  { value: 'custom', label: t('console.key.profile.custom') },
   { value: 'follow', label: t('console.key.profile.follow') },
+  { value: 'custom', label: t('console.key.profile.custom') },
 ])
 const claudeAgent = /^claude-cli\/(\d+\.\d+\.\d+) \(external, (cli|vscode)\)$/
 function setField(field: string, value: string) {

@@ -2,6 +2,7 @@
 import { useDebouncedSearch } from '@/composables/useDebouncedSearch'
 import { useRoute } from 'vue-router'
 import { keyAvailability } from '@/domain/key/keyAvailability'
+import { copyKeyText } from '@/domain/key/copyKeyText'
 import { ChartColumn, Copy, Ellipsis, KeyRound, Pencil, Plus, Power, RotateCcw, Search, Trash2, SquareTerminal } from '@lucide/vue'
 import { computed, ref, watch, onScopeDispose } from 'vue'
 import { ACTION_TONE, UButton, UColumnSettings, UDialog, UEmpty, UField, UIconButton, UInput, UMenu, UNotice, UPagination, USegmented, USelect, UTable, UUnlimited } from '@/ui'
@@ -92,7 +93,7 @@ const menu = (): MenuItem[] => [
 ]
 const pending = ref<{ action: KeyAction, items: ApiKey[] } | null>(null)
 const busy = ref(false), stopped = ref(false)
-type Outcome = { id: string, label: string, state: 'pending' | 'success' | 'failed' | 'skipped' | 'unknown', message?: string }
+type Outcome = { id: string, label: string, state: 'pending' | 'success' | 'failed' | 'skipped' | 'unknown', message?: string, active?: boolean }
 const outcomes = ref<Outcome[]>([])
 const controller = new AbortController()
 onScopeDispose(() => controller.abort())
@@ -116,6 +117,8 @@ async function confirm() {
   for (const [index, item] of items.entries()) {
     const result = outcomes.value[index]!
     if (stopped.value || controller.signal.aborted) { result.state = 'skipped'; continue }
+    // 正在提交的项在结果列表中显示为处理中，其余等待项显示为等待中。
+    result.active = true
     try {
       await mutateApiKey(action, item.id, { signal: controller.signal, silent: true }, resetPeriod.value)
       result.state = 'success'; selection.value.delete(item.id)
@@ -124,7 +127,7 @@ async function confirm() {
       result.state = rejected ? 'failed' : 'unknown'; result.message = operationError(cause)
       // 未确认提交结果时停止后续操作；保留未成功项，要求核对当前服务端状态后再发新命令。
       if (!rejected) stopped.value = true
-    }
+    } finally { result.active = false }
   }
   busy.value = false
   if (!controller.signal.aborted) refresh()
@@ -138,8 +141,8 @@ async function copySecret(item: ApiKey) {
     // 完整密钥仅在复制意图中读取，不进入列表、预览或持久化状态。
     const result = await revealApiKey(item.id, { signal: controller.signal, silent: true })
     if (controller.signal.aborted) return
-    await navigator.clipboard.writeText(result.plaintextKey)
-    if (!controller.signal.aborted) toast.push(t('console.copied'), 'success')
+    const copied = await copyKeyText(result.plaintextKey)
+    if (!controller.signal.aborted) toast.push(t(copied ? 'console.copied' : 'console.key.copyFailed'), copied ? 'success' : 'danger')
   } catch (cause) { if (!controller.signal.aborted) toast.push(operationError(cause), 'danger') }
   finally { copying.value.delete(item.id) }
 }

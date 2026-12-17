@@ -79,3 +79,31 @@ async fn status_should_recover_abandoned_running_state_without_stealing_a_live_l
     assert!(status.operation.finished_at.is_some());
     assert_eq!(status.operation.operation_id.as_deref(), Some("abandoned"));
 }
+
+#[tokio::test]
+async fn terminal_status_should_conflict_until_installation_can_be_verified_under_lock() {
+    let server = MockServer::start().await;
+    let fixture = Fixture::new();
+    fixture
+        .mount_release(
+            &server,
+            TARGET_VERSION,
+            ArchiveKind::Safe,
+            ChecksumKind::Valid,
+        )
+        .await;
+    let service = fixture.service(&server);
+    complete_update(&service, TARGET_VERSION).await;
+    fs::write(fixture.lock(), "another process").expect("live lock");
+
+    let error = service
+        .update_status()
+        .await
+        .expect_err("unverified terminal");
+    assert_eq!(error.kind(), SystemOperationErrorKind::Conflict);
+    assert_eq!(error.message(), "系统更新状态尚未核实，请稍后重试");
+    fs::remove_file(fixture.lock()).expect("release lock");
+    let status = service.update_status().await.expect("verified terminal");
+    assert_eq!(status.operation.status, SystemOperationStatus::Succeeded);
+    assert!(status.need_restart);
+}

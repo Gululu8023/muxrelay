@@ -142,6 +142,68 @@ async fn update_should_return_accepted_and_expose_restart_status() {
             .expect("JSON");
     assert_eq!(body["data"]["operation"]["status"], "succeeded");
     assert_eq!(body["data"]["needRestart"], true);
+    assert!(body["data"]["rollbackBlockedReason"].is_null());
+}
+
+#[tokio::test]
+async fn rollback_and_restart_should_require_and_forward_a_confirmed_target() {
+    let fixture = AdminTestFixture::with_system(Arc::new(ProgressSystem::default())).await;
+    fixture.auth.insert_session("valid-session");
+    let router = app(fixture.state());
+    for (endpoint, target, expected) in [
+        ("rollback", "0.1.0", "rollback-1"),
+        ("restart", "0.2.0", "restart-1"),
+    ] {
+        for (body, status) in [
+            ("", StatusCode::BAD_REQUEST),
+            ("{}", StatusCode::UNPROCESSABLE_ENTITY),
+            (
+                r#"{"targetVersion":null}"#,
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (r#"{"targetVersion":1}"#, StatusCode::UNPROCESSABLE_ENTITY),
+            (
+                r#"{"targetVersion":"0.1.0","extra":true}"#,
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+        ] {
+            let response = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(format!("/api/admin/system/{endpoint}"))
+                        .header(header::COOKIE, "muxrelay_session=valid-session")
+                        .header("x-request-id", "req_system_target")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), status);
+        }
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/admin/system/{endpoint}"))
+                    .header(header::COOKIE, "muxrelay_session=valid-session")
+                    .header("x-request-id", "req_system_target")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({"targetVersion": target}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(body["data"]["operationId"], expected);
+    }
 }
 
 fn app(state: AdminTestState) -> Router {
@@ -267,6 +329,7 @@ impl SystemOperations for ProgressSystem {
 
     async fn update_status(&self) -> Result<SystemUpdateStatus, SystemOperationError> {
         Ok(SystemUpdateStatus {
+            rollback_blocked_reason: None,
             previous_version: Some("0.1.0".to_owned()),
             current_version: Some("0.2.0".to_owned()),
             need_restart: true,
@@ -283,12 +346,27 @@ impl SystemOperations for ProgressSystem {
         })
     }
 
-    async fn rollback(&self) -> Result<SystemOperationAccepted, SystemOperationError> {
-        Err(unavailable_system())
+    async fn rollback(
+        &self,
+        target: String,
+    ) -> Result<SystemOperationAccepted, SystemOperationError> {
+        assert_eq!(target, "0.1.0");
+        Ok(SystemOperationAccepted::Rollback {
+            operation_id: "rollback-1".into(),
+            message: "accepted".into(),
+            need_restart: true,
+        })
     }
 
-    async fn restart(&self) -> Result<SystemOperationAccepted, SystemOperationError> {
-        Err(unavailable_system())
+    async fn restart(
+        &self,
+        target: String,
+    ) -> Result<SystemOperationAccepted, SystemOperationError> {
+        assert_eq!(target, "0.2.0");
+        Ok(SystemOperationAccepted::Restart {
+            operation_id: "restart-1".into(),
+            message: "accepted".into(),
+        })
     }
 }
 

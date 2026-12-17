@@ -115,6 +115,7 @@ pub struct SystemOperationState {
 pub struct SystemUpdateStatus {
     pub previous_version: Option<String>,
     pub current_version: Option<String>,
+    pub rollback_blocked_reason: Option<String>,
     pub need_restart: bool,
     pub operation: SystemOperationState,
 }

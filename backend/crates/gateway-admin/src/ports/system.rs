@@ -116,7 +116,13 @@ pub trait SystemOperations: Send + Sync {
 
     async fn update_status(&self) -> Result<SystemUpdateStatus, SystemOperationError>;
 
-    async fn rollback(&self) -> Result<SystemOperationAccepted, SystemOperationError>;
+    async fn rollback(
+        &self,
+        target_version: String,
+    ) -> Result<SystemOperationAccepted, SystemOperationError>;
 
-    async fn restart(&self) -> Result<SystemOperationAccepted, SystemOperationError>;
+    async fn restart(
+        &self,
+        target_version: String,
+    ) -> Result<SystemOperationAccepted, SystemOperationError>;
 }

@@ -5,7 +5,7 @@ import { UBadge, UButton, UCard } from '@/ui'
 import { useGuardState } from './state'
 import { t } from '@/i18n'
 
-type ConfigGroup = 'local' | 'review' | 'lock' | 'learning'
+type ConfigGroup = 'local' | 'lock' | 'learning'
 type Tab = 'overview' | 'events' | 'records' | 'rules' | 'learning'
 const emit = defineEmits<{ config: [group: ConfigGroup], navigate: [tab: Tab] }>()
 const { data: settings } = useGuardState()
@@ -23,17 +23,17 @@ const ROLLOUT = [
   { key: 'enforce', action: { label: 'openConfig', config: 'local' } },
 ] as const
 function run(action: (typeof ROLLOUT)[number]['action']) { if ('tab' in action) emit('navigate', action.tab); else emit('config', action.config) }
-const FLOW = ['body', 'score', 'action', 'review', 'finish']
-// 配置类章节与审查配置弹窗的分组一一对应；拒绝反馈在弹窗中由重复请求限制入口打开。
+const FLOW = ['body', 'score', 'action', 'finish']
+// 配置类章节与审查配置弹窗的三张卡片一一对应：运行设置、本地判定在弹窗顶部，拒绝反馈由会话限制入口打开并滚动到对应卡片。
 const CONFIG_SECTIONS = [
-  { key: 'local', group: 'local', items: ['mode', 'action', 'strict'] },
-  { key: 'review', group: 'review', items: ['scope', 'format', 'fail', 'privacy'] },
+  { key: 'runtime', group: 'local', items: ['enabled', 'mode'] },
+  { key: 'local', group: 'local', items: ['action', 'strict'] },
   { key: 'feedback', group: 'lock', items: ['terminal', 'lock', 'refusal', 'evidence'] },
 ] as const
 const LEARNING = ['evidence', 'draft', 'audit', 'publish']
 const TOC = [
   { group: 'start', sections: ['rollout', 'flow'] },
-  { group: 'config', sections: ['local', 'review', 'feedback'] },
+  { group: 'config', sections: ['runtime', 'local', 'feedback'] },
   { group: 'ops', sections: ['learning', 'reading'] },
   { group: 'reference', sections: ['coverage', 'faq'] },
 ]
@@ -114,7 +114,7 @@ function jump(id: string) { root.value?.querySelector('#gg-' + id)?.scrollIntoVi
 
       <UCard id="gg-faq" :title="g('faq.title')">
         <div class="gg__faq">
-          <details v-for="item in ['missing', 'redaction']" :key="item"><summary><ChevronRight :size="14" class="gg__caret" />{{ g('faq.items.' + item + '.title') }}</summary><p>{{ g('faq.items.' + item + '.body') }}</p></details>
+          <details v-for="item in ['zeroScore', 'coverage', 'lockOff', 'missing', 'redaction']" :key="item"><summary><ChevronRight :size="14" class="gg__caret" />{{ g('faq.items.' + item + '.title') }}</summary><p>{{ g('faq.items.' + item + '.body') }}</p></details>
         </div>
       </UCard>
     </div>

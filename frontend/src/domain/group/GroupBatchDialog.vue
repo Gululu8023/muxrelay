@@ -55,6 +55,8 @@ const summaryGroups = computed(() => (['enabled', 'disabled'] as const).map(key 
 const summaryItems = computed(() => groups.value.map(group => ({ id: group.id, label: group.name, group })))
 const skippedHint = computed(() => skippedGroups.value.length ? t(props.action === 'delete' ? 'console.group.batch.boundSkipped' : 'console.group.batch.alreadyInState', { count: formatNumber(skippedGroups.value.length) }) : '')
 const description = computed(() => skippedHint.value || undefined)
+// 未提交的分组列在结果末尾并注明原因，结果总数与所选一致。
+const excluded = computed(() => skippedGroups.value.map(group => ({ id: group.id, label: group.name, reason: t(props.action === 'delete' ? 'console.group.deleteBlocked' : 'console.batch.states.settled') })))
 // 首次提交写具体动作；之后只提交勾选的待决项。
 const actionLabel = computed(() => started.value ? t('console.batch.submitChosen', { count: chosen.value.size }) : t('console.group.batch.submit.' + props.action))
 const choiceOptions = computed(() => (['keep', 'allow', 'deny'] as const).map(value => ({ value, label: t('console.group.batch.choices.' + value) })))
@@ -109,7 +111,7 @@ const compareLabels = computed(() => ({ enabled: t('console.key.status'), fastMo
         </fieldset>
       </template>
       <template v-else>
-        <BatchResults :items="results" :selectable="queue.selectable" :selected="chosen" :halt="halt" :compare="action !== 'delete'" @toggle="queue.toggle" @choose-conflicts="queue.chooseConflicts">
+        <BatchResults :items="results" :selectable="queue.selectable" :selected="chosen" :halt="halt" :compare="action !== 'delete'" :excluded="excluded" @toggle="queue.toggle" @choose-conflicts="queue.chooseConflicts">
           <template #meta="{ item }"><template v-if="item.latest && (item.state === 'conflict' || item.state === 'unknown')"> · {{ fmtUpdated(item.latest.updatedAt) }}</template></template>
           <template #details="{ item }">
             <ReconcilePanel v-if="item.state === 'conflict' || item.state === 'unknown'" compact :loading="item.reading" :error="item.readError" :renamed-to="item.latest && item.latest.name !== item.label ? item.latest.name : undefined" @retry="queue.readLatest(item)">

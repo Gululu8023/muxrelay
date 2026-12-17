@@ -127,11 +127,11 @@ impl SystemOperations for VersionSystem {
         unreachable!("client route must not request update status")
     }
 
-    async fn rollback(&self) -> Result<SystemOperationAccepted, SystemOperationError> {
+    async fn rollback(&self, _: String) -> Result<SystemOperationAccepted, SystemOperationError> {
         unreachable!("client route must not roll back")
     }
 
-    async fn restart(&self) -> Result<SystemOperationAccepted, SystemOperationError> {
+    async fn restart(&self, _: String) -> Result<SystemOperationAccepted, SystemOperationError> {
         unreachable!("client route must not restart")
     }
 }

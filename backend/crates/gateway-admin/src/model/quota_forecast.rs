@@ -13,7 +13,7 @@ const LOW_SAMPLE_PERCENT: f64 = 10.0;
 pub struct AccountQuotaForecastReport {
     pub account_id: String,
     pub generated_at: DateTime<Utc>,
-    pub forecasts: [AccountQuotaForecast; 2],
+    pub forecasts: Vec<AccountQuotaForecast>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -41,20 +41,19 @@ pub struct QuotaForecastSource {
     pub usd: Option<f64>,
 }
 
-/// 为目标周期选择唯一的预测源窗口；缺少同周期窗口时复用最短的可统计窗口
-///
-/// Admin 的历史查询与最终投影必须共用这里的顺序，避免查询不会进入响应的窗口
-pub(crate) fn quota_forecast_source_window(
+/// 历史查询和预测共用各周期的首个真实窗口，按周、月顺序返回，不跨周期折算。
+pub(crate) fn quota_forecast_source_windows(
     quota: &ProviderQuota,
-    period: AccountUsagePeriod,
-) -> Option<(&ProviderQuotaWindow, AccountUsagePeriod)> {
-    quota
-        .usage_windows()
-        .find(|(_, source_period)| *source_period == period)
-        .or_else(|| quota.usage_windows().min_by_key(|(_, period)| *period))
+) -> impl Iterator<Item = (&ProviderQuotaWindow, AccountUsagePeriod)> {
+    [AccountUsagePeriod::Weekly, AccountUsagePeriod::Monthly]
+        .into_iter()
+        .filter_map(move |period| {
+            quota
+                .usage_windows()
+                .find(|(_, source_period)| *source_period == period)
+        })
 }
 
-/// 优先预测真实的对应窗口；缺少对应周期时只给出明确标识的 7/30 天容量折算
 /// 本地日志不能证明站外消耗或完整留存，因此即使样本充足也不声称官方额度
 #[must_use]
 pub fn account_quota_forecasts(
@@ -62,16 +61,32 @@ pub fn account_quota_forecasts(
     account_added_at: DateTime<Utc>,
     now: DateTime<Utc>,
     samples: &[QuotaForecastSample],
-) -> [AccountQuotaForecast; 2] {
-    [
-        (AccountUsagePeriod::Weekly, 7 * DAY_SECONDS),
-        (AccountUsagePeriod::Monthly, 30 * DAY_SECONDS),
-    ]
-    .map(|(period, target_seconds)| {
-        let selected = quota_forecast_source_window(quota, period);
-        let mut forecast = AccountQuotaForecast {
+) -> Vec<AccountQuotaForecast> {
+    let mut forecasts = Vec::new();
+    for (window, period) in quota_forecast_source_windows(quota) {
+        let mut forecast = AccountQuotaForecast::missing_window();
+        forecast.project(
+            window,
             period,
-            target_seconds,
+            quota.observed_at,
+            account_added_at,
+            now,
+            samples.iter().find(|sample| sample.key == window.key),
+        );
+        forecasts.push(forecast);
+    }
+    // 完全没有可用窗口时仅保留一条周占位，供管理端展示缺窗或凭据原因。
+    if forecasts.is_empty() {
+        forecasts.push(AccountQuotaForecast::missing_window());
+    }
+    forecasts
+}
+
+impl AccountQuotaForecast {
+    fn missing_window() -> Self {
+        Self {
+            period: AccountUsagePeriod::Weekly,
+            target_seconds: 7 * DAY_SECONDS,
             extrapolated: false,
             source: None,
             unavailable_reason: Some("missing_window"),
@@ -80,26 +95,13 @@ pub fn account_quota_forecasts(
             incomplete_tokens: false,
             estimated_tokens: None,
             estimated_usd: None,
-        };
-        if let Some((window, source_period)) = selected {
-            forecast.project(
-                window,
-                source_period,
-                quota.observed_at,
-                account_added_at,
-                now,
-                samples.iter().find(|sample| sample.key == window.key),
-            );
         }
-        forecast
-    })
-}
+    }
 
-impl AccountQuotaForecast {
     fn project(
         &mut self,
         window: &ProviderQuotaWindow,
-        source_period: AccountUsagePeriod,
+        period: AccountUsagePeriod,
         observed_at: Option<DateTime<Utc>>,
         account_added_at: DateTime<Utc>,
         now: DateTime<Utc>,
@@ -108,10 +110,8 @@ impl AccountQuotaForecast {
         let (Some(seconds), Some(reset_at)) = (window.window_seconds, window.reset_at) else {
             return;
         };
-        self.extrapolated = source_period != self.period;
-        if !self.extrapolated {
-            self.target_seconds = seconds;
-        }
+        self.period = period;
+        self.target_seconds = seconds;
         let percent = window
             .used_percent
             .filter(|p| p.is_finite() && (0.0..=100.0).contains(p));
@@ -177,21 +177,19 @@ impl AccountQuotaForecast {
         self.low_sample = sample.sampled_percent < LOW_SAMPLE_PERCENT
             || (method == QuotaForecastMethod::Incremental && sample.block_count < 2);
         // 漏记和个别缺失只影响精度，仍按已记录数值估算，不按请求数补齐未知消耗
-        // 预测是近似展示值；不复用为账单金额，也不把月折算当成自然月或额外余额
         // 已发生的用量保持本周期累计，只把近期消耗比例用于尚未使用的额度
-        let factor = self.target_seconds as f64 / seconds as f64;
         let remaining_factor = (100.0 - percent) / sample.sampled_percent;
         let remaining_tokens = Some(sample.usage.tokens)
             .filter(|tokens| *tokens > 0)
-            .and_then(|value| estimate(value as f64, remaining_factor));
-        self.estimated_tokens = remaining_tokens
-            .and_then(|remaining| estimate_tokens(usage.tokens as f64 + remaining, factor));
+            .and_then(|value| estimate(value as f64 * remaining_factor));
+        self.estimated_tokens =
+            remaining_tokens.and_then(|remaining| estimate_tokens(usage.tokens as f64 + remaining));
         let remaining_usd = Some(&sample.usage)
             .filter(|usage| usage.known_cost_count > 0 && usage.usd.is_finite() && usage.usd >= 0.0)
-            .and_then(|usage| estimate(usage.usd, remaining_factor));
+            .and_then(|usage| estimate(usage.usd * remaining_factor));
         self.estimated_usd = usd
             .zip(remaining_usd)
-            .and_then(|(used, remaining)| estimate(used + remaining, factor));
+            .and_then(|(used, remaining)| estimate(used + remaining));
         self.unavailable_reason = if self.estimated_tokens.is_none() && self.estimated_usd.is_none()
         {
             Some("missing_estimate_data")
@@ -201,13 +199,12 @@ impl AccountQuotaForecast {
     }
 }
 
-fn estimate(value: f64, factor: f64) -> Option<f64> {
-    let estimate = value * factor;
-    (estimate.is_finite() && estimate >= 0.0).then_some(estimate)
+fn estimate(value: f64) -> Option<f64> {
+    (value.is_finite() && value >= 0.0).then_some(value)
 }
 
-fn estimate_tokens(value: f64, factor: f64) -> Option<u64> {
-    estimate(value, factor)
+fn estimate_tokens(value: f64) -> Option<u64> {
+    estimate(value)
         .filter(|value| value.round() < u64::MAX as f64)
         .map(|value| value.round() as u64)
 }

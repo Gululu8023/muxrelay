@@ -8,26 +8,10 @@ export interface PromptGuardConfig {
   threshold: number
   strictThreshold: number
   strictTerminalEnabled: boolean
-  reviewEnabled: boolean
-  reviewFailClosed: boolean
-  reviewMaxConcurrent: number
-  reviewRequestMode: 'chat_completions' | 'moderations'
-  moderationThresholds: Record<string, number>
-  scope: 'local_candidates' | 'all'
-  reviewUrl: string
-  reviewModel: string
-  reviewApiKey?: string
-  hasApiKey: boolean
-  apiKeyCount: number
-  state: 'disabled' | 'ready' | 'candidate_review_unavailable'
-  timeoutSeconds: number
-  confidenceThresholdBps: number
-  maxTextChars: number
   disabledRules: string[]
   conversationLockEnabled: boolean
   conversationLockTtlHours: number
   learningEnabled: boolean
-  learningModel: string
 }
 
 export interface GuardSettings { configRevision: number, config: PromptGuardConfig, retentionDays: number }
@@ -47,7 +31,7 @@ export interface GuardAssessment {
   policyVersion: string
   rulesVersion: string
   normalizationVersion: string
-  mode: 'observe' | 'enforce'
+  mode: 'observe' | 'enforce' | 'unknown'
   action: GuardAction
   wouldAction: GuardAction
   rawScore: number
@@ -58,7 +42,10 @@ export interface GuardAssessment {
   hits: GuardHit[]
   omittedHits: number
   coverage: 'complete' | 'text_only' | 'incomplete'
+  /** 仅含原因分类、内容来源和字段路径，旧记录没有此项。 */
+  coverageIssue?: { kind: string, origin: string, source: string }
   reasonCode: string | null
+  /** 仅历史记录保留外部复审结果。 */
   review: null | { result: string, confidenceBps: number | null, thresholdBps: number, evaluatedCategories: string[], inputChars: number, selectedBlocks: number, omittedBlocks: number, omittedChars: number, projection: string, redacted: boolean, requestMode: string, categoryScores: Record<string, number> }
   localMs: number
   totalMs: number
@@ -97,13 +84,13 @@ export interface GuardDispositionTarget { requestId: string, revision: number, l
 export interface GuardDispositionHistory { revision: number, conclusion: GuardDispositionAction, reason: string, actor: string, handledAt: string }
 export const disposeGuardRecords = (data: { targets: GuardDispositionTarget[], action: GuardDispositionAction, reason: string }, options: RequestOptions = {}) => request<{ processed: boolean }>({ url: '/api/admin/prompt-guard/records/disposition', method: 'POST', data, ...options })
 export const getGuardDispositionHistory = (id: string, options: RequestOptions = {}) => request<GuardDispositionHistory[]>({ url: '/api/admin/prompt-guard/records/' + encodeURIComponent(id) + '/history', ...options })
-export type GuardListRecord = Omit<GuardRecord, 'assessment' | 'workflow'> & { workflow: Pick<GuardWorkflow, 'eventRequestId' | 'followupCount' | 'needsReview' | 'status' | 'revision' | 'restriction'>, assessment: Pick<GuardAssessment, 'action' | 'wouldAction' | 'mode' | 'decisionScore' | 'coverage' | 'totalMs' | 'upstreamPolicy' | 'reasonCode'> & { categoryNames: string[] } | null }
+export type GuardListRecord = Omit<GuardRecord, 'assessment' | 'workflow'> & { workflow: Pick<GuardWorkflow, 'eventRequestId' | 'followupCount' | 'needsReview' | 'status' | 'revision' | 'restriction'>, assessment: Pick<GuardAssessment, 'action' | 'wouldAction' | 'mode' | 'decisionScore' | 'coverage' | 'totalMs' | 'upstreamPolicy' | 'reasonCode'> & { categoryNames: string[], coverageIssue?: { kind: string } } | null }
 export interface GuardPage {
   hourly: { start: string, allowed: number, warned: number, blocked: number, other: number }[]
   categories: { category: string, count: number }[]
   recordingHealth: { queuedItems: number, queuedBytes: number, droppedTotal: number, writeFailureTotal: number, persistedTotal: number } | null
   items: GuardListRecord[]
-  summary: { total: number, recorded: number, missing: number, pending: number, activeRestrictions: number, allowed: number, blocked: number, warned: number, contentRejected: number, refusals: number, averageLocalMs: number | null, unavailable: number, coverageError: number, observed: number, observedHits: number, averageReviewMs: number | null, reviewFailures: number, cancelled: number, disabled: number, upstreamRejected: number, cyberPolicy: number }
+  summary: { total: number, recorded: number, missing: number, pending: number, activeRestrictions: number, allowed: number, blocked: number, warned: number, contentRejected: number, refusals: number, averageLocalMs: number | null, unavailable: number, scanFailures: number, coverageError: number, observed: number, observedHits: number, averageReviewMs: number | null, reviewFailures: number, cancelled: number, disabled: number, upstreamRejected: number, cyberPolicy: number }
   page: number
   pageSize: number
 }
@@ -204,7 +191,8 @@ export const getGuardCandidates = (params: GuardListQuery, options: RequestOptio
 export const saveGuardCandidate = (data: { id: number, revision: number, rule: GuardRule, rationale: string }, options: RequestOptions = {}) => request<GuardCandidate>({ url: '/api/admin/prompt-guard/candidates/save', method: 'POST', data, ...options })
 /** 已发布规则只改名称和说明；后端在同一事务内完成停用、更新与重新发布 */
 export const updateGuardRuleMetadata = (data: { id: number, revision: number, name: string, summary: string }, options: RequestOptions = {}) => request<GuardCandidate>({ url: '/api/admin/prompt-guard/candidates/metadata', method: 'POST', data, ...options })
-export const actOnGuardCandidate = (data: { id: number, revision: number, action: string }, options: RequestOptions = {}) => request<GuardCandidate>({ url: '/api/admin/prompt-guard/candidates/action', method: 'POST', data, ...options })
+export type GuardCandidateAction = 'publish' | 'dismiss' | 'disable' | 'reopen'
+export const actOnGuardCandidate = (data: { id: number, revision: number, action: GuardCandidateAction }, options: RequestOptions = {}) => request<GuardCandidate>({ url: '/api/admin/prompt-guard/candidates/action', method: 'POST', data, ...options })
 export interface GuardRuleStats { items: { ruleId: string, hits: number, blocked: number, observed: number }[], windowHours: number, observedAt: string }
 export const getGuardRuleStats = (params: { protocol?: string }, options: RequestOptions = {}) => request<GuardRuleStats>({ url: '/api/admin/prompt-guard/rules/stats', params, ...options })
 export const getGuardProfiles = (params: GuardListQuery, options: RequestOptions = {}) => request<GuardProfiles>({ url: '/api/admin/prompt-guard/profiles', params, ...options })

@@ -2310,16 +2310,13 @@ async fn quota_forecast_reads_raw_snapshot_and_limits_usage_to_observation_time(
         .await
         .expect("quota forecast");
     assert_eq!(report.account_id, "acct_test");
+    assert_eq!(report.forecasts.len(), 1);
     assert_eq!(report.forecasts[0].estimated_tokens, Some(5_000));
     assert_eq!(
         report.forecasts[0].source.as_ref().unwrap().observed_at,
         Some(observed)
     );
-    assert_eq!(
-        report.forecasts[1].source.as_ref().unwrap().label,
-        report.forecasts[0].source.as_ref().unwrap().label,
-        "缺少月窗口时两个展示周期复用同一周窗口"
-    );
+    assert_eq!(report.forecasts[0].source.as_ref().unwrap().label, "周额度");
     let queries = store.quota_window_queries();
     assert_eq!(queries.len(), 1);
     assert_eq!(queries[0].range.start, reset - TimeDelta::days(7));
@@ -2340,12 +2337,8 @@ async fn quota_forecast_does_not_query_usage_without_a_current_snapshot() {
         .quota_forecast(&ProviderAccountId::new("acct_test").unwrap())
         .await
         .expect("empty forecast");
-    assert!(
-        report
-            .forecasts
-            .iter()
-            .all(|item| item.estimated_tokens.is_none())
-    );
+    assert_eq!(report.forecasts.len(), 1);
+    assert!(report.forecasts[0].estimated_tokens.is_none());
     assert!(store.quota_window_queries().is_empty());
     assert!(!provider.quota_requests.lock().unwrap()[0].refresh);
 }

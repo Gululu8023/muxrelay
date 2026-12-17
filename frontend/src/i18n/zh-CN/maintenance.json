@@ -3,47 +3,56 @@
     "allEvents": "全部事件",
     "followupCount": "后续拦截",
     "evidenceLimit": "系统不保存请求原文和命中片段，仅凭本页摘要无法确认是否误报，请结合请求上下文判断",
-    "joinQueue": "稍后跟进",
-    "followupDone": "已加入待处理列表",
-    "followupBrief": "加入待处理列表，不重试请求，也不改变限制",
     "eventCount": "{count} 个事件",
     "reasonOptionalHint": "选填，请勿填写密码、密钥或完整请求内容",
-    "followupUnavailable": "所选记录中有已在待处理列表的事件，只能完成核查",
-    "followupHint": "放入待处理列表提醒稍后核查，不会重试请求，也不会施加或解除限制",
-    "queueReason": "完成核查时选填，稍后跟进时必填",
     "reasonRequiredHint": "必填，请勿填写密码、密钥或完整请求内容",
-    "coverageTitle": "请求已拒绝：内容无法完整审查",
-    "title": "核查信息",
-    "reason": "核查说明",
+    "coverageTitle": "网关无法完整审查内容，已拒绝请求",
+    "coverageDetail": "检查详情",
+    "checkedOriginal": "原文已检查，部分内容未能解码",
+    "checkedUnrecognized": "已检查文字，部分内容格式未识别",
+    "scanFailedHint": "本地规则检查未完成，网关已放行请求并记录运行告警，未判定内容违规",
+    "scoreHint": "规则权重是设置值，实际计分是本次命中计入所属类别的分值，风险评分取各类别的最高分",
+    "viewBlocked": "查看已拦截",
+    "viewUpstreamRejected": "查看上游拒绝",
+    "confirmRelease": "确认误报并解除限制",
+    "confirmReleaseHint": "记录误报结论并解除此次事件仍在生效的限制，后续请求仍正常接受审查",
+    "defer": "稍后处理",
+    "technicalDetails": "技术详情",
+    "reasonCode": "原因码",
+    "sourcePath": "字段路径",
+    "title": "事件信息",
+    "reason": "处置说明",
     "reasonHint": "请勿填写密码、密钥或完整请求内容",
-    "conclusion": "核查结论",
+    "conclusion": "处置结论",
     "noAction": "无需处理",
     "falsePositive": "确认误报",
-    "actionTaken": "另行处置",
-    "triageSection": "人工核查",
+    "violation": "确认违规",
     "conclusionHints": {
       "falsePositive": "请求本身正常，因规则或内容解析问题被误判",
-      "noAction": "判定成立，但风险可接受，无需后续动作",
-      "actionTaken": "已在系统外采取措施，如停用密钥或联系使用方"
+      "noAction": "结束本次处置，不再跟进",
+      "violation": "已核实请求违规，记录结论，不会自动施加限制"
     },
     "selectedEvents": "已选择 {count} 个事件",
     "checkLatest": "重新核对",
     "viewRequest": "查看请求记录",
-    "viewTrigger": "查看原始触发事件",
-    "noPending": "没有待处理事件",
+    "viewTrigger": "查看原始事件",
+    "followupRequest": "后续请求",
+    "goToEvent": "前往事件处置",
+    "viewDisposition": "查看处置详情",
+    "savedNavigationError": "当前事件已处置，下一条加载失败",
+    "noPending": "没有待处置事件",
     "filteredEmpty": "可调整筛选条件查看其他记录",
     "emptyHint": "实际执行的内容审查会显示在这里，停用期间和审查前结束的请求可在请求记录中查看",
     "disabledHistory": "审查已停用，以下为历史记录",
-    "pausedHint": "当前未执行限制，重新启用强制模式和重复请求限制后，尚未到期的限制会恢复生效",
+    "pausedHint": "当前未执行限制，重新启用强制模式和会话限制后，尚未到期的限制会恢复生效",
     "remaining": "剩余约 {minutes} 分钟",
-    "reviewHistory": "核查历史",
-    "pendingCount": "待核查 {count} 项",
+    "reviewHistory": "处置记录",
     "restrictionCount": "当前限制 {count} 项",
     "pausedCount": "已暂停的限制 {count} 项",
     "status": {
-      "not_required": "无需核查",
-      "pending": "待处理",
-      "processed": "已处理"
+      "not_required": "无需处置",
+      "pending": "待处置",
+      "processed": "已处置"
     },
     "restrictions": {
       "active": "生效中",
@@ -59,50 +68,53 @@
       "session_and_prompt": "同一会话及相同内容的重复请求"
     },
     "triggers": {
-      "local_policy": "本地风险规则拦截",
+      "local_policy": "网关拦截",
       "cyber_policy": "上游网络安全策略拒绝",
       "content_policy_violation": "上游内容策略拒绝",
       "unknown": "触发原因未保留"
     },
     "actions": {
-      "keep": "保留限制",
+      "keep": "确认违规并保留限制",
       "release": "解除限制",
-      "resolve": "完成核查",
-      "reopen": "退回待核查"
+      "resolve": "完成处置",
+      "reopen": "重新处置"
     },
     "hints": {
-      "keep": "确认风险并保留现有限制，到期时间不变",
+      "keep": "记录违规结论并保留现有限制，到期时间不变",
       "release": "解除此次事件仍在生效的限制，后续请求仍会正常接受审查，相同内容仍可能命中拦截规则",
-      "resolve": "保存核查结论，原始审查结果保持可查，此操作不会解除限制",
-      "reopen": "退回待核查，此操作不会重新施加限制"
+      "resolve": "保存处置结论，原始审查结果保持可查，此操作不会解除限制",
+      "reopen": "提交说明后，事件将回到待处置列表，不会重试请求或改变限制"
     },
     "history": {
       "keep": "已保留限制",
       "release": "已解除限制",
-      "resolve": "已完成核查",
-      "reopen": "已退回待核查"
+      "resolve": "已完成处置",
+      "reopen": "已加入待处置列表"
     },
     "backToRecord": "返回原记录",
     "reasonTooLong": "结论和说明合计不能超过 1000 个字符，请缩短说明",
-    "statusLabel": "核查状态",
+    "statusLabel": "处置状态",
     "restriction": "限制",
     "remainingHours": "剩余约 {hours} 小时",
     "linkedHint": "此请求被原始触发事件的限制拦截，请在原始事件中处置",
-    "notRequiredHint": "此请求无需人工核查",
+    "notRequiredHint": "此请求不属于任何事件",
     "reasonRequired": "必填",
-    "queueReasonTitle": "纳入核查原因",
+    "reopenNote": "重新处置说明",
+    "queueReasonTitle": "纳入原因",
     "restrictionDetail": "限制详情",
     "lastHandled": "最近处置",
-    "restrictionSummary": "{state}；范围：{scope}；生效至 {until}；触发方式：{trigger}",
+    "restrictionSummary": "{scope} · {trigger}触发 · {until} 到期",
     "remainingSuffix": "（{remaining}）",
-    "handledSummary": "{action}；处置人：{actor}；时间：{time}",
+    "handledSummary": "{action} · {actor} · {time}",
     "orphanRestrictions": "另有 {count} 项限制的原始触发记录已超过保留期，仍可在此解除",
     "times": "{count} 次",
     "timing": "耗时（本地 / 总计）",
     "timingValue": "{local} ms / {total} ms",
     "requestRecord": "请求记录",
     "ruleEnabled": "启用规则：{rule}",
-    "manageEvent": "处置此事件",
+    "completedHint": "事件已处置，无需进一步操作",
+    "retainedHint": "事件已处置，原有限制尚未到期",
+    "reopenEvent": "重新处置",
     "viewDetail": "查看详情",
     "columns": {
       "triggeredAt": "触发时间",
@@ -117,13 +129,12 @@
     "queueReasons": {
       "linked": "本请求因原始触发事件 {id} 的限制被拦截",
       "upstream": "上游策略拒绝（{code}）",
-      "local": "本地规则拦截（类别：{category}；决策得分 {score}）",
-      "localNoCategory": "本地规则拦截（决策得分 {score}）",
-      "manual": "管理员手动纳入核查",
-      "manualWithNote": "管理员手动纳入核查：{note}"
+      "blocked": "网关拦截 · 风险评分 {score}",
+      "manual": "管理员手动纳入处置",
+      "manualWithNote": "管理员手动纳入处置：{note}"
     },
-    "ruleSwitchOn": "规则已启用；关闭后该规则对所有请求停用",
-    "ruleSwitchOff": "规则已停用；开启后该规则重新参与所有请求的审查"
+    "ruleSwitchOn": "规则已启用，关闭后该规则对所有请求停用",
+    "ruleSwitchOff": "规则已停用，开启后该规则重新参与所有请求的审查"
   },
   "configPublication": {
     "pending": "配置已保存，正在等待当前实例应用",
@@ -132,7 +143,7 @@
     "check": "重新检查"
   },
   "releaseUpdate": {
-    "unknown": "暂时无法确认更新结果，请重新检查并核对当前运行版本",
+    "unknown": "暂时无法确认操作结果，请重新检查并核对当前运行版本",
     "recheck": "重新检查",
     "types": {
       "stable": "正式版",
@@ -256,7 +267,13 @@
       "web_backup_remove_failed": "无法移除旧的管理页面文件备份",
       "web_backup_failed": "无法备份管理页面文件",
       "web_rollback_failed": "管理页面文件回滚失败",
-      "directory_replace_failed": "无法替换安装目录内容"
+      "directory_replace_failed": "无法替换安装目录内容",
+      "rollback_migrations_unknown": "无法确认备份版本的数据库迁移兼容性，已禁止在线回滚",
+      "rollback_migrations_incompatible": "备份版本与当前数据库迁移不兼容，已禁止在线回滚",
+      "rollback_backup_unverified": "无法核实回滚备份的完整性，已禁止在线回滚",
+      "rollback_target_changed": "回滚目标版本已变化，请刷新后重新确认",
+      "restart_target_changed": "重启目标版本已变化，请刷新后重新确认",
+      "operation_unverified": "系统更新状态尚未核实，请稍后重试"
     }
   },
   "guardLabels": {
@@ -437,12 +454,26 @@
       "crypto_attack": "密码学攻击",
       "physical_attack": "物理攻击"
     },
+    "coverageIssues": {
+      "unknown_extension": "无法识别的扩展内容",
+      "unknown_block": "无法识别的内容块",
+      "invalid_content": "内容结构无效",
+      "nesting_limit": "内容嵌套过深",
+      "decode_failed": "文本解码失败",
+      "decode_limit": "解码层数超出上限",
+      "decode_budget": "解码后内容超出字节上限"
+    },
     "reasons": {
+      "prompt_guard_settings_unavailable": "无法读取审查配置",
+      "prompt_guard_rules_unavailable": "无法加载审查规则",
+      "prompt_guard_scan_busy": "本地规则检查繁忙",
+      "prompt_guard_scan_unavailable": "本地规则检查失败",
+      "prompt_guard_lock_unavailable": "无法确认会话限制状态",
       "prompt_guard_unavailable": "审查服务不可用",
       "prompt_guard_review_busy": "审查服务繁忙",
       "prompt_guard_deadline": "审查超时",
       "prompt_guard_cancelled": "审查已取消",
-      "prompt_guard_unsupported_content": "无法完整审查此内容格式",
+      "prompt_guard_unsupported_content": "无法完整审查请求内容",
       "prompt_guard_review_input_too_large": "内容超出复审大小限制",
       "prompt_guard_conversation_locked": "请求命中已有的会话或相同内容限制",
       "prompt_guard_not_configured": "复审服务尚未配置完成",

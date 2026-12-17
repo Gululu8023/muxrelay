@@ -28,6 +28,8 @@ pub struct PromptGuardAssessment {
     #[serde(default)]
     pub omitted_hits: u32,
     pub coverage: Coverage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coverage_issue: Option<CoverageIssue>,
     pub reason_code: Option<String>,
     pub review: Option<ReviewAssessment>,
     #[serde(default)]
@@ -57,6 +59,7 @@ impl PromptGuardAssessment {
             hits: Vec::new(),
             omitted_hits: 0,
             coverage: Coverage::Incomplete,
+            coverage_issue: None,
             reason_code: None,
             review: None,
             local_ms: 0,
@@ -95,6 +98,26 @@ pub enum Coverage {
     Complete,
     TextOnly,
     Incomplete,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoverageIssueKind {
+    UnknownExtension,
+    UnknownBlock,
+    InvalidContent,
+    NestingLimit,
+    DecodeFailed,
+    DecodeLimit,
+    DecodeBudget,
+}
+
+/// 只记录首个可定位的覆盖缺口，路径限于固定协议字段和数组位置，禁止写入动态键和原始类型值。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoverageIssue {
+    pub kind: CoverageIssueKind,
+    pub origin: String,
+    pub source: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,11 +202,12 @@ impl PromptGuardState {
             assessment.upstream_policy = Some(value);
         }
     }
-    /// 在复审等待期间保留已完成的本地分析，取消时仍能形成终态摘要。
+    /// 新一轮检查不复用旧输入的反馈材料，等待锁查询或事件写入期间保留已完成的本地判定。
     pub fn progress(&self, assessment: PromptGuardAssessment) {
         let mut state = self.0.lock().expect("prompt guard state");
         state.assessment = Some(assessment);
         state.fingerprint = None;
+        state.feedback = None;
     }
     pub fn reuse(&self, fingerprint: [u8; 32]) -> Option<PromptGuardAssessment> {
         let mut state = self.0.lock().expect("prompt guard state");

@@ -45,7 +45,7 @@ impl PromptGuardQuery {
             .as_deref()
             .is_some_and(|value| !matches!(value, "pending" | "processed"))
         {
-            return Err(AdminError::invalid("处理状态无效"));
+            return Err(AdminError::invalid("处置状态无效"));
         }
         if self
             .sort
@@ -139,6 +139,8 @@ pub struct PromptGuardSummary {
     pub average_local_ms: Option<f64>,
     pub unavailable: u64,
     pub coverage_error: u64,
+    /// 本地检查未完成但继续转发的请求，同时计入实际放行数。
+    pub scan_failures: u64,
     /// 已记录的复审失败（含准备失败与故障放行），不改变请求实际动作计数。
     pub review_failures: u64,
     pub observed: u64,

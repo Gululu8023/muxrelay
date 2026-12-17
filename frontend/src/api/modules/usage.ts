@@ -179,6 +179,7 @@ export interface UsageRecord extends UsageErrorFacts {
   statusCode: number | null
   clientTransport: string
   upstreamTransport: string | null
+  upstreamSendState: string
   protocol: string
   httpVersion: string | null
   clientStatusCode: number | null

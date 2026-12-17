@@ -148,24 +148,32 @@ impl RuntimeSettingsRepository for PgRuntimeSettingsRepository {
     }
 }
 
+// 初始化基线和旧设置可能含已移除的复审字段。两条读取路径均在数据库内剔除，
+// 旧密钥不进入应用进程。保留显式保存的会话限制，缺省值由 PromptGuardConfig 提供。
+const LOAD_RUNTIME_SETTINGS: &str = "select
+    prompt_guard_json - array[
+        'reviewEnabled','reviewFailClosed','reviewMaxConcurrent','reviewRequestMode',
+        'moderationThresholds','scope','reviewUrl','reviewModel','reviewApiKey',
+        'timeoutSeconds','confidenceThresholdBps','maxTextChars','learningModel'
+    ] as prompt_guard_json,
+    claude_public_url, provider_request_profiles_json, config_revision, admin_api_key, refresh_margin_seconds, anthropic_model_mappings_json, request_location_json, request_location_enabled, codex_privacy_policy_json,
+    refresh_concurrency, max_concurrent_per_account,
+    rotation_strategy, smart_scheduling_json, quota_reset_window_weights_json, model_mappings_json, usage_retention_days, ops_event_retention_days,
+    audit_retention_days, min_codex_desktop_version,
+    min_codex_cli_version, min_claude_code_version, updated_at, responses_max_decompressed_body_bytes, max_waiting_per_key, max_waiting_per_account, key_queue_timeout_seconds, account_queue_timeout_seconds, switch_account_on_queue_failure, max_retry_after_seconds, openai_guardian_reserved_concurrency, openai_account_affinity, anthropic_account_affinity, max_account_rotations, openai_session_affinity_ttl_hours, anthropic_session_affinity_ttl_hours,
+    account_warmup_enabled, account_warmup_cron, account_warmup_model, anthropic_account_warmup_enabled, anthropic_account_warmup_cron, anthropic_account_warmup_model, reset_credit_lead_minutes, reset_credit_max_weekly_remaining_percent, reset_credit_on_low_weekly_quota
+    from runtime_settings where id = 1";
+
 pub(crate) async fn load_runtime_settings_from_pool(pool: &PgPool) -> StoreResult<RuntimeSettings> {
-    let row = sqlx::query_as::<_, RuntimeSettingsRow>(
-            "select prompt_guard_json, claude_public_url, provider_request_profiles_json, config_revision, admin_api_key, refresh_margin_seconds, anthropic_model_mappings_json, request_location_json, request_location_enabled, codex_privacy_policy_json,
-                    refresh_concurrency, max_concurrent_per_account,
-                    rotation_strategy, smart_scheduling_json, quota_reset_window_weights_json, model_mappings_json, usage_retention_days, ops_event_retention_days,
-                    audit_retention_days, min_codex_desktop_version,
-                    min_codex_cli_version, min_claude_code_version, updated_at, responses_max_decompressed_body_bytes, max_waiting_per_key, max_waiting_per_account, key_queue_timeout_seconds, account_queue_timeout_seconds, switch_account_on_queue_failure, max_retry_after_seconds, openai_guardian_reserved_concurrency, openai_account_affinity, anthropic_account_affinity, max_account_rotations, openai_session_affinity_ttl_hours, anthropic_session_affinity_ttl_hours,
-                    account_warmup_enabled, account_warmup_cron, account_warmup_model, anthropic_account_warmup_enabled, anthropic_account_warmup_cron, anthropic_account_warmup_model, reset_credit_lead_minutes, reset_credit_max_weekly_remaining_percent, reset_credit_on_low_weekly_quota
-             from runtime_settings where id = 1",
-        )
-    .fetch_optional(pool)
-    .await
-    .map_err(|source| postgres_unavailable("load runtime settings", source))?
-    .ok_or_else(|| StoreError::NotFound {
-        source: None,
-        entity: "runtime settings",
-        id: "1".to_owned(),
-    })?;
+    let row = sqlx::query_as::<_, RuntimeSettingsRow>(LOAD_RUNTIME_SETTINGS)
+        .fetch_optional(pool)
+        .await
+        .map_err(|source| postgres_unavailable("load runtime settings", source))?
+        .ok_or_else(|| StoreError::NotFound {
+            source: None,
+            entity: "runtime settings",
+            id: "1".to_owned(),
+        })?;
     runtime_settings_from_row(row)
 }
 
@@ -328,23 +336,15 @@ impl ProviderRuntimePolicyPort for PgRuntimeSettingsRepository {
 pub(crate) async fn load_runtime_settings_in_transaction(
     transaction: &mut Transaction<'_, Postgres>,
 ) -> StoreResult<RuntimeSettings> {
-    let row = sqlx::query_as::<_, RuntimeSettingsRow>(
-        "select prompt_guard_json, claude_public_url, provider_request_profiles_json, config_revision, admin_api_key, refresh_margin_seconds, anthropic_model_mappings_json, request_location_json, request_location_enabled, codex_privacy_policy_json,
-                refresh_concurrency, max_concurrent_per_account,
-                rotation_strategy, smart_scheduling_json, quota_reset_window_weights_json, model_mappings_json, usage_retention_days, ops_event_retention_days,
-                audit_retention_days, min_codex_desktop_version,
-                min_codex_cli_version, min_claude_code_version, updated_at, responses_max_decompressed_body_bytes, max_waiting_per_key, max_waiting_per_account, key_queue_timeout_seconds, account_queue_timeout_seconds, switch_account_on_queue_failure, max_retry_after_seconds, openai_guardian_reserved_concurrency, openai_account_affinity, anthropic_account_affinity, max_account_rotations, openai_session_affinity_ttl_hours, anthropic_session_affinity_ttl_hours,
-                account_warmup_enabled, account_warmup_cron, account_warmup_model, anthropic_account_warmup_enabled, anthropic_account_warmup_cron, anthropic_account_warmup_model, reset_credit_lead_minutes, reset_credit_max_weekly_remaining_percent, reset_credit_on_low_weekly_quota
-         from runtime_settings where id = 1",
-    )
-    .fetch_optional(&mut **transaction)
-    .await
-    .map_err(|source| postgres_unavailable("load runtime settings in transaction", source))?
-    .ok_or_else(|| StoreError::NotFound {
-        source: None,
-        entity: "runtime settings",
-        id: "1".to_owned(),
-    })?;
+    let row = sqlx::query_as::<_, RuntimeSettingsRow>(LOAD_RUNTIME_SETTINGS)
+        .fetch_optional(&mut **transaction)
+        .await
+        .map_err(|source| postgres_unavailable("load runtime settings in transaction", source))?
+        .ok_or_else(|| StoreError::NotFound {
+            source: None,
+            entity: "runtime settings",
+            id: "1".to_owned(),
+        })?;
     runtime_settings_from_row(row)
 }
 
@@ -466,7 +466,7 @@ pub(crate) async fn update_runtime_settings_in_transaction(
     .bind(i64::from(update.values.max_retry_after_seconds))
     .bind(i64::from(update.values.account_queue_timeout_seconds))
     .bind(update.values.switch_account_on_queue_failure)
-    .bind(sqlx::types::Json(update.values.prompt_guard.to_storage()))
+    .bind(sqlx::types::Json(&update.values.prompt_guard))
     .bind(&update.values.claude_public_url)
     .bind(update.values.anthropic_account_affinity.as_str())
     .bind(i64::from(update.values.anthropic_session_affinity_ttl_hours))

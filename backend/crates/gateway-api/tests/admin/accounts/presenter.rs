@@ -89,15 +89,18 @@ fn quota_forecast_projection_formats_capacity_and_preserves_null_zero() {
     };
     let mut monthly = forecast.clone();
     monthly.period = AccountUsagePeriod::Monthly;
-    monthly.extrapolated = true;
-    monthly.target_seconds = 30 * 86_400;
+    monthly.target_seconds = 31 * 86_400;
+    let source = monthly.source.as_mut().unwrap();
+    source.label = "月额度".to_owned();
+    source.tokens = Some(0);
+    source.usd = Some(0.0);
     monthly.estimated_tokens = Some(0);
     monthly.estimated_usd = Some(0.0);
     let view = AccountQuotaForecastData::from((
         AccountQuotaForecastReport {
             account_id: "acct_forecast".to_owned(),
             generated_at: now,
-            forecasts: [forecast, monthly],
+            forecasts: vec![forecast, monthly],
         },
         gateway_api::TimePresenter::new(Default::default()),
     ));
@@ -127,8 +130,9 @@ fn quota_forecast_projection_formats_capacity_and_preserves_null_zero() {
     assert_eq!(value["forecasts"][1]["estimatedUsd"], 0.0);
     assert_eq!(value["forecasts"][1]["estimatedUsdDisplay"], "$0");
     assert_eq!(value["forecasts"][1]["period"], "monthly");
-    assert_eq!(value["forecasts"][1]["targetDays"], 30.0);
-    assert_eq!(value["forecasts"][1]["extrapolated"], true);
+    assert_eq!(value["forecasts"][1]["targetDays"], 31.0);
+    assert_eq!(value["forecasts"][1]["extrapolated"], false);
+    assert_eq!(value["forecasts"][1]["source"]["label"], "月额度");
 }
 
 #[test]

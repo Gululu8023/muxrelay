@@ -85,6 +85,7 @@ impl SystemOperations for RecordingSystemOperations {
 
     async fn update_status(&self) -> Result<SystemUpdateStatus, SystemOperationError> {
         Ok(SystemUpdateStatus {
+            rollback_blocked_reason: None,
             need_restart: false,
             previous_version: None,
             current_version: Some("1.0.0".to_owned()),
@@ -101,7 +102,7 @@ impl SystemOperations for RecordingSystemOperations {
         })
     }
 
-    async fn rollback(&self) -> Result<SystemOperationAccepted, SystemOperationError> {
+    async fn rollback(&self, _: String) -> Result<SystemOperationAccepted, SystemOperationError> {
         Ok(SystemOperationAccepted::Rollback {
             operation_id: "operation-rollback".to_owned(),
             message: "accepted".to_owned(),
@@ -109,7 +110,7 @@ impl SystemOperations for RecordingSystemOperations {
         })
     }
 
-    async fn restart(&self) -> Result<SystemOperationAccepted, SystemOperationError> {
+    async fn restart(&self, _: String) -> Result<SystemOperationAccepted, SystemOperationError> {
         Ok(SystemOperationAccepted::Restart {
             operation_id: "operation-restart".to_owned(),
             message: "accepted".to_owned(),

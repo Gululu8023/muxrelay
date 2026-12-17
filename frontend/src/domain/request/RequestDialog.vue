@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { ArrowUpRight, Copy, Download } from '@lucide/vue'
-import { computed, watch } from 'vue'
+import { ArrowUpRight, Copy, Download, RefreshCw } from '@lucide/vue'
+import { computed, shallowRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { UButton, UNotice } from '@/ui'
 import RecordDialog from '@/patterns/RecordDialog.vue'
@@ -18,7 +18,7 @@ import { getApiKey } from '@/api/modules/keys'
 import { ApiError } from '@/api/request'
 import AccountStatusBadge from '@/domain/account/AccountStatusBadge.vue'
 import { keyAvailability } from '@/domain/key/keyAvailability'
-import type { UsageListRecord } from '@/api/modules/usage'
+import type { UsageListRecord, UsageRecordDetail } from '@/api/modules/usage'
 import { useRemoteData } from '@/composables/useRemoteData'
 import { useToast } from '@/composables/useToast'
 import { operationError } from '@/utils/errors'
@@ -38,7 +38,17 @@ const toast = useToast(), router = useRouter()
 function go(path: string, id: string | null | undefined) { if (id) void router.push({ path, query: path === '/guard' ? { tab: 'records', record: id, at: data.value?.createdAt } : { q: id } }) }
 // 详情按需读取，切换记录取消上一读取；历史上下文不以当前账号、价格或额度补造。
 const recordId = computed(() => props.row?.id)
-const { data, loading, pending, error, refresh } = useUsageDetail(() => recordId.value)
+const { data: incoming, loading, pending, error: readError, refresh } = useUsageDetail(() => recordId.value)
+// 翻条先读取目标详情，行、序号、标题和正文随同一个成功响应切换，失败时仍显示原记录。
+const displayed = shallowRef<{ row: UsageListRecord, detail: UsageRecordDetail, index: number, total: number }>()
+watch([incoming, () => props.row, () => props.index, () => props.total], ([detail, row, index, total]) => {
+  if (!row) displayed.value = undefined
+  else if (detail?.id === row.id) displayed.value = { row, detail, index, total }
+})
+const visibleRow = computed(() => displayed.value?.row ?? props.row)
+const data = computed(() => displayed.value?.detail)
+const error = computed(() => readError.value || (incoming.value && incoming.value.id !== recordId.value ? t('console.recordUnavailable') : ''))
+const busy = computed(() => !!(props.navigationLoading || props.navigationError || pending.value || error.value))
 // 同一请求的观测变化时绕过详情缓存；列表仅替换对象时不重复读取。
 watch([recordId, () => {
   const row = props.row
@@ -58,8 +68,9 @@ const { data: keyState, error: keyError, refresh: refreshKey } = useRemoteData(s
   ? currentResource(async () => keyAvailability(await getApiKey(data.value!.clientApiKeyId!, { signal, silent: true }))) : Promise.resolve(undefined))
 
 const billingFields = ['inputAmountDisplay', 'outputAmountDisplay', 'cacheReadAmountDisplay', 'cacheWriteAmountDisplay', 'standardAmountDisplay', 'totalAmountDisplay', 'inputPriceDisplay', 'outputPriceDisplay', 'cacheReadPriceDisplay', 'cacheWritePriceDisplay', 'serviceTierDisplay', 'multiplierDisplay'] as const
-const failed = computed(() => !!props.row && ['failed', 'error', 'incomplete', 'cancelled'].includes(props.row.logicalOutcome))
-const statusCode = computed(() => data.value?.clientStatusCode ?? props.row?.clientStatusCode ?? null)
+// 列表和详情可能在不同时间刷新，详情中的空状态码也属于本次观测。
+const displayedStatus = computed(() => data.value ?? visibleRow.value)
+const failed = computed(() => !!displayedStatus.value && ['failed', 'error', 'incomplete', 'cancelled'].includes(displayedStatus.value.logicalOutcome))
 const poolFailure = computed(() => accountPoolFailure(data.value))
 // 标题、建议与下一步按真实失败原因决定（见 requestDiagnosis），不再按“有账号跳账号、否则跳密钥”。
 const diagnosis = computed(() => data.value && failed.value ? diagnoseFailure(data.value) : null)
@@ -77,7 +88,7 @@ const chain = computed(() => {
   if (!d) return []
   const groups = Array.isArray(d.routingGroupNamesSnapshot) ? d.routingGroupNamesSnapshot.join(', ') : d.routingGroupNamesSnapshot
   const rows: { key: string, label: string, value?: string | null }[] = [
-    { key: 'key', label: t('console.requests.dimensions.apiKey'), value: props.row?.clientApiKeyName ?? d.clientApiKeyId },
+    { key: 'key', label: t('console.requests.dimensions.apiKey'), value: visibleRow.value?.clientApiKeyName ?? d.clientApiKeyId },
     // 账号池失败时没有分配账号，写明原因，与失败原因一致
     { key: 'account', label: t('console.requests.dimensions.account'), value: requestAccountLabel(d) ?? (unassigned.value ? t('console.requests.accountUnassigned') : null) },
   ]
@@ -115,7 +126,7 @@ const trace = computed(() => {
   ] as const).filter(([, value]) => value).map(([key, value]) => ({ label: t('console.requests.fields.' + key), value: String(value) }))
     .concat(d.executionContext?.configRevision != null ? [{ label: t('console.requests.history.configRevision'), value: String(d.executionContext.configRevision) }] : [])
 })
-const subtitle = computed(() => props.row ? [formatDate(props.row.createdAt), props.row.clientApiKeyName, data.value?.model, data.value ? requestEnumLabel('transports', data.value.clientTransport) : null].filter(Boolean).join(' · ') : '')
+const subtitle = computed(() => visibleRow.value ? [formatDate(visibleRow.value.createdAt), visibleRow.value.clientApiKeyName, data.value?.model, data.value ? requestEnumLabel('transports', data.value.clientTransport) : null].filter(Boolean).join(' · ') : '')
 // 摘要条：用户打开详情最先要看的数字；未知保持「—」。
 const stats = computed(() => data.value ? [
   { label: t('console.requests.metrics.latency'), value: milliseconds(data.value.latencyMs) },
@@ -125,12 +136,12 @@ const stats = computed(() => data.value ? [
   { label: t('console.dashboard.tabs.cost'), value: costTotal.value },
 ] : [])
 async function copyId() {
-  if (!props.row) return
-  try { await navigator.clipboard.writeText(data.value?.requestId ?? props.row.id); toast.push(t('console.requests.v7757903cd1'), 'success') }
+  if (!visibleRow.value || busy.value) return
+  try { await navigator.clipboard.writeText(data.value?.requestId ?? visibleRow.value.id); toast.push(t('console.requests.v7757903cd1'), 'success') }
   catch (cause) { toast.push(operationError(cause), 'danger') }
 }
 function downloadDiagnosis() {
-  if (!data.value) return
+  if (!data.value || busy.value) return
   const record = data.value
   // 诊断导出只使用公开事实白名单，排除 provider metadata、凭据及隐私映射。
   const payload = { requestId: record.requestId, createdAt: record.createdAt, provider: record.provider, model: record.model, clientTransport: record.clientTransport, upstreamTransport: record.upstreamTransport, logicalOutcome: record.logicalOutcome, clientStatusCode: record.clientStatusCode, upstreamStatusCode: record.upstreamStatusCode, errorOrigin: record.errorOrigin, errorKind: record.errorKind, errorCode: record.errorCode, message: record.message, tokenDetails: record.tokenDetails, latencyDetails: record.latencyDetails, costs: record.costs, costCoverage: record.costCoverage, billing: record.billing ? Object.fromEntries(billingFields.map(key => [key, record.billing![key]])) : null, attemptsComplete: record.attemptsComplete, attempts: record.attempts.map(attempt => ({ attemptIndex: attempt.attemptIndex, trigger: attempt.trigger, transport: attempt.transport, sendState: attempt.sendState, outcome: attempt.outcome, statusCode: attempt.statusCode, failureClass: attempt.failureClass, providerErrorCode: attempt.providerErrorCode, latencyMs: attempt.latencyMs, totalTokens: attempt.totalTokens, costEstimateStatus: attempt.costEstimateStatus, estimatedCostAmount: attempt.estimatedCostAmount, estimatedCostCurrency: attempt.estimatedCostCurrency })) }
@@ -140,14 +151,16 @@ function downloadDiagnosis() {
 </script>
 
 <template>
-  <RecordDialog :open="!!row" :title="data?.requestId ?? row?.id ?? ''" :subtitle="subtitle" :index="index" :total="total" :busy="navigationLoading" :top="top" @close="emit('close')" @prev="emit('prev')" @next="emit('next')">
-    <template #status><StatusText v-if="row" :tone="outcomeTone(row.logicalOutcome)" emphasis><span class="mono">{{ outcomeLabel(data?.logicalOutcome ?? row.logicalOutcome) }}<template v-if="statusCode != null"> · HTTP {{ statusCode }}</template></span></StatusText></template>
+  <RecordDialog :open="!!row" :record-key="visibleRow?.id" :title="data?.requestId ?? visibleRow?.id ?? ''" :subtitle="subtitle" :index="displayed?.index ?? index" :total="displayed?.total ?? total" :busy="busy" :top="top" @close="emit('close')" @prev="emit('prev')" @next="emit('next')">
+    <template #status><StatusText v-if="displayedStatus" :tone="outcomeTone(displayedStatus.logicalOutcome)" emphasis><span class="mono">{{ outcomeLabel(displayedStatus.logicalOutcome) }}<template v-if="displayedStatus.clientStatusCode != null"> · HTTP {{ displayedStatus.clientStatusCode }}</template></span></StatusText></template>
     <template #summary><RecordStats v-if="data" :items="stats" /></template>
-    <template #main>
-      <p v-if="loading" class="faint">{{ t('console.loading') }}</p>
+    <template #navigationError>
       <UNotice v-if="navigationError" tone="danger">{{ navigationError }} <UButton @click="emit('retryNavigation')">{{ t('console.retry') }}</UButton></UNotice>
-      <UNotice v-if="error" tone="danger">{{ error }} <UButton @click="refresh">{{ t('console.retry') }}</UButton></UNotice>
-      <div v-if="data" class="rq">
+      <UNotice v-else-if="error" tone="danger">{{ error }} <UButton @click="refresh">{{ t('console.retry') }}</UButton></UNotice>
+    </template>
+    <template #main>
+      <p v-if="loading && !data" class="faint">{{ t('console.loading') }}</p>
+      <div v-if="data" :key="data.id" class="rq" :inert="busy">
         <!-- ① 失败原因（仅失败时，置顶）：下一步写在提示内，只在有明确动作时出现 -->
         <PanelSection v-if="diagnosis" :title="t('console.requests.failureReason')">
           <RequestFailure :title="diagnosis.title" :hint="diagnosis.hint" :message="data.upstreamError?.message ?? data.message" :notes="failureNotes">
@@ -224,11 +237,20 @@ function downloadDiagnosis() {
         </details>
       </div>
     </template>
-    <template v-if="row" #footer><UButton @click="copyId"><template #icon><Copy :size="14" /></template>{{ t('console.requests.v15f1b62708') }}</UButton><UButton :loading="pending" @click="refresh">{{ t('console.refresh') }}</UButton><UButton v-if="failed" :disabled="!data" @click="downloadDiagnosis"><template #icon><Download :size="14" /></template>{{ t('console.requests.vdd883ecf72') }}</UButton><UButton variant="primary" @click="emit('close')">{{ t('console.close') }}</UButton></template>
+    <template v-if="row" #footer>
+      <!-- 查看类弹窗：工具按钮带图标靠左，按需出现的下载诊断放最后，避免其余按钮位置跳动；没有待完成操作，关闭为主按钮靠右。 -->
+      <div class="rq__tools">
+        <UButton :disabled="busy" @click="refresh"><template #icon><RefreshCw :size="14" /></template>{{ t('console.refresh') }}</UButton>
+        <UButton :disabled="busy" @click="copyId"><template #icon><Copy :size="14" /></template>{{ t('console.requests.v15f1b62708') }}</UButton>
+        <UButton v-if="failed" :disabled="busy || !data" @click="downloadDiagnosis"><template #icon><Download :size="14" /></template>{{ t('console.requests.vdd883ecf72') }}</UButton>
+      </div>
+      <UButton variant="primary" @click="emit('close')">{{ t('console.close') }}</UButton>
+    </template>
   </RecordDialog>
 </template>
 
 <style scoped>
+.rq__tools { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-right: auto; }
 .rq { display: grid; gap: var(--space-5); align-content: start; min-width: 0; }
 .rq__gap { margin-top: var(--space-3); }
 .rq__cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-6); align-items: start; }

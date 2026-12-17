@@ -134,8 +134,7 @@ async fn guard_settings(
         .map_err(map_admin_service_error)?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(json!({"configRevision": current.config_revision.get(),
-        "config": super::prompt_guard::PromptGuardWire(current.values.prompt_guard), "retentionDays": current.values.usage_retention_days})),
+        AdminEnvelope::ok(super::prompt_guard::settings_body(current)),
     ))
 }
 
@@ -143,7 +142,7 @@ async fn guard_settings(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct GuardSettingsUpdate {
     config_revision: u64,
-    config: super::prompt_guard::PromptGuardWire,
+    config: gateway_admin::model::prompt_guard::PromptGuardConfig,
 }
 
 async fn update_guard_settings(
@@ -153,20 +152,8 @@ async fn update_guard_settings(
 ) -> Result<impl IntoResponse, AdminError> {
     let revision = gateway_admin::model::Revision::new(input.config_revision)
         .map_err(|_| AdminError::bad_request("configRevision 无效"))?;
-    let mut validation = input.config.0.clone();
-    if validation.review_api_key.is_none() {
-        validation.review_api_key = state
-            .admin
-            .settings()
-            .load()
-            .await
-            .map_err(map_admin_service_error)?
-            .values
-            .prompt_guard
-            .review_api_key;
-    }
     guard_control(&state)?
-        .validate_config(&validation)
+        .validate_config(&input.config)
         .await
         .map_err(map_admin_service_error)?;
     let current = state
@@ -176,15 +163,14 @@ async fn update_guard_settings(
             &auth.context().mutation_context(),
             revision,
             gateway_admin::model::settings::DomainSettingsUpdate::PromptGuard(Box::new(
-                input.config.0,
+                input.config,
             )),
         )
         .await
         .map_err(map_admin_service_error)?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(json!({"configRevision": current.config_revision.get(),
-        "config": super::prompt_guard::PromptGuardWire(current.values.prompt_guard), "retentionDays": current.values.usage_retention_days})),
+        AdminEnvelope::ok(super::prompt_guard::settings_body(current)),
     ))
 }
 
@@ -384,6 +370,13 @@ fn guard_list_response(
                     .map(str::to_owned)
                     .collect::<Vec<_>>();
                 assessment.insert("categoryNames".to_owned(), json!(names));
+                // 列表用问题类型区分原文已检查和内容缺失，具体来源及位置只在详情展示。
+                if let Some(issue) = assessment
+                    .get_mut("coverageIssue")
+                    .and_then(serde_json::Value::as_object_mut)
+                {
+                    issue.retain(|key, _| key == "kind");
+                }
                 assessment.retain(|key, _| {
                     matches!(
                         key.as_str(),
@@ -392,6 +385,7 @@ fn guard_list_response(
                             | "mode"
                             | "decisionScore"
                             | "coverage"
+                            | "coverageIssue"
                             | "totalMs"
                             | "upstreamPolicy"
                             | "reasonCode"
@@ -545,6 +539,12 @@ async fn guard_candidate_action(
     State(state): State<crate::ApiState>,
     AdminJson(input): AdminJson<gateway_admin::ports::prompt_guard::CandidateAction>,
 ) -> Result<impl IntoResponse, AdminError> {
+    if !matches!(
+        input.action.as_str(),
+        "publish" | "dismiss" | "disable" | "reopen"
+    ) {
+        return Err(AdminError::bad_request("候选操作无效"));
+    }
     let result = guard_control(&state)?
         .candidate_action(&auth.context().mutation_context(), input)
         .await

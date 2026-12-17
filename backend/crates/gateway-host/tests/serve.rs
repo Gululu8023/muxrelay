@@ -99,6 +99,7 @@ async fn shutdown_with_pending_request(trigger: ShutdownTrigger) {
     config.system_update.deployment_mode = "docker".to_owned();
     config.system_update.build_type = "source".to_owned();
     config.system_update.self_restart_enabled = true;
+    let restart_target = config.system_update.version.clone();
     // Docker 重启不派生替换程序；小型发行文件避免反复哈希测试二进制占用生命周期预算。
     let executable = directory.path().join("muxrelay");
     std::fs::write(&executable, "test-binary").unwrap();
@@ -126,7 +127,7 @@ async fn shutdown_with_pending_request(trigger: ShutdownTrigger) {
     match trigger {
         ShutdownTrigger::Cancellation => cancellation.cancel(),
         ShutdownTrigger::SelfRestart => {
-            system.restart().await.unwrap();
+            system.restart(restart_target).await.unwrap();
         }
         #[cfg(unix)]
         ShutdownTrigger::Signal(signal) => {

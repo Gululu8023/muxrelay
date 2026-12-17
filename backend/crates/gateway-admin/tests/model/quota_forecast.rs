@@ -4,7 +4,9 @@ use chrono::{DateTime, Duration, Utc};
 use gateway_admin::model::{
     accounts::{AccountCost, AccountUsage},
     observability::CostCoverage,
-    provider_credentials::{ProviderQuota, ProviderQuotaWindow, QuotaLocalUsageAttribution},
+    provider_credentials::{
+        AccountUsagePeriod, ProviderQuota, ProviderQuotaWindow, QuotaLocalUsageAttribution,
+    },
     quota_forecast::{AccountQuotaForecast, account_quota_forecasts},
     quota_forecast_sampling::{QuotaForecastMethod, QuotaForecastSample, QuotaForecastUsage},
 };
@@ -69,7 +71,7 @@ fn quota(windows: Vec<ProviderQuotaWindow>) -> ProviderQuota {
     }
 }
 
-fn forecast(quota: &ProviderQuota) -> [AccountQuotaForecast; 2] {
+fn forecast(quota: &ProviderQuota) -> Vec<AccountQuotaForecast> {
     account_quota_forecasts(quota, now() - Duration::days(60), now(), &samples(quota))
 }
 
@@ -118,27 +120,42 @@ fn samples(quota: &ProviderQuota) -> Vec<QuotaForecastSample> {
 }
 
 #[test]
-fn forecasts_use_actual_periods_and_extrapolate_total_capacity() {
-    let [week, month] = forecast(&quota(vec![window("week", 7)]));
+fn forecasts_only_include_the_available_account_period() {
+    let forecasts = forecast(&quota(vec![window("week", 7)]));
+    assert_eq!(forecasts.len(), 1);
+    let week = &forecasts[0];
+    assert_eq!(week.period, AccountUsagePeriod::Weekly);
+    assert_eq!(week.target_seconds, 7 * 86_400);
     assert_eq!(week.estimated_tokens, Some(5_000));
     assert_eq!(week.estimated_usd, Some(10.0));
     assert!(!week.extrapolated);
-    assert!(month.extrapolated);
-    assert_eq!(month.estimated_tokens, Some(21_429));
-    assert!((month.estimated_usd.unwrap() - 10.0 * 30.0 / 7.0).abs() < 1e-10);
+
+    let mut monthly = window("month", 31);
+    monthly.used_percent = Some(30.0);
+    let forecasts = forecast(&quota(vec![monthly]));
+    assert_eq!(forecasts.len(), 1);
+    let month = &forecasts[0];
+    assert_eq!(month.period, AccountUsagePeriod::Monthly);
+    assert_eq!(month.target_seconds, 31 * 86_400);
+    assert!(!month.extrapolated);
+    assert_eq!(month.estimated_tokens, Some(3_333));
+    assert!((month.estimated_usd.unwrap() - 2.0 / 0.3).abs() < 1e-10);
 }
 
 #[test]
-fn corresponding_actual_window_takes_priority_and_retains_its_duration() {
-    let [week, month] = forecast(&quota(vec![window("month", 31), window("week", 7)]));
-    assert_eq!(week.source.unwrap().label, "week");
-    assert_eq!(month.source.unwrap().label, "month");
+fn forecasts_put_week_before_month_and_retain_actual_durations() {
+    let forecasts = forecast(&quota(vec![window("month", 31), window("week", 7)]));
+    assert_eq!(forecasts.len(), 2);
+    let week = &forecasts[0];
+    let month = &forecasts[1];
+    assert_eq!(week.period, AccountUsagePeriod::Weekly);
+    assert_eq!(month.period, AccountUsagePeriod::Monthly);
+    assert_eq!(week.source.as_ref().unwrap().label, "week");
+    assert_eq!(month.source.as_ref().unwrap().label, "month");
+    assert!(!week.extrapolated);
     assert!(!month.extrapolated);
     assert_eq!(month.target_seconds, 31 * 86_400);
     assert_eq!(month.estimated_tokens, Some(5_000));
-    let [week, _] = forecast(&quota(vec![window("month", 31)]));
-    assert!(week.extrapolated);
-    assert_eq!(week.estimated_tokens, Some(1_129));
 }
 
 #[test]
@@ -152,9 +169,10 @@ fn source_selection_keeps_provider_order_with_the_maximum_window_count() {
             }
         })
         .collect();
-    let [week, month] = forecast(&quota(windows));
-    assert_eq!(week.source.unwrap().label, "week-0");
-    assert_eq!(month.source.unwrap().label, "month-1");
+    let forecasts = forecast(&quota(windows));
+    assert_eq!(forecasts.len(), 2);
+    assert_eq!(forecasts[0].source.as_ref().unwrap().label, "week-0");
+    assert_eq!(forecasts[1].source.as_ref().unwrap().label, "month-1");
 }
 
 #[test]
@@ -164,11 +182,14 @@ fn short_or_model_specific_windows_are_not_account_capacity() {
     let mut rolling = window("rolling-day", 1);
     rolling.reset_at = None;
     rolling.used_percent = None;
-    for item in forecast(&quota(vec![window("day", 1), rolling, model])) {
-        assert!(item.source.is_none());
-        assert!(item.unavailable_reason.is_some());
-        assert!(item.estimated_tokens.is_none());
-    }
+    let forecasts = forecast(&quota(vec![window("day", 1), rolling, model]));
+    assert_eq!(forecasts.len(), 1);
+    let item = &forecasts[0];
+    assert_eq!(item.period, AccountUsagePeriod::Weekly);
+    assert!(!item.extrapolated);
+    assert!(item.source.is_none());
+    assert_eq!(item.unavailable_reason, Some("missing_window"));
+    assert!(item.estimated_tokens.is_none());
 }
 
 #[test]
@@ -186,7 +207,7 @@ fn invalid_or_tiny_percentages_cannot_produce_estimates() {
     ] {
         let mut sample = window("week", 7);
         sample.used_percent = percent;
-        let [week, _] = forecast(&quota(vec![sample]));
+        let week = &forecast(&quota(vec![sample]))[0];
         assert!(week.unavailable_reason.is_some(), "{percent:?}");
         assert!(week.estimated_tokens.is_none());
         assert!(week.estimated_usd.is_none());
@@ -200,11 +221,11 @@ fn low_samples_warn_and_exhaustion_uses_raw_not_display_percentages() {
     sample.limit_reached = true;
     let mut source = quota(vec![sample]);
     source.limit_reached = true;
-    let [week, _] = forecast(&source);
+    let week = &forecast(&source)[0];
     assert!(week.low_sample);
     assert_eq!(week.estimated_tokens, Some(20_000));
     source.windows[0].used_percent = Some(100.0);
-    let [week, _] = forecast(&source);
+    let week = &forecast(&source)[0];
     assert!(!week.low_sample);
     assert_eq!(week.estimated_tokens, Some(1_000));
     assert_eq!(week.estimated_usd, Some(2.0));
@@ -233,13 +254,13 @@ fn stale_future_or_missing_snapshots_do_not_predict() {
 #[test]
 fn partial_account_history_or_missing_usage_keep_diagnostics_without_estimates() {
     let source = quota(vec![window("week", 7)]);
-    let [week, _] =
-        account_quota_forecasts(&source, now() - Duration::days(1), now(), &samples(&source));
+    let week =
+        &account_quota_forecasts(&source, now() - Duration::days(1), now(), &samples(&source))[0];
     assert!(week.unavailable_reason.unwrap().eq("incomplete_history"));
     assert!(week.estimated_tokens.is_none());
     let mut sample = window("week", 7);
     sample.local_usage = None;
-    let [week, _] = forecast(&quota(vec![sample]));
+    let week = &forecast(&quota(vec![sample]))[0];
     assert!(week.source.is_some());
     assert!(week.unavailable_reason.unwrap().eq("missing_usage"));
 }
@@ -253,10 +274,10 @@ fn incremental_sample_supports_mid_cycle_accounts_and_remaining_uses_current_per
     sample.baseline_percent = 10.0;
     sample.sampled_percent = 10.0;
     sample.block_count = 2;
-    let [week, month] =
-        account_quota_forecasts(&source, now() - Duration::days(1), now(), &[sample]);
+    let forecasts = account_quota_forecasts(&source, now() - Duration::days(1), now(), &[sample]);
+    assert_eq!(forecasts.len(), 1);
+    let week = &forecasts[0];
     assert_eq!(week.estimated_tokens, Some(9_000));
-    assert_eq!(month.estimated_tokens, Some(38_571));
     assert!(week.unavailable_reason.is_none());
     assert!(!week.low_sample);
 }
@@ -267,12 +288,12 @@ fn missing_tokens_keep_estimates_from_recorded_usage() {
     let mut sample = samples(&source).remove(0);
     sample.usage.missing_token_count = 1;
     sample.cycle_usage = sample.usage.clone();
-    let [week, _] = account_quota_forecasts(&source, now() - Duration::days(60), now(), &[sample]);
+    let week = &account_quota_forecasts(&source, now() - Duration::days(60), now(), &[sample])[0];
     assert!(week.incomplete_tokens);
     assert!(week.unavailable_reason.is_none());
     assert_eq!(week.estimated_tokens, Some(5_000));
     assert_eq!(week.estimated_usd, Some(10.0));
-    assert_eq!(week.source.unwrap().tokens, Some(1_000));
+    assert_eq!(week.source.as_ref().unwrap().tokens, Some(1_000));
 }
 
 #[test]
@@ -280,7 +301,7 @@ fn discontinuous_samples_never_fall_back_to_cumulative_predictions() {
     let source = quota(vec![window("week", 7)]);
     let mut sample = samples(&source).remove(0);
     sample.discontinuous = true;
-    let [week, _] = account_quota_forecasts(&source, now() - Duration::days(60), now(), &[sample]);
+    let week = &account_quota_forecasts(&source, now() - Duration::days(60), now(), &[sample])[0];
     assert!(week.unavailable_reason.unwrap().eq("discontinuous_sample"));
     assert!(week.estimated_tokens.is_none());
 }
@@ -301,7 +322,7 @@ fn partial_costs_keep_estimates_from_known_amounts() {
     ] {
         let mut sample = window("week", 7);
         sample.local_usage.as_mut().unwrap().cost_coverage = coverage;
-        let [week, _] = forecast(&quota(vec![sample]));
+        let week = &forecast(&quota(vec![sample]))[0];
         assert!(week.incomplete_cost);
         assert!(week.unavailable_reason.is_none());
         assert_eq!(week.estimated_usd, Some(10.0));
@@ -320,14 +341,14 @@ fn missing_tokens_and_costs_do_not_block_recorded_capacity_estimates() {
     sample.usage.excluded_request_count = 1;
     sample.pending_request_count = 1;
     sample.cycle_usage = sample.usage.clone();
-    let [week, month] =
-        account_quota_forecasts(&source, now() - Duration::days(60), now(), &[sample]);
+    let forecasts = account_quota_forecasts(&source, now() - Duration::days(60), now(), &[sample]);
+    assert_eq!(forecasts.len(), 1);
+    let week = &forecasts[0];
     assert!(week.incomplete_tokens);
     assert!(week.incomplete_cost);
     assert!(week.unavailable_reason.is_none());
     assert_eq!(week.estimated_tokens, Some(5_000));
     assert_eq!(week.estimated_usd, Some(10.0));
-    assert_eq!(month.estimated_tokens, Some(21_429));
 }
 
 #[test]
@@ -339,7 +360,7 @@ fn entirely_unknown_costs_leave_only_money_estimates_unavailable() {
         ..Default::default()
     };
     usage.costs.clear();
-    let [week, _] = forecast(&quota(vec![sample]));
+    let week = &forecast(&quota(vec![sample]))[0];
     assert!(week.incomplete_cost);
     assert!(week.unavailable_reason.is_none());
     assert_eq!(week.estimated_tokens, Some(5_000));
@@ -357,7 +378,7 @@ fn entirely_unknown_tokens_and_costs_do_not_invent_zero_estimates() {
         ..Default::default()
     };
     sample.cycle_usage = sample.usage.clone();
-    let [week, _] = account_quota_forecasts(&source, now() - Duration::days(60), now(), &[sample]);
+    let week = &account_quota_forecasts(&source, now() - Duration::days(60), now(), &[sample])[0];
     assert!(week.unavailable_reason.is_some());
     assert_eq!(week.estimated_tokens, None);
     assert_eq!(week.estimated_usd, None);
@@ -379,14 +400,12 @@ fn zero_known_cost_is_valid_but_missing_usd_is_not_invented() {
 fn oversized_window_or_estimate_is_unavailable_without_panics_or_saturation() {
     let mut sample = window("month", 30);
     sample.window_seconds = Some(i64::MAX as u64);
-    assert!(
-        forecast(&quota(vec![sample]))[1]
-            .unavailable_reason
-            .is_some()
-    );
+    let month = &forecast(&quota(vec![sample]))[0];
+    assert_eq!(month.period, AccountUsagePeriod::Monthly);
+    assert!(month.unavailable_reason.is_some());
     let mut sample = window("week", 7);
     sample.local_usage.as_mut().unwrap().total_tokens = Some(u64::MAX);
-    let [week, _] = forecast(&quota(vec![sample]));
+    let week = &forecast(&quota(vec![sample]))[0];
     assert!(week.estimated_tokens.is_none());
     assert_eq!(week.estimated_usd, Some(10.0));
 }
@@ -405,15 +424,13 @@ fn slower_recent_consumption_preserves_recorded_cycle_usage_in_total_forecast() 
     sample.usage.usd = 237.21007884;
     sample.cycle_usage.tokens = 1_084_786_565;
     sample.cycle_usage.usd = 1_412.57957384;
-    let [cycle, month] =
-        account_quota_forecasts(&source, now() - Duration::days(60), now(), &[sample]);
+    let forecasts = account_quota_forecasts(&source, now() - Duration::days(60), now(), &[sample]);
+    assert_eq!(forecasts.len(), 1);
+    let cycle = &forecasts[0];
     assert_eq!(cycle.source.as_ref().unwrap().tokens, Some(1_084_786_565));
     assert_eq!(cycle.source.as_ref().unwrap().usd, Some(1_412.57957384));
     assert_eq!(cycle.estimated_tokens, Some(1_151_246_284));
     assert!((cycle.estimated_usd.unwrap() - 1_524.207846235294).abs() < 1e-8);
-    assert!(
-        (month.estimated_usd.unwrap() - cycle.estimated_usd.unwrap() * 30.0 / 7.0).abs() < 1e-8
-    );
 }
 
 #[test]
@@ -428,7 +445,7 @@ fn exhausted_cycle_total_is_recorded_usage_even_when_recent_sample_is_small() {
     sample.block_count = 3;
     sample.usage.tokens = 100;
     sample.usage.usd = 0.1;
-    let [cycle, _] = account_quota_forecasts(&source, now() - Duration::days(60), now(), &[sample]);
+    let cycle = &account_quota_forecasts(&source, now() - Duration::days(60), now(), &[sample])[0];
     assert_eq!(cycle.estimated_tokens, Some(1_000));
     assert_eq!(cycle.estimated_usd, Some(2.0));
 }

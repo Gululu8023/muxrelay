@@ -33,7 +33,7 @@ Authorization: Bearer sk_...
 自动生成的 Key 保持 `sk_` 格式；迁入的自定义 Key 使用保存时的原值，不限制前缀或固定长度。
 无论格式如何，只有已保存且启用的 Client Key 能通过鉴权
 
-Codex 原生生图配置还会携带 `X-OpenAI-Actor-Authorization: proxy-managed`。
+Codex 在「登录时输入密钥」开启时使用登录凭据。关闭时，模板将密钥写入 `experimental_bearer_token`，并为原生生图设置 `X-OpenAI-Actor-Authorization: proxy-managed`。
 它仅用于客户端识别服务端托管认证，不能代替 Client Key。网关和 OpenAI Provider 都会过滤该请求头，
 上游账号身份只由服务端选中的账号提供；不要把真实账号 token 放进该标记
 
@@ -1597,20 +1597,21 @@ OAuth 查询未提供有效重置时间时，如果该窗口已有尚未到期�
 
 主动查询的动态窗口与账号额度访问事实保存在既有 Provider quota 存储中，提交受 credential revision 和观测时间约束。账号级窗口的明确耗尽参与调度，模型专属窗口不扩大为整个账号耗尽；额外付费用量已启用或状态未知时，不仅凭订阅窗口触顶断定整个账号耗尽。后台每分钟检查是否需要复核，查询间隔至少五分钟，已知 reset 未到时继续保留耗尽；时间到期本身不解除限制，查询失败与令牌刷新也不解除旧额度事实
 
-响应头只保存有界的 `anthropic-ratelimit-*` 原始事实及其时间，不反推订阅余额；API 等价估算费用与订阅额度分别展示。OAuth 账号的周/月预测使用通用 `5h`、`7d` 窗口的响应头观测，见[周/月额度预测](#周月额度预测)
+响应头只保存有界的 `anthropic-ratelimit-*` 原始事实及其时间，不反推订阅余额；API 等价估算费用与订阅额度分别展示。Anthropic OAuth 账号使用通用 `7d` 窗口预测周用量，见[周/月额度预测](#周月额度预测)
 
 ### 周/月额度预测
 
 `GET /api/admin/accounts/quota-forecast?accountId=...` 使用管理员鉴权，每次查询返回独立的预测结果。
 该接口不刷新上游额度；需要重新观测时，先调用 `POST /api/admin/accounts/quota/refresh`，再查询预测
 
-响应 `data` 包含 `accountId`、`generatedAt` 和 `forecasts`（`weekly`、`monthly`）：
+响应 `data` 包含 `accountId`、`generatedAt` 和 `forecasts` 数组。按 `period` 读取预测，不能假定数组固定有两项。
+只有账号级周窗口时返回 `weekly`，只有账号级月窗口时返回 `monthly`，两者都有时先周后月。短期限流和模型专属窗口不参与预测。
+两种窗口都缺失时，仅返回一条 `weekly` 占位，`source` 和预测值均为 `null`，原因见 `unavailableReason`。
 
-- `targetDays`、`extrapolated`：对应周期存在真实账号级窗口时采用实际时长；缺少对应窗口时，使用
-  可统计的周/月窗口按 7/30 天折算，明确标记 `extrapolated: true`。不把短期限流或模型专属桶当作账号容量
+- `targetDays` 取上游窗口的实际天数，缺窗占位为 7。`extrapolated` 保留为 `false`，周、月之间不做折算
 - `estimatedTokens` / `estimatedUsd` 及对应 `*Display`：本周期已记录用量加预计剩余量，
-  公式为 `(本周期已记录用量 + 样本用量 × (100 - usedPercent) / sampledPercent) × 目标窗口秒数 / 源窗口秒数`。
-  真实周期由上游额度重置边界定义，不按自然周/月累计；只有折算结果才乘以目标与源窗口的时长比
+  公式为 `本周期已记录用量 + 样本用量 × (100 - usedPercent) / sampledPercent`。
+  周期以对应窗口的上游重置时间为边界，不按自然周或自然月累计
 - `source`：源窗口名称 `label`、已用比例 `usedPercent` / `usedPercentDisplay`、
   额度观测时间 `observedAt` / `observedAtDisplay`、用于过期检查的 `resetAt`，以及本周期累计
   已记录的 `tokensDisplay` / `usdDisplay`。`source: null` 表示没有可选的源窗口。
@@ -1630,7 +1631,7 @@ OAuth 查询未提供有效重置时间时，如果该窗口已有尚未到期�
 
 预测不参与调度或账单结算，站外消耗、日志清理、异步延迟、未成功交付的上游消耗和模型组合变化均可能造成误差
 
-等价 USD 费用不是订阅价格或额度承诺，30 天折算不是自然月额度，记录覆盖率也不代表预测准确率
+等价 USD 费用仅供参考，不能据此推断订阅价格或可用额度，记录覆盖率也不代表预测准确率
 
 ### Codex 账号辅助请求
 
@@ -2097,38 +2098,24 @@ Claude 映射作用于 Messages、count_tokens 与原生模型目录：先映射
 
 ### Prompt 审查
 
-`promptGuard` 核对 codex2api 提交 `811ad451e29d752cc01a13acaacc25074b515034`，使用 MuxRelay 的来源、类别与复审合同 `muxrelay-guard-v2`。内部职责见 [Prompt 审查架构](architecture.md#prompt-审查)。
-覆盖 Codex Responses HTTP／WebSocket、Claude Messages 和 count_tokens；本地分析读取最终原文，Claude 外部复审投影先经 veil。
-同一规则在重复归一化视图中不重复计分；只有当前用户文本参与决策，历史／系统／工具内容只形成审计证据。纯信号和仅观察类别不推高决策分。普通命中遵循本地告警／阻断策略，严格规则独立达到阈值后直接终止，不调用外部复审。
-Codex 子代理消息（`agent_message`）和推理历史中的明文按历史内容审查。图片、二进制、签名历史与加密内容块按 `text_only` 明示范围。`reasoning` 的 `encrypted_content` 非空时，即使 `content` 为 `null` 也标为 `text_only`，明文摘要仍参与审查。若另有无法归类的内容，`incomplete` 优先。
-无法归类的可执行内容仍属于覆盖不足，强制模式下返回 400，不受普通命中动作或外部复审失败策略影响。
+内容审查使用本地策略 `muxrelay-guard-v3`，适用于 Codex Responses HTTP／WebSocket、Claude Messages 和 count_tokens。内部职责见 [Prompt 审查架构](architecture.md#prompt-审查)。
+本地分析读取最终原文。同一规则在重复归一化视图中不重复计分，只有最近一条实际用户指令中的有效命中参与决策。工具回传不创建新指令，历史、系统、工具、纯信号及仅观察规则只作记录。每个类别分别计分，最高类别分为风险评分。普通命中达到阈值后执行本地告警或拦截，严格规则在同类别内独立达到严格阈值时直接拦截。
+Codex 子代理消息（`agent_message`）和推理历史中的明文按历史内容审查。图片、二进制、签名历史与加密块按 `text_only` 标明检查范围。`reasoning` 的 `encrypted_content` 非空时，即使 `content` 为 `null` 也标为 `text_only`，明文摘要仍参与检查。
+`incomplete` 优先于 `text_only`，只说明有内容未能提取或进一步解析。原文及已成功解析的内容照常评分，解析异常本身不拒绝请求、不产生限制或待办。历史 `coverage_error` 和外部复审结果按请求当时的事实展示。
 
 | 字段 | 默认值与合同 |
 | --- | --- |
 | `enabled` | `true`，不提供按 Key 或模型绕过 |
 | `mode` | `enforce` 或 `observe`；observe 保留 `wouldAction` 但放行，Claude veil 仍强制执行 |
-| `localAction`、`threshold` | 默认 `block`、50；动作支持 `warn/block`，阈值 1–1000 |
+| `localAction`、`threshold` | 默认 `block`、50，命中动作支持 `warn/block`，阈值 1–1000 |
 | `strictTerminalEnabled`、`strictThreshold` | 默认 `true`、90；严格分独立累计，阈值不低于普通阈值 |
-| `reviewEnabled`、`reviewFailClosed` | 默认 `false`、`true`；关闭复审仍执行本地策略，失败放行不能清除已有本地阻断 |
-| `scope` | `local_candidates`（默认）或 `all`；会话锁和严格终止优先 |
-| `reviewRequestMode` | `chat_completions`（默认）或 `moderations` |
-| `reviewUrl` | 对应格式的完整 `/chat/completions` 或 `/moderations` URL；HTTPS 或 loopback HTTP，不跟随重定向 |
-| `reviewModel` | 独立语义节点的模型 |
-| `reviewApiKey` | 只写 Key 池，支持逗号、分号、空白分隔；省略保留，空字符串清除；只返回 `hasApiKey`、`apiKeyCount` |
-| `reviewMaxConcurrent` | 默认 8，范围 1–64；按进程限制复审与学习调用，池内 Key 轮询，无隐式重试 |
-| `moderationThresholds` | 13 个 Moderations 类别的独立阈值，单位 bps（1–10000）；按分类分数判定，不单独采用 `flagged` |
-| `timeoutSeconds` | 10，范围 1–60 |
-| `confidenceThresholdBps` | 7000，即 0.7；范围 1–10000 |
-| `maxTextChars` | 32768，范围 1–262144；约束包含信封的复审投影，不限制为只扫描本地前 32K；必选材料不得截断 |
-| `disabledRules` | 停用规则 ID，最多 1024 个；内置与已发布规则使用同一评分器 |
-| `conversationLockEnabled`、`conversationLockTtlHours` | 默认 `true`、168 小时；Client Key＋协议＋会话／请求指纹隔离，支持人工解除 |
-| `learningEnabled`、`learningModel` | 默认采集脱敏证据；Moderations 模式生成规则草稿须配置同服务商的对话模型；生成与发布分离 |
-| `state` | 只读配置状态：`disabled`、`ready`、`candidate_review_unavailable`，不代表远程探测成功 |
+| `disabledRules` | 停用规则 ID，最多 1024 个。内置与已发布规则使用同一评分器 |
+| `conversationLockEnabled`、`conversationLockTtlHours` | 默认 `false`，启用时默认 24 小时，可设 1–720 小时。按 Client Key、协议和会话或请求指纹隔离，支持人工解除。关闭限制后，本地规则拦截和上游明确策略拒绝仍自动进入待处置列表 |
+| `learningEnabled` | 默认 `true`，采集经脱敏的上游反馈供管理员编辑候选规则 |
 
-节点必须独立于托管 OAuth 池。Codex 候选内容会发送到管理员配置的节点；密钥不随设置读取、审计或普通日志返回。
-外部复审开启时必须有有效配置；复审失败按 `reviewFailClosed` 执行，fail-open 保留独立本地结论；observe 记录故障与拟处置。Chat Completions 复审包含来源标记，Moderations 只发送当前用户文本。
-本地错误返回原生协议 JSON 与稳定 `prompt_guard_*` 错误码，不触发上游推理、凭据刷新、换号或账号降级。
-有效策略阻断、无法归属内容和必选复审材料超限为 400，节点、规则执行或隐私依赖不可用为 503；取消与总期限沿用共享错误合同。
+不调用外部模型复审或生成规则。存储读取时忽略旧复审字段，已保存的会话限制开关保持原值。旧密钥不进入响应，下一次成功保存运行设置时移除遗留字段。
+检查繁忙、读取审查设置或规则失败、本地执行或整体提取失败时，记录运行告警。无其他拒绝依据时为 `action=allow`、`wouldAction=unavailable`，设置读取失败时模式为 `unknown`。此类结果不表示检查通过。
+强制模式下，已确认的规则拦截或有效会话限制返回 400，保存事件失败不改变结论。已启用限制但无法核实限制状态且未确认拦截时，返回 503（`prompt_guard_lock_unavailable`）。本地拒绝沿用原生协议 JSON 和 `prompt_guard_*` 错误码，不触发上游推理、凭据刷新、换号或账号降级。鉴权、额度、Claude 隐私处理、取消及总期限仍独立执行。
 
 Claude 与审查配置不属于通用设置更新，使用以下管理员接口，响应沿用管理信封及 `no-store`：
 
@@ -2140,21 +2127,21 @@ Claude 与审查配置不属于通用设置更新，使用以下管理员接口�
 | `GET /api/admin/claude/privacy/status` | 动态健康、映射容量与计数，不含规则目录；管理端只在该页可见时低频刷新 |
 | `GET /api/admin/claude/privacy/rules` | 与完整入口相同的规则分页参数和安全投影，只读运行时内存规则，不读取映射库或运行健康探针；未初始化时为 null |
 | `GET /api/admin/claude/models?keyId=…` | 指定 Key 的有效原生模型集合；不存在 404、禁用 403、依赖不可用 503 |
-| `GET /api/admin/prompt-guard/settings` | `{configRevision, config, retentionDays}`，复审密钥只返回 `hasApiKey` 和 `apiKeyCount`，数量相同不能证明密钥相同 |
-| `POST /api/admin/prompt-guard/settings/update` | `{configRevision, config}`，版本过期返回 HTTP 409（`40902`）；密钥省略保留、空字符串清除。复审地址变化、替换或清除密钥时不自动重提 |
+| `GET /api/admin/prompt-guard/settings` | `{configRevision, config, retentionDays}`，仅返回上述本地策略、会话限制和证据采集配置 |
+| `POST /api/admin/prompt-guard/settings/update` | `{configRevision, config}`，版本过期返回 HTTP 409（`40902`），不接受旧外部复审配置 |
 | `GET /api/admin/prompt-guard/policy` | 当前配置 `configRevision`、规则版本与 `rulesRevision`、类别用途、阈值、表达式和启停状态；仅 `source=custom` 的规则包含字符串 `name`、`summary` |
 | `GET /api/admin/prompt-guard/rules` | 必填 `page/pageSize`，可按 `search/category/source/enabled` 筛选；完整目录先筛选再分页，返回 `items/total/categories/configRevision` 和策略元信息 |
-| `GET /api/admin/prompt-guard/rules/stats` | 可选 `protocol`；按规则 ID 汇总最近 24 小时的 `{ruleId, hits, blocked, observed}`，返回 `items/windowHours/observedAt`。同一请求对同一规则只计一次，`blocked` 为最终处置 block，`observed` 为观察模式下拟告警或拟拦截；同协议结果最多复用 60 秒 |
+| `GET /api/admin/prompt-guard/rules/stats` | 可选 `protocol`；按规则 ID 汇总最近 24 小时的 `{ruleId, hits, blocked, observed}`，返回 `items/windowHours/observedAt`。同一请求对同一规则只计一次，`blocked` 为网关实际审查结果 `block`，`observed` 为观察模式下拟告警或拟拦截；同协议结果最多复用 60 秒 |
 | `GET /api/admin/prompt-guard/records` | 根请求精简分页记录、同一查询快照的汇总与可选图表及共享记录队列健康 |
 | `GET /api/admin/prompt-guard/records/list` | 相同筛选条件下的 `{items,total,page,pageSize,recordingHealth}`；只计算分页与计数，不重复计算汇总和图表 |
 | `GET /api/admin/prompt-guard/records/{requestId}` | 完整单条评估及命中详情，不受列表默认时间窗限制；不存在返回 404 |
 | `GET /api/admin/prompt-guard/records/{requestId}/history` | 原始触发事件的人工处置历史，包含 revision、结论、备注、操作者与时间 |
-| `POST /api/admin/prompt-guard/records/disposition` | `{targets, action, reason}`；action 为 `keep/release/resolve/reopen`，处置、解除与审计同事务提交 |
+| `POST /api/admin/prompt-guard/records/disposition` | `{targets, action, reason}`，仅接受原始事件，action 为 `keep/release/resolve/reopen`，处置、解除与审计同事务提交 |
 | `POST /api/admin/prompt-guard/evaluate` | `{text, origin}`；本地评估已保存配置，来源为 `current_user/history/system/tool_output`，不保存文本或调用上游 |
 | `GET /api/admin/prompt-guard/candidates` | `page/pageSize` 必填，可按 `protocol/status/ruleId` 筛选；仅返回状态、revision、证据数量／质量、规则 ID／名称／类别与最近时间 |
 | `GET /api/admin/prompt-guard/candidates/{id}` | 返回完整候选、规则、脱敏证据与理由；不存在返回 404 |
 | `POST /api/admin/prompt-guard/candidates/save` | `{id, revision, rule, rationale}`；id=0 创建人工草稿，仅 pending/disabled 可编辑 |
-| `POST /api/admin/prompt-guard/candidates/action` | `{id, revision, action}`；支持 `generate/publish/dismiss/disable/reopen`，冲突返回 409 |
+| `POST /api/admin/prompt-guard/candidates/action` | `{id, revision, action}`；支持 `publish/dismiss/disable/reopen`，冲突返回 409 |
 | `POST /api/admin/prompt-guard/candidates/metadata` | 必填 `{id, revision, name, summary}`；仅修改已发布规则的名称和说明，同事务停用、保存并重新发布，返回更新后的候选，冲突返回 409 |
 | `GET /api/admin/prompt-guard/profiles` | `page/pageSize` 必填，可按协议筛选；返回最近 30 天根请求画像及 `observedAt`，受请求保留期约束；每项含 `requests/rule_blocked/restriction_blocked/warned/policy_rejections/refusals/maximum_score/last_triggered_at`：规则拦截不含被既有限制拦下的后续请求，后者单独计入 `restriction_blocked`；`policy_rejections` 只统计 `cyber_policy/content_policy_violation`，原生 refusal 计入 `refusals`；`last_triggered_at` 为最近一次拦截、告警或上游反馈时间，可能为 null。按策略拒绝、规则拦截和最近触发时间排序；同协议完整聚合最多复用 60 秒，再分页并关联当前密钥名称。活动锁独立实时读取 |
 | `GET /api/admin/prompt-guard/locks` | `page/pageSize` 必填，可按协议筛选；活动锁按 Key、协议和请求事件合并分页，每页最多 100 项 |
@@ -2163,34 +2150,48 @@ Claude 与审查配置不属于通用设置更新，使用以下管理员接口�
 记录查询必填 `start`、`end`、`page`、`pageSize`（1–100），可选 `includeCharts`、`eventsOnly`（均默认 false）、`processingStatus`、`requestId`、`clientKeyId`、`protocol`、`model`、`mode`、`action`、`category`、`origin`、`ruleId`、`policyVersion`、`reviewResult`、`upstreamPolicy`、`minScore`、`maxScore`。`ruleId` 精确匹配已保存的 `hits[].ruleId`；`clientKeyId` 仍按请求所属 Key 精确筛选。
 只返回实际具有审查摘要且未停用的记录；停用期间、调度提前拒绝和其他审查前结束的请求仅在普通请求记录中保留。历史缺少摘要不能证明执行过审查，不计入审查总数或待办。精确 `requestId` 查询不受页面时间窗限制，但已清理记录不会恢复；旧 `action=missing` 筛选返回空集，`action=triggered` 匹配实际非 allow/disabled 动作、拟 warn/block 动作或上游策略反馈。
 
-`eventsOnly=true` 仅返回原始处置事件，覆盖保留期，不受 `start/end` 时间窗限制；可组合 `processingStatus=pending|processed` 和其他筛选，分别读取全部、待处理或已处理事件。单独提供 `processingStatus` 也沿用同一事件范围。自动待办仅来自当前有效锁或明确的 `cyber_policy/content_policy_violation`；已有人工处置的事件保留处理或重开状态。普通告警、本地观察、复审故障、取消和原生 refusal 不自动进入待办；未人工处理且仅因锁进入的事件在锁到期后自然离开。被已有锁拦下的后续请求继承原事件状态，不重复形成事件。每条记录的 `workflow` 包含 `eventRequestId`、`needsReview`、`status`（`not_required/pending/processed`）、`revision`、`followupCount`、处理结论及 `restriction` 当前事实；`followupCount` 为当前仍保留的关联后续被锁请求数。`summary.pending` 与 `summary.activeRestrictions` 是当前查询集合内的待办和有效限制事件数，完整事件和限制数量分别通过事件列表及 `/locks` 获取。普通审查日志省略人工状态筛选，沿用请求时间窗。可选 `restriction=active` 仅返回限制仍在生效的原始事件，同样覆盖保留期；可选 `sort=restricted_first` 让限制生效的记录排在最前，其余仍按时间倒序，省略时按时间倒序。
+`eventsOnly=true` 返回整个保留期内的原始事件，不受 `start/end` 限制。可组合 `processingStatus=pending|processed` 和其他筛选。单独设置 `processingStatus` 也使用同一事件范围。普通审查日志省略处置状态筛选，沿用请求时间窗。`restriction=active` 只返回仍有有效限制的原始事件，覆盖整个保留期。`sort=restricted_first` 将有效限制排在最前，组内按时间倒序，省略时按时间倒序。
 
-处置 `targets` 为 1–100 项 `{requestId, revision, lockId?, lockRevision?}`，revision 使用 `workflow.revision`，初次为 0。`keep/release` 必须提供非空原因及当前锁版本；`release` 仅接受单事件，`resolve` 不接受仍有有效限制的事件。批量操作原子提交，过期版本返回 409，不能覆盖其他管理员的结论；理由最多 1000 个 Unicode 字符。`reopen` 必须提供去除首尾空白后非空的原因，可将已终结（`outcome != running`）、具有真实非 disabled 摘要的原始请求首次加入待处理，也可重开已处理事件；同范围内无需核查的原始请求也可直接 `resolve` 记录核查结论。后续被锁请求、缺摘要或未执行审查的请求不能另造事件。人工入队或核查不改变请求结论、规则或锁，操作、审计与处置历史同事务保存；重新打开和再次处理均保留历史。
+本地规则实际拦截、明确的上游策略拒绝（`cyber_policy`、`content_policy_violation`）自动产生待处置事件。会话限制关闭、没有会话标识或限制到期均不影响入列，保留期内的历史记录同样适用。普通告警、观察模式预计拦截、检查异常、取消和模型原生 `refusal` 本身不产生事件。历史人工纳入的事件继续保留。后续命中已有会话或同文限制的请求关联原始事件，继承处置状态，不重复入列。
+
+每条记录的 `workflow` 包含 `eventRequestId`、`needsReview`、`status`（`not_required/pending/processed`）、`revision`、`followupCount` 和 `restriction`。`followupCount` 统计仍在保留期内的关联后续受限请求。`summary.pending` 与 `summary.activeRestrictions` 是当前查询集合内的待处置和有效限制事件数，全量数量分别通过事件列表及 `/locks` 获取。
+
+处置 `targets` 为 1–100 项 `{requestId, revision, lockId?, lockRevision?}`，`revision` 取 `workflow.revision`，初次为 0。仅接受已结束且属于事件的原始请求。普通日志、后续受限请求、缺少摘要或未执行审查的记录不能首次纳入处置。批量操作原子提交，状态或版本冲突返回 409。`reason` 最多 1000 个 Unicode 字符，必填时去除首尾空白后须非空。
+
+| `action` | 允许的事件及说明 | 提交结果 |
+| --- | --- | --- |
+| `resolve` | 待处置，无有效限制，说明可空 | 完成处置，管理端批量操作仅使用此动作 |
+| `keep` | 待处置，有效限制，须提供当前锁版本和说明 | 确认违规，保留限制及到期时间，完成处置 |
+| `release` | 单个待处置或已处置事件，有效限制，须提供当前锁版本和说明 | 解除限制并记录处置结论 |
+| `reopen` | 已处置，须填写说明 | 重新进入待处置列表，保留原始纳入原因和当前限制 |
+
+待处置事件确认误报或违规时，管理端将结论写入说明，管理员可另填备注。已处置事件重新处置或解除限制须填写说明。处置、审计与历史同事务保存，旧结论和说明原文不改写。处置不改变历史审查结果，不重发原请求，也不豁免后续请求。
 
 限制状态为 `active/released/expired/superseded`，最后一项表示已被后续事件替代；范围为 `session/prompt/session_and_prompt`。接口保留未到期锁的事实，界面结合当前审查模式说明限制是否暂停；停用或观察模式不执行限制，恢复强制模式及锁定功能后未到期锁继续生效。触发请求先于锁过期被清理时，仍可通过 `/locks` 的事件、版本和范围解除，不能伪造缺失的审查详情。处置历史保留至请求及有效限制都不存在后按保留期清理。
-列表 assessment 仅保留 `action/wouldAction/mode/decisionScore/coverage/totalMs/upstreamPolicy/reasonCode/categoryNames`，完整命中和复审数据按详情读取。
+列表 assessment 仅保留 `action/wouldAction/mode/decisionScore/coverage/coverageIssue.kind/totalMs/upstreamPolicy/reasonCode/categoryNames`，完整命中和复审数据按详情读取。
+详情的 `assessment.coverageIssue` 可选。提取或解码未完成时，记录首个可定位问题的 `kind`（`unknown_extension/unknown_block/invalid_content/nesting_limit/decode_failed/decode_limit/decode_budget`）、`origin` 和 `source`。位置仅使用固定协议路径和序号，不记录自定义字段名、块类型原文或内容。缺少该字段时不能从命中规则推断覆盖不足的原因。
 列表 `workflow` 仅保留 `eventRequestId/needsReview/status/revision/restriction/followupCount`，人工备注、操作者和处理时间按详情读取。
 `includeCharts=true` 返回自 start 起按小时分桶的 `hourly` 和按根请求去重的 `categories`；图表、汇总和分页来自同一 SQL 快照。未开启时图表数组为空。`summary.warned` 为真实 warn 数，`observedHits` 包括观察模式下拟 warn 和 block；`averageLocalMs` 为真实本地耗时均值，无记录时为 null。
-`upstreamPolicy` 省略表示不筛选；`any` 匹配 `upstreamPolicy` 既非 SQL NULL 也非 JSON null 的记录；具体码仅支持 `cyber_policy`、`content_policy_violation`、`refusal`，其余值返回 400。所有筛选与 `action` 等条件按 AND 组合。
-`summary.upstreamRejected` 按 `any` 条件计数，`summary.cyberPolicy` 按 `code=cyber_policy` 计数，均为非空数字；与其他汇总及列表在单条 SQL 的同一筛选集合上计算，覆盖全部匹配记录，不只计算当前页。`summary.unavailable/coverageError` 保持实际动作计数；`summary.reviewFailures` 独立统计已记录的复审失败（`review.result` 非 `judged/pending`，或明确的未配置、复审输入过大、veil 不可用准备失败），包含故障放行和超时。`action=review_failure` 使用同一谓词定位这些日志，不把健康故障自动变为人工待办。
+`upstreamPolicy` 省略表示不筛选；`any` 匹配 `upstreamPolicy` 既非 SQL NULL 也非 JSON null 的记录；具体码仅支持 `cyber_policy`、`content_policy_violation`、`refusal`，其余值返回 400。所有筛选与 `action` 等条件按 AND 组合。管理端的“上游拒绝”筛选单独传 `upstreamPolicy=any`。主状态优先显示上游拒绝，摘要仍显示网关的 `assessment.action`，因此网关放行的请求也可能命中此筛选。
+`summary.upstreamRejected` 按 `any` 条件计数，`summary.cyberPolicy` 按 `code=cyber_policy` 计数，均为非空数字；与其他汇总及列表在单条 SQL 的同一筛选集合上计算，覆盖全部匹配记录，不只计算当前页。`summary.unavailable/coverageError` 保持实际动作计数；`summary.scanFailures` 和 `action=scan_failure` 使用同一条件统计因本地检查未完成而放行的请求，这些请求同时计入 `allowed`。`summary.reviewFailures` 独立统计历史复审失败（`review.result` 非 `judged/pending`，或明确的未配置、复审输入过大、veil 不可用准备失败），包含故障放行和超时。`action=review_failure` 使用同一谓词定位这些日志，不把健康故障自动变为人工待办。
 来源过滤作用于最多 1024 条已保存命中，其余数量见 `omittedHits`；摘要不含原文与自由文本理由。
 记录中的 `model` 可为 `null`，表示请求未确定模型；界面显示未知，不以当前配置补造历史。
 记录项 `clientKeyName`、画像和活动锁项 `client_key_name` 均为当前 Key 名称或 `null`；分页后 LEFT JOIN，Key 硬删除后保留历史 ID，名称为 `null`，不使用历史名称快照补齐。
 画像项沿用 snake_case，`requests` 只统计最近 30 天有审查动作的根请求，排除 running、disabled 和缺少 action 的记录；`rule_blocked/restriction_blocked/warned` 按实际动作计数，观察模式的拟拦截不增加拦截数。排序依次为 `policy_rejections`、`rule_blocked`、`last_triggered_at` 降序（时间为 null 的最后），再按 `key`、`protocol` 升序。画像响应不包含活动锁，锁状态通过独立 `/locks` 查询；`last_triggered_at` 为时间戳或 null。锁项的 `expires_at_display` 按部署时区格式化，与审查记录的 `startedAtDisplay` 相同。
 队列指标是整个网关进程启动以来的统计，不是 Prompt 专属计数；摘要写入可能失败，不保证与请求终态原子落盘。
 
-明确的 `cyber_policy` 或 `content_policy_violation`（包括 OpenAI 的结构化 `codex_error_info`）不自动换号，也不归因为账号故障。原生 Responses refusal 正常交付，在正常终态记录 `upstreamPolicy.code=refusal`，候选来源为 `upstream_refusal`，不建立会话锁。上游拒绝汇总包含上述三者，普通 refusal 不证明违反内容或网络安全策略。反馈按根请求去重，候选按协议和当前文本块指纹去重；仅完整脱敏证据可调用学习模型，产物始终是草稿。发布／停用规则更新全局规则代次，下一次评估读取新代次。`upstreamPolicy.recorded=false` 表示持久化未确认，锁状态以 `/locks` 为准。已发布规则不会随证据过期被撤销。
+明确的 `cyber_policy` 或 `content_policy_violation`（包括 OpenAI 的结构化 `codex_error_info`）不自动换号，也不归因为账号故障。原生 Responses refusal 正常交付，在正常终态记录 `upstreamPolicy.code=refusal`，候选来源为 `upstream_refusal`，不建立会话锁。上游拒绝汇总包含上述三者，普通 refusal 不证明违反内容或网络安全策略。反馈按根请求去重，候选按协议和当前文本块指纹去重。脱敏证据供管理员分析和编辑草稿。发布／停用规则更新全局规则代次，下一次评估读取新代次。`upstreamPolicy.recorded=false` 表示持久化未确认，锁状态以 `/locks` 为准。已发布规则不会随证据过期被撤销。
 
-本地规则有阻断证据且最终实际动作仍为 block 时，强制模式下按配置限制可识别的会话；外部模型单独判为风险、复审故障或仅观察到拟拦截不会单独建立会话锁。本地事件不伪装成上游拒绝，也不进入上游学习队列；已有锁触发的后续请求不延长有效期。
+本地规则有阻断证据且最终实际动作仍为 block 时，强制模式下按配置限制可识别的会话。观察模式和检查故障不会单独建立会话限制。本地事件不伪装成上游拒绝，也不进入上游反馈候选列表；已有锁触发的后续请求不延长有效期。
 
 候选状态为 `pending → published → disabled`，待审核项可 `dismiss`，已忽略项可 `reopen`。普通保存仅允许 pending/disabled，已发布规则的匹配内容须先停用再修改；人工新建规则同样须发布后才生效。
-候选的 `rule` 可为 `null`；非空规则包含字符串 `name`、`summary`，旧 JSON 缺字段时读出空字符串，显式 `null` 不接受。保存时先拒绝控制字符和换行（含 U+2028、U+2029），再去首尾空白；空字符串表示未填写。名称最多 40 个、说明最多 200 个 Unicode 标量值字符。模型生成不要求这两个字段，重新生成保留管理员已有名称和说明，不采用模型返回的展示信息。策略目录的内置规则不返回这两个字段，由界面语言包提供名称和说明。
+候选的 `rule` 可为 `null`；非空规则包含字符串 `name`、`summary`，旧 JSON 缺字段时读出空字符串，显式 `null` 不接受。保存时先拒绝控制字符和换行（含 U+2028、U+2029），再去首尾空白；空字符串表示未填写。名称最多 40 个、说明最多 200 个 Unicode 标量值字符。策略目录的内置规则不返回这两个字段，由界面语言包提供名称和说明。
 `candidates/metadata` 只接受 `id`、`revision`、`name`、`summary`，`id/revision` 须为正整数，两个展示字段均必填且为字符串；匹配内容和 rationale 保持不变。成功返回管理信封 `data` 为完整候选，`status=published`，候选 revision 推进 3 次，全局规则代次推进 2 次；状态不符或版本过期返回 409。停用、保存、重新发布及审计在一个事务提交，任何失败整体回滚，沿用 `rule/rationale` 和 `status:*` 审计字段。
 已有候选的 `candidates/save` 和已发布规则的 `candidates/metadata` 仅在当前状态允许编辑且提交的版本较旧时返回 `40902`。状态不允许编辑等冲突仍为 `40901`。
-自动重提前须核对候选 ID、状态和规则 ID 均未改变。匹配条件整体取舍，已发布规则只提交名称和说明。生成、发布、驳回、停用和重新打开不自动重提。
+自动重提前须核对候选 ID、状态和规则 ID 均未改变。匹配条件整体取舍，已发布规则只提交名称和说明。新建、发布、驳回、停用和重新打开不自动重提。
 修改展示字段不会批量重新发布已有规则。
-最多同时启用 256 条自定义规则，不能覆盖内置 ID 或发布匹配空串的规则。生成结果必须通过结构和正则校验，并按运行时归一化、逐块匹配和有效计分规则命中来源证据，表达式的泛化范围仍由管理员审核。候选 `evidence` 保持文本预览；内部保留脱敏块边界。候选的 `evidenceQuality` 为 `complete`、`truncated`、`unavailable`、`no_current_user`、`disabled`、`manual` 或 `expired`（证据超过保留期后由清理任务写入），只有 `complete` 可调用学习模型生成规则，其余仅支持人工分析和编辑。
-候选保存、状态变更与解锁均携带 revision，过期返回 409；状态、规则代次及管理审计在同一事务提交。证据仅管理员可见，反馈与学习证据沿用 `usageRetentionDays` 清理，管理审计沿用审计保留期。
+最多同时启用 256 条自定义规则，不能覆盖内置 ID 或发布匹配空串的规则。自定义规则须通过结构和正则校验，由管理员审核和发布。候选 `evidence` 保持文本预览；内部保留脱敏块边界。候选的 `evidenceQuality` 为 `complete`、`truncated`、`unavailable`、`no_current_user`、`disabled`、`manual` 或 `expired`（证据超过保留期后由清理任务写入）。
+候选保存、状态变更与解锁均携带 revision，过期返回 409；状态、规则代次及管理审计在同一事务提交。证据仅管理员可见，反馈与脱敏证据沿用 `usageRetentionDays` 清理，管理审计沿用审计保留期。
 
 `GET /api/key-usage/claude-models` 仅限 Key 浏览器会话，按服务端绑定身份返回目录，不接受客户端指定其他 Key ID，也不读取明文 Key。
 账号诊断额外发送 `type=stages`，包含阶段结果、耗时及 Guard 的实际 `mode/action/wouldAction`；未执行阶段不表示成功，诊断不进入普通业务审查记录
@@ -2803,6 +2804,7 @@ Dashboard 返回原始 `asOf` 及 `asOfDisplay`，作为当前数据的查询锚
 请求列表与详情的 `errorKind` 保留网关分类，`websocketCloseCode` 只提取已保存关闭帧的数字码，
 与原始上游 `errorCode` 分开。`continuationUnavailableReason` 和 `upstreamConnectionExitReason`
 保留已记录的续接及连接退出原因，缺失字段为 `null`，不根据错误文案推断。
+请求详情的 `upstreamSendState` 返回已记录的发送状态（`not_sent/sent/ambiguous`）。历史请求中，旧版网关在发送前因审查覆盖不足返回的 HTTP 400 属于客户端响应，不能据此认定上游拒绝了请求。当前版本仅记录检查不完整的原因，仍按已检查内容判定。
 `recovered` 表示已关联到后续成功请求，原请求的 `logicalOutcome` 保持不变。
 这些字段用于本地化摘要，原始错误信息及受控诊断仍按各自合同保留
 
@@ -3109,8 +3111,8 @@ Anthropic 为 300／3600 秒，OpenAI 为 1800／43200 秒。缺失桶不补零�
 | `GET` | `/api/admin/system/update/events` | 无 | SSE 更新事件流 |
 | `POST` | `/api/admin/system/update` | `{ targetVersion, channel? }` | 受理后台在线更新，返回 `202` |
 | `GET` | `/api/admin/system/update/status` | 无 | 查询当前更新或回滚状态 |
-| `POST` | `/api/admin/system/rollback` | 无 | 回滚到保留的上一版本 |
-| `POST` | `/api/admin/system/restart` | 无 | 受理重启 |
+| `POST` | `/api/admin/system/rollback` | `{ targetVersion }` | 回滚到已确认的上一版本 |
+| `POST` | `/api/admin/system/restart` | `{ targetVersion }` | 重启到已确认的安装版本 |
 
 版本响应的 `timezone` 为部署配置 `host.timezone` 的 IANA 时区名，供管理端日历筛选使用。
 
@@ -3141,11 +3143,18 @@ Anthropic 为 300／3600 秒，OpenAI 为 1800／43200 秒。缺失桶不补零�
 
 重启受理后，旧服务拒绝更新、回滚和重复重启，返回 `40901`；客户端等待新进程就绪后重新连接
 
+回滚和重启 POST 必须提供字符串 `targetVersion`，分别取自状态响应的 `previousVersion` 和 `currentVersion`。
+服务持有操作锁后重新核对目标，不一致返回 `40901`，须刷新并重新确认，不能改用最新目标自动重提。
+
 状态响应的 `currentVersion` 表示已安装文件的版本，运行中的版本仍以 `/version` 为准。
 `needRestart=true` 表示已验证的安装文件尚未在当前进程生效，此时应调用重启接口，不能重复发起更新或切换通道。
 最近一次 `operation` 仅表示操作历史，成功记录不等于待重启，也不改变远端 `hasUpdate`。
-手动部署后按实际文件校准 `currentVersion`；无法核实的回滚备份不返回 `previousVersion`。
+手动部署后按实际文件校准 `currentVersion`；无法核实完整性的回滚备份不返回 `previousVersion`。
+`rollbackBlockedReason` 为字符串或 `null`；备份仍存在但完整性或迁移兼容性无法确认时返回禁止回滚的明确原因。
+受控更新记录运行版本的编译期迁移集标识；重启后的在线回滚只允许与当前迁移集相同的已验证备份，旧状态缺少凭证时禁止回滚。
+升级尚未重启时，可以撤销到与当前运行文件完全一致的备份。备份及其迁移凭证随回滚交换，未运行候选的迁移集保持未知。
 运行期间的外部文件变动或不完整安装返回错误，不伪装成安装成功。
+锁忙时仍可读取 `running` 和待确认的重启；无法持锁核实安装终态时返回 `40901`，客户端继续轮询，不能按未核实状态认定安装或重启完成。
 Host 关闭或任务取消会记录失败终态；状态查询会收敛无执行锁的遗留 `running`。
 异常退出留下的锁仍遵循 30 分钟过期规则，未过期前不会抢占其他进程的操作。
 实例升级和仓库发版见 [部署文档](../deploy/README.md#镜像升级与源码构建)

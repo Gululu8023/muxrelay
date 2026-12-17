@@ -38,7 +38,7 @@ use crate::{
             ProviderResetCredits, QuotaLocalUsageAttribution,
         },
         quota_forecast::{
-            AccountQuotaForecastReport, account_quota_forecasts, quota_forecast_source_window,
+            AccountQuotaForecastReport, account_quota_forecasts, quota_forecast_source_windows,
         },
         quota_forecast_sampling::{QuotaForecastPoint, select_forecast_sample},
     },
@@ -1114,11 +1114,7 @@ impl AccountsService for DefaultAccountsService {
         let now = Utc::now();
         let mut samples = Vec::new();
         let mut selected_keys = BTreeSet::new();
-        for period in [AccountUsagePeriod::Weekly, AccountUsagePeriod::Monthly] {
-            let Some((window, _)) = quota_forecast_source_window(&quota, period) else {
-                continue;
-            };
-            // 缺少一个周期时两个结果会复用同一窗口，只查询一次历史快照
+        for (window, _) in quota_forecast_source_windows(&quota) {
             if !selected_keys.insert(window.key.as_str()) {
                 continue;
             }

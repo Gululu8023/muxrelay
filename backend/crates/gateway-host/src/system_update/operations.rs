@@ -25,8 +25,8 @@ use super::release::{
 };
 use super::state::{
     OperationFileLock, UpdateOperation, UpdateTempDir, finish, operation_id, read_status,
-    reconcile_installation, recover_interrupted, recover_restart, set_progress, set_running,
-    start_restart,
+    read_unverified_status, reconcile_installation, recover_interrupted, recover_restart,
+    set_progress, set_running, start_restart,
 };
 use super::swap::{replace_release_files, rollback_release};
 use super::{OperationError, SystemUpdateConfig, conflict, internal};
@@ -83,13 +83,20 @@ impl ProcessSystemOperations {
         self.diagnostics.bind(diagnostics);
     }
 
-    fn lock_operation(&self) -> Result<OwnedMutexGuard<Option<RestartGuard>>, OperationError> {
+    fn lock_operation_state(
+        &self,
+    ) -> Result<OwnedMutexGuard<Option<RestartGuard>>, OperationError> {
         let operation = Arc::clone(&self.operation_lock)
             .try_lock_owned()
             .map_err(|_| conflict("已有系统操作正在执行"))?;
         if operation.is_some() {
             return Err(conflict("服务正在重启"));
         }
+        Ok(operation)
+    }
+
+    fn lock_operation(&self) -> Result<OwnedMutexGuard<Option<RestartGuard>>, OperationError> {
+        let operation = self.lock_operation_state()?;
         if self.cancellation.is_cancelled() {
             return Err(conflict("服务正在关闭"));
         }
@@ -385,7 +392,8 @@ impl SystemOperations for ProcessSystemOperations {
     }
 
     async fn update_status(&self) -> Result<SystemUpdateStatus, OperationError> {
-        if let Ok(_operation) = self.lock_operation() {
+        // 关闭期间仍需持锁核实已受理任务的终态，停止接收写操作不能阻断状态轮询。
+        if let Ok(_operation) = self.lock_operation_state() {
             if let Ok(running) = self.running_files.as_ref() {
                 recover_restart(&self.config, running, &self.instance_id)?;
             }
@@ -396,30 +404,44 @@ impl SystemOperations for ProcessSystemOperations {
             if self.config.update_support_error().is_none() {
                 match OperationFileLock::acquire(&self.config.update_lock_file) {
                     Ok(_lock) => return self.reconcile_installation(),
-                    Err(error) if error.kind() == SystemOperationErrorKind::Conflict => {}
+                    Err(error) if error.kind() == SystemOperationErrorKind::Conflict => {
+                        return read_unverified_status(&self.config.update_state_file);
+                    }
                     Err(error) => return Err(error),
                 }
             }
+            return read_status(&self.config.update_state_file, false);
         }
-        read_status(&self.config.update_state_file, false)
+        read_unverified_status(&self.config.update_state_file)
     }
 
-    async fn rollback(&self) -> Result<SystemOperationAccepted, OperationError> {
+    async fn rollback(
+        &self,
+        target_version: String,
+    ) -> Result<SystemOperationAccepted, OperationError> {
         let _operation = self.lock_operation()?;
         if let Some(reason) = self.config.update_support_error() {
             return Err(conflict(reason));
         }
         let operation_id = operation_id("rollback");
         let file_lock = OperationFileLock::acquire(&self.config.update_lock_file)?;
-        self.reconcile_installation()?
+        let status = self.reconcile_installation()?;
+        let previous_version = status
             .previous_version
             .ok_or_else(|| conflict("没有可用于回滚的上一版本"))?;
+        // 目标确认、迁移兼容检查与文件交换共用两把锁，不能使用页面检查时的旧状态。
+        if target_version != previous_version {
+            return Err(conflict("回滚目标版本已变化，请刷新后重新确认"));
+        }
+        if let Some(reason) = status.rollback_blocked_reason {
+            return Err(conflict(reason));
+        }
         let expected_files = ReleaseFiles::backup(&self.config)?;
         set_running(
             &self.config.update_state_file,
             &operation_id,
             SystemOperationKind::Rollback,
-            None,
+            Some(&previous_version),
             &self.config.version,
         )?;
         let result = match rollback_release(&self.config) {
@@ -446,7 +468,7 @@ impl SystemOperations for ProcessSystemOperations {
             &self.config.update_state_file,
             &operation_id,
             SystemOperationKind::Rollback,
-            None,
+            Some(previous_version),
             None,
             result
                 .as_ref()
@@ -474,7 +496,10 @@ impl SystemOperations for ProcessSystemOperations {
         })
     }
 
-    async fn restart(&self) -> Result<SystemOperationAccepted, OperationError> {
+    async fn restart(
+        &self,
+        target_version: String,
+    ) -> Result<SystemOperationAccepted, OperationError> {
         // 与 update/rollback 互斥：更新替换文件期间触发自重启会让新进程
         // 载入半成品产物
         let mut operation = self.lock_operation()?;
@@ -486,7 +511,10 @@ impl SystemOperations for ProcessSystemOperations {
             return Err(conflict("服务正在关闭"));
         }
         let operation_id = operation_id("restart");
-        self.reconcile_installation()?;
+        let status = self.reconcile_installation()?;
+        if status.current_version.as_deref() != Some(target_version.as_str()) {
+            return Err(conflict("重启目标版本已变化，请刷新后重新确认"));
+        }
         start_restart(&self.config, &operation_id, &self.instance_id)?;
         let (message, replacement_input) = if self.config.deployment_mode == "docker" {
             ("已安排进程内重启", None)

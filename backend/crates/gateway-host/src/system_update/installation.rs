@@ -29,6 +29,21 @@ impl ReleaseFiles {
         )
     }
 
+    pub(crate) fn backup_exists(config: &SystemUpdateConfig) -> Result<bool, OperationError> {
+        Ok(backup_path_for(&config.executable_path()?).exists()
+            || backup_path_for(config.web_dist_dir()?).exists())
+    }
+
+    pub(crate) fn migration_set() -> String {
+        // 冻结清单随程序编译，不能从升级后已被替换的安装目录读取迁移合同。
+        let mut hash = Sha256::new();
+        for line in include_str!("../../../../migrations/.frozen-sha256").lines() {
+            hash.update(line.as_bytes());
+            hash.update(b"\n");
+        }
+        hex::encode(hash.finalize())
+    }
+
     fn read(binary: &Path, web: &Path) -> Result<Self, OperationError> {
         if !web.join("index.html").is_file() {
             return Err(conflict("安装文件不完整，请核对部署后重试"));

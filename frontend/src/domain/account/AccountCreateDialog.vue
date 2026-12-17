@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch, onScopeDispose } from 'vue'
-import { UButton, UDialog, UField, UFormGrid, UInput, USegmented, USwitch } from '@/ui'
-import { Copy, LayoutGrid } from '@lucide/vue'
+import { UButton, UDialog, UField, UFormGrid, UIconButton, UInput, USegmented, USwitch } from '@/ui'
+import { Copy, ExternalLink, LayoutGrid, RefreshCw } from '@lucide/vue'
 import GroupPicker from '@/domain/shared/GroupPicker.vue'
 import DirectorySelect from '@/domain/shared/DirectorySelect.vue'
 import { useToast } from '@/composables/useToast'
@@ -50,6 +50,8 @@ watch(modelMode, value => { draft.value.access = value === 'allow' ? 'allowlist'
 watch(method, () => { if (!queueLocked.value) { clearInputs(); flow.value = null; error.value = ''; uncertain.value = false } })
 function next() { try { accountSettings(draft.value); if (canContinue.value) step.value = 'import' } catch (cause) { error.value = (cause as Error).message } }
 const genLink = start
+// 用户点击时直接打开，避免异步后弹窗被浏览器拦截；断开 opener，授权页无法反向操控管理后台。
+function openLink() { window.open(authLink.value, '_blank', 'noopener,noreferrer') }
 async function copyLink() { try { await navigator.clipboard.writeText(authLink.value); toast.push(t('console.copied'), 'success') } catch { error.value = t('console.copyFailed') } }
 async function dropFile(event: DragEvent) { const file = event.dataTransfer?.files[0]; if (!file) return; const signal = controller.signal; try { const text = await file.text(); if (!signal.aborted) fileText.value = text } catch { if (!signal.aborted) error.value = t('console.account.readFailed') } }
 
@@ -167,7 +169,8 @@ async function submit() {
       <template v-else>
         <div v-if="reauth" class="ac__who">
           <ProviderMark :provider="reauth.provider" :label="false" :size="26" />
-          <div><b>{{ reauth.name }}</b><span class="mono faint">{{ reauth.email ?? reauth.accountId }}</span></div>
+          <!-- 主标题依次取名称、邮箱、账号 ID；只有设置了名称时才另起一行显示邮箱。 -->
+          <div><b>{{ reauth.name || reauth.email || reauth.accountId }}</b><span v-if="reauth.name" class="mono faint">{{ reauth.email ?? reauth.accountId }}</span></div>
         </div>
         <USegmented v-if="!reauth" v-model="method" :options="methodOptions" :aria-label="t('console.account.method')" />
         <!-- 唯一的说明行：高度固定，切换方式不改变弹窗高度 -->
@@ -179,7 +182,11 @@ async function submit() {
               <div class="ac__row">
                 <UInput :model-value="authLink" readonly :placeholder="t('console.account.v496e33931c')" :aria-label="t('console.account.v0fa9ab1b5c')" mono />
                 <UButton v-if="!authLink" @click="genLink">{{ t('console.account.v07cec66c22') }}</UButton>
-                <template v-else><UButton variant="ghost" @click="genLink">{{ t('console.auth.regenerate') }}</UButton><UButton @click="copyLink"><template #icon><Copy :size="14" /></template>{{ t('console.copy') }}</UButton></template>
+                <template v-else>
+                  <UButton :title="t('console.account.openAuthorization')" @click="openLink"><template #icon><ExternalLink :size="14" /></template>{{ t('console.account.openLink') }}</UButton>
+                  <UButton @click="copyLink"><template #icon><Copy :size="14" /></template>{{ t('console.copy') }}</UButton>
+                  <UIconButton :label="t('console.auth.regenerate')" @click="genLink"><RefreshCw :size="15" /></UIconButton>
+                </template>
               </div>
             </UField>
             <UField :label="t('console.account.callback')" :hint="provider === 'openai' ? t('console.account.v3723efcf65') : t('console.account.vb7f049ffa5')"><UInput v-model="callback" :aria-label="t('console.account.callback')" mono /></UField>

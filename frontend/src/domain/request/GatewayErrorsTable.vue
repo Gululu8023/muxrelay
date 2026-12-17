@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Download } from '@lucide/vue'
-import { computed, ref, watch } from 'vue'
+import { computed, watch } from 'vue'
 import { UButton, UEmpty, UNotice, UTable } from '@/ui'
 import type { TableColumn } from '@/ui'
 import RecordDialog from '@/patterns/RecordDialog.vue'
@@ -13,6 +13,7 @@ import { getDiagnosticsDownloadUrl, getOpsErrors } from '@/api/modules/usage'
 import type { UsageRangeQuery } from '@/api/modules/usage'
 import { useRemoteData } from '@/composables/useRemoteData'
 import { requestAccountLabel, requestEnumLabel } from './requestColumns'
+import { useRequestNavigation } from './useUsageDetails'
 import { t } from '@/i18n'
 import { fmtDateTime } from '@/utils/format'
 
@@ -24,9 +25,10 @@ import { fmtDateTime } from '@/utils/format'
 const props = defineProps<{ query: UsageRangeQuery, search: string }>()
 const page = defineModel<number>('page', { required: true }), pageSize = defineModel<number>('pageSize', { required: true })
 const emit = defineEmits<{ total: [value: number | undefined] }>()
-const selectedId = ref<string | null>(null)
-watch([() => props.query, () => props.search], () => { selectedId.value = null })
-const { data, loading, error, refresh } = useRemoteData(signal => getOpsErrors({ ...props.query, search: props.search.trim() || undefined, currentPage: page.value, pageSize: pageSize.value }, { signal, silent: true }))
+const { data: resultPage, loading, error, refresh } = useRemoteData(signal => getOpsErrors({ ...props.query, search: props.search.trim() || undefined, currentPage: page.value, pageSize: pageSize.value }, { signal, silent: true }))
+const { list: data, selection, navigating, navigationError, open, close, reset, move, retry } =
+  useRequestNavigation(page, pageSize, resultPage, error, refresh)
+watch([() => props.query, () => props.search, pageSize], reset)
 watch(() => data.value?.total, total => emit('total', total), { immediate: true })
 const rows = computed(() => data.value?.items ?? [])
 const columns = computed<TableColumn[]>(() => [
@@ -40,11 +42,9 @@ const columns = computed<TableColumn[]>(() => [
 const failure = (value: string) => requestEnumLabel('failureKinds', value)
 
 // 详情：与请求详情同一结构——失败原因、上下文，追踪信息与错误详情默认折叠；没有值的字段不显示
-const position = computed(() => rows.value.findIndex(row => row.id === selectedId.value))
-const current = computed(() => rows.value[position.value] ?? null)
+const current = computed(() => selection.value?.row)
 // 诊断包由服务端按附件返回并重新脱敏；用链接下载，沿用当前会话 Cookie
 function download(errorId: string) { const link = document.createElement('a'); link.href = getDiagnosticsDownloadUrl({ errorId }); link.click() }
-function move(offset: number) { const next = rows.value[position.value + offset]; if (next) selectedId.value = next.id }
 const facts = computed(() => {
   const row = current.value
   return row ? [
@@ -66,8 +66,8 @@ const trace = computed(() => current.value ? [
 </script>
 
 <template>
-  <UNotice v-if="error" tone="danger">{{ error }} <UButton @click="refresh">{{ t('console.retry') }}</UButton></UNotice>
-  <UTable :columns="columns" :rows="rows" :loading="loading" @row-click="row => selectedId = row.id">
+  <UNotice v-if="error && !navigating" tone="danger">{{ error }} <UButton @click="refresh">{{ t('console.retry') }}</UButton></UNotice>
+  <UTable :columns="columns" :rows="rows" :loading="loading && !navigating" @row-click="open">
     <template #cell-createdAt="{ row }"><span class="mono muted">{{ fmtDateTime(Date.parse(row.createdAt)) }}</span></template>
     <template #cell-status="{ row }"><StatusText tone="danger"><span class="mono">{{ row.clientStatusCode ?? '—' }}</span></StatusText></template>
     <template #cell-error="{ row }"><span class="ge__err"><b>{{ failure(row.failureClass) }}</b><span class="ge__msg" :title="row.message">{{ row.message }}</span></span></template>
@@ -77,11 +77,12 @@ const trace = computed(() => current.value ? [
     <template #empty><UEmpty :title="t('console.requests.gatewayErrorsEmpty')" /></template>
   </UTable>
 
-  <RecordDialog :open="!!current" :title="current ? failure(current.failureClass) : ''" :subtitle="current ? fmtDateTime(Date.parse(current.createdAt)) ?? '' : ''" :index="(page - 1) * pageSize + Math.max(position, 0)" :total="data?.total ?? 0" size="lg" @close="selectedId = null" @prev="move(-1)" @next="move(1)">
+  <RecordDialog :open="!!current" :record-key="current?.id" :title="current ? failure(current.failureClass) : ''" :subtitle="current ? fmtDateTime(Date.parse(current.createdAt)) ?? '' : ''" :index="selection?.index ?? 0" :total="selection?.list.total ?? 0" :busy="navigating" size="lg" @close="close" @prev="move(-1)" @next="move(1)">
     <template #status><StatusText v-if="current" tone="danger">{{ current.clientStatusCode ?? current.upstreamStatusCode ?? '—' }}</StatusText></template>
+    <template #navigationError><UNotice v-if="navigationError" tone="danger">{{ navigationError }} <UButton @click="retry">{{ t('console.retry') }}</UButton></UNotice></template>
     <template #main>
       <template v-if="current">
-        <div class="ge">
+        <div :key="current.id" class="ge" :inert="navigating">
           <PanelSection :title="t('console.requests.failureReason')"><RequestFailure :title="failure(current.failureClass)" :message="current.message" /></PanelSection>
           <PanelSection v-if="facts.length" :title="t('console.requests.context')">
             <DetailList :items="facts"><template #default="{ index: i }"><span :class="{ mono: facts[i]!.mono }">{{ facts[i]!.value }}</span></template></DetailList>
@@ -92,8 +93,8 @@ const trace = computed(() => current.value ? [
       </template>
     </template>
     <template #footer>
-      <UButton v-if="current" @click="download(current.id)"><template #icon><Download :size="14" /></template>{{ t('console.requests.vdd883ecf72') }}</UButton>
-      <UButton @click="selectedId = null">{{ t('console.close') }}</UButton>
+      <UButton v-if="current" :disabled="navigating" @click="download(current.id)"><template #icon><Download :size="14" /></template>{{ t('console.requests.vdd883ecf72') }}</UButton>
+      <UButton @click="close">{{ t('console.close') }}</UButton>
     </template>
   </RecordDialog>
 </template>

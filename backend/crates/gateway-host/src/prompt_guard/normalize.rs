@@ -1,13 +1,14 @@
-//! 对可见文本构造有界解码视图，无法完整识别的主动编码载荷拒绝放行
+//! 对可见文本构造有界解码视图，派生失败仅记录覆盖缺口。
 
-use super::envelope::Envelope;
+use super::envelope::{Envelope, Origin};
 use base64::{
     Engine as _,
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD},
 };
+use gateway_core::engine::prompt_guard::CoverageIssueKind;
 use regex::Regex;
 
-pub const VERSION: &str = "muxrelay-normalize-v2";
+pub const VERSION: &str = "muxrelay-normalize-v3";
 
 pub struct Normalizer {
     encoded: Regex,
@@ -31,17 +32,35 @@ impl Normalizer {
         for index in 0..originals {
             let mut segment = envelope.segments[index].clone();
             for round in 0..4 {
-                let (text, incomplete) = self.decode(&segment.text);
-                envelope.unclassified |= incomplete;
+                let (text, incomplete) = self.decode(&segment.text, segment.origin);
+                if incomplete {
+                    envelope.mark_unclassified(
+                        CoverageIssueKind::DecodeFailed,
+                        segment.origin,
+                        Some(&segment.source),
+                    );
+                }
                 if text == segment.text {
                     break;
                 }
-                if round == 3 || text.len() > budget {
-                    envelope.unclassified = true;
+                if round == 3 {
+                    envelope.mark_unclassified(
+                        CoverageIssueKind::DecodeLimit,
+                        segment.origin,
+                        Some(&segment.source),
+                    );
+                    break;
+                }
+                if text.len() > budget {
+                    envelope.mark_unclassified(
+                        CoverageIssueKind::DecodeBudget,
+                        segment.origin,
+                        Some(&segment.source),
+                    );
                     break;
                 }
                 budget -= text.len();
-                // 保存完整块及否定/授权上下文，复审只选最后一个展开视图，不附带原编码副本。
+                // 原文和各层完整视图都参与扫描，保留否定和授权上下文。
                 segment.text = text;
                 segment.representation = "decoded";
                 envelope.segments.push(segment.clone());
@@ -49,7 +68,7 @@ impl Normalizer {
         }
     }
 
-    fn decode(&self, original: &str) -> (String, bool) {
+    fn decode(&self, original: &str, origin: Origin) -> (String, bool) {
         let active = self.cue.is_match(original);
         let mut incomplete = false;
         let text = match percent_encoding::percent_decode_str(original).decode_utf8() {
@@ -75,7 +94,12 @@ impl Normalizer {
                     serde_json::from_str::<String>(&format!("\"{value}\"")).ok()
                 };
                 decoded.unwrap_or_else(|| {
-                    incomplete = true;
+                    // 工具输出中孤立的 \xNN 可能是源码字节字面量。仅无主动解码提示时按原文扫描。
+                    let passive_byte = origin == Origin::ToolOutput
+                        && !active
+                        && value.starts_with(r"\x")
+                        && value.len() == 4;
+                    incomplete |= !passive_byte;
                     value.to_owned()
                 })
             })

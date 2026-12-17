@@ -150,7 +150,7 @@ async fn save_candidate_in_transaction(
     let rule =
         Json(serde_json::to_value(&update.rule).map_err(|_| AdminError::invalid("规则无效"))?);
     let row = if update.id == 0 {
-        // 手工规则和学习规则都先进入待审核区，不直接改运行规则。
+        // 手工保存只创建草稿，发布后才进入运行规则。
         sqlx::query_as::<_, CandidateRow>("insert into prompt_guard_candidates(fingerprint, source, protocol, evidence_quality, rule_json, rationale) values('manual:' || $1,'manual','', 'manual',$2,$3) returning *")
             .bind(&update.rule.id).bind(rule).bind(&update.rationale).fetch_one(&mut **tx).await.map_err(unavailable)?
     } else {
@@ -259,14 +259,27 @@ impl PromptGuardStore for PgPromptGuardStore {
         Ok(RuleSnapshot { revision, rules })
     }
 
-    async fn is_locked(
+    async fn lock_event_id(
         &self,
         key: &str,
         protocol: &str,
         scopes: &[String],
-    ) -> Result<bool, AdminError> {
-        sqlx::query_scalar("select exists(select 1 from prompt_guard_locks where client_key_id = $1 and protocol = $2 and scope = any($3) and expires_at > now())")
-            .bind(key).bind(protocol).bind(scopes).fetch_one(&self.pool).await.map_err(unavailable)
+    ) -> Result<Option<String>, AdminError> {
+        sqlx::query_scalar("select request_id from prompt_guard_locks where client_key_id = $1 and protocol = $2 and scope = any($3) and expires_at > now() order by expires_at desc, id desc limit 1")
+            .bind(key).bind(protocol).bind(scopes).fetch_optional(&self.pool).await.map_err(unavailable)
+    }
+
+    async fn record_lock_hit(
+        &self,
+        incident: &GuardIncident,
+        event_id: &str,
+    ) -> Result<(), AdminError> {
+        // 后续记录只引用判定时的事件，不刷新限制，也不因并发解锁或替换关联到别的事件。
+        sqlx::query("insert into prompt_guard_incidents(request_id, client_key_id, protocol, model, code, parent_request_id)
+            select $1,$2,$3,$4,'conversation_locked',$5 where $1<>$5 on conflict(request_id) do nothing")
+            .bind(&incident.request_id).bind(&incident.client_key_id).bind(&incident.protocol)
+            .bind(&incident.model).bind(event_id).execute(&self.pool).await.map_err(unavailable)?;
+        Ok(())
     }
 
     async fn record_incident(
@@ -283,16 +296,6 @@ impl PromptGuardStore for PgPromptGuardStore {
         .execute(&mut *tx)
         .await
         .map_err(unavailable)?;
-        if incident.code == "conversation_locked" {
-            // 只关联已有事件，重试不会重新写锁、延长有效期或增加学习证据。
-            sqlx::query("insert into prompt_guard_incidents(request_id, client_key_id, protocol, model, code, parent_request_id)
-                select $1,$2,$3,$4,$5,request_id from prompt_guard_locks
-                where client_key_id=$2 and protocol=$3 and scope=any($6) and expires_at>now() and request_id<>$1
-                order by expires_at desc, id desc limit 1 on conflict(request_id) do nothing")
-                .bind(&incident.request_id).bind(&incident.client_key_id).bind(&incident.protocol).bind(&incident.model)
-                .bind(&incident.code).bind(&incident.lock_scopes).execute(&mut *tx).await.map_err(unavailable)?;
-            return tx.commit().await.map_err(unavailable);
-        }
         let inserted = sqlx::query("insert into prompt_guard_incidents(request_id, client_key_id, protocol, model, code) values($1,$2,$3,$4,$5) on conflict(request_id) do nothing")
             .bind(&incident.request_id).bind(&incident.client_key_id).bind(&incident.protocol).bind(&incident.model).bind(&incident.code)
             .execute(&mut *tx).await.map_err(unavailable)?.rows_affected() != 0;

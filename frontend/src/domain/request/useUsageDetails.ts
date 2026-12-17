@@ -1,8 +1,9 @@
-import { inject, onScopeDispose, provide } from 'vue'
-import type { InjectionKey } from 'vue'
+import { computed, inject, onDeactivated, onScopeDispose, provide, ref, shallowRef, watch } from 'vue'
+import type { InjectionKey, Ref } from 'vue'
 import { getUsageRecordDetail } from '@/api/modules/usage'
 import type { UsageRecordDetail } from '@/api/modules/usage'
 import { useRemoteData } from '@/composables/useRemoteData'
+import { t } from '@/i18n'
 
 type Entry = { controller: AbortController, users: Set<symbol>, promise: Promise<UsageRecordDetail>, value?: UsageRecordDetail, expiresAt: number }
 type Reader = (id: string, signal: AbortSignal, fresh: boolean) => Promise<UsageRecordDetail>
@@ -63,4 +64,76 @@ export function useUsageDetail(id: () => string | undefined) {
     return recordId ? read(recordId, signal, bypass) : Promise.resolve(null)
   }, { key: id })
   return { ...remote, refresh: () => { fresh = true; remote.refresh() } }
+}
+
+type RecordPage<Row> = { items: Row[], total: number }
+
+/** 跨页期间保留当前页和选中项。只在目标行存在时提交新序号，空页和读取失败都可原位重试。 */
+export function useRequestNavigation<Row extends { id: string }>(
+  page: Ref<number>, pageSize: Ref<number>, result: Readonly<Ref<RecordPage<Row> | undefined>>,
+  error: Readonly<Ref<string>>, refresh: () => void,
+) {
+  const selection = shallowRef<{ row: Row, index: number, list: RecordPage<Row> } | null>(null)
+  const target = ref<number | null>(null)
+  const missing = ref(false)
+  const navigating = computed(() => target.value !== null)
+  const navigationError = computed(() => navigating.value
+    ? error.value || (missing.value ? t('console.recordUnavailable') : '') : '')
+  const list = computed(() => navigating.value ? selection.value?.list : result.value)
+
+  function reset() {
+    target.value = null
+    missing.value = false
+    selection.value = null
+  }
+  function close() {
+    if (navigating.value && selection.value) page.value = Math.floor(selection.value.index / pageSize.value) + 1
+    reset()
+  }
+  onDeactivated(close)
+  function open(row: Row) {
+    const value = result.value
+    if (!value) return
+    const index = value.items.findIndex(item => item.id === row.id)
+    if (index >= 0) selection.value = { row, index: (page.value - 1) * pageSize.value + index, list: value }
+  }
+  function move(offset: number) {
+    const selected = selection.value
+    if (!selected || navigating.value) return
+    const index = selected.index + offset
+    if (index < 0 || index >= selected.list.total) return
+    const nextPage = Math.floor(index / pageSize.value) + 1
+    if (nextPage !== page.value) {
+      target.value = index
+      page.value = nextPage
+      return
+    }
+    const row = selected.list.items[index % pageSize.value]
+    if (row) selection.value = { ...selected, row, index }
+    else { target.value = index; missing.value = true }
+  }
+  function retry() {
+    missing.value = false
+    refresh()
+  }
+  watch(page, () => { if (!navigating.value) reset() })
+  watch(result, value => {
+    if (!value) return
+    const index = target.value
+    if (index !== null) {
+      const row = value.items[index % pageSize.value]
+      if (!row || index >= value.total || row.id === selection.value?.row.id) {
+        missing.value = true
+        return
+      }
+      selection.value = { row, index, list: value }
+      target.value = null
+      missing.value = false
+      return
+    }
+    page.value = Math.min(page.value, Math.max(1, Math.ceil(value.total / pageSize.value)))
+    const row = value.items.find(item => item.id === selection.value?.row.id)
+    if (row) open(row)
+  })
+  return { list, selection, navigating, navigationError, open, close, reset, move, retry }
 }

@@ -490,6 +490,7 @@ pub(crate) fn usage_record_view(
         status_code,
         client_transport: record.client_transport,
         upstream_transport: record.upstream_transport,
+        upstream_send_state: record.upstream_send_state,
         protocol: record.protocol.clone(),
         http_version: record.http_version.clone(),
         client_status_code: record.client_status_code.map(i64::from),

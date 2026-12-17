@@ -32,7 +32,7 @@ const provider = computed(() => scope.value === 'all' ? undefined : scope.value)
 type SelectedPrice = PriceRow & { configRevision: number }
 const selected = ref<Record<string, SelectedPrice>>({}), editorOpen = ref(false), editing = ref<PriceRow | null>(null), syncOpen = ref(false)
 const action = ref<'multiplier' | 'reset' | 'delete' | null>(null), multiplier = ref('1'), targets = ref<PriceRow[]>([]), actionRevision = ref(0), busy = ref(false), stop = ref(false), blocked = ref(false), checked = ref(false), error = ref('')
-type ItemResult = { id: string, model: string, provider: string, status: BatchState, message: string }
+type ItemResult = { id: string, model: string, provider: string, status: BatchState, message: string, active?: boolean }
 const results = ref<ItemResult[]>([]), preparing = ref(false), prepareError = ref('')
 let controller = new AbortController()
 const { query: searchQuery, submit: submitSearch } = useDebouncedSearch(search)
@@ -98,6 +98,8 @@ async function execute() {
     // 每批同平台最多 500 项，共用一个事务；沿已确认版本推进，未知结果不自动重放。
     for (const batch of batches) {
       if (stop.value || controller.signal.aborted) { for (const item of batch) item.status = 'skipped'; continue }
+      // 同一事务内的整批项一起显示为处理中。
+      for (const item of batch) item.active = true
       try {
         const result = await updatePricing({ configRevision: actionRevision.value, provider: batch[0]!.provider, models: batch.map(item => item.model), change }, { signal: controller.signal, silent: true })
         if (controller.signal.aborted) return
@@ -109,7 +111,7 @@ async function execute() {
         const status = !knownFailure ? 'unknown' : cause.status === 409 ? 'conflict' : 'failed'
         for (const item of batch) { item.status = status; item.message = operationError(cause) }
         if (status !== 'failed') { stop.value = true; blocked.value = true; checked.value = false }
-      }
+      } finally { for (const item of batch) item.active = false }
     }
   // 批量结束后的刷新发生在操作之后，读到的就是最新数据，可作为核对依据；确认仍须操作者点击「已核对」
   } finally { if (!controller.signal.aborted) { busy.value = false; if (blocked.value) checkRequested = true; refresh() } }
@@ -119,7 +121,7 @@ const summaryItems = computed(() => targets.value.map(row => ({ id: row.id, labe
 const providerGroups = computed(() => [...new Set(targets.value.map(row => row.provider))].map(key => ({ key, label: key, count: targets.value.filter(row => row.provider === key).length })))
 // 设置倍率时附带当前倍率分布，便于判断这次会覆盖哪些人工倍率。
 const summaryGroups = computed(() => action.value !== 'multiplier' ? providerGroups.value : [...providerGroups.value, ...[...new Set(targets.value.map(row => row.multiplierBps))].sort((a, b) => a - b).map(bps => ({ key: 'multiplier:' + bps, label: t('console.pricing.currentMultiplier', { value: formatMultiplier(bps) }), count: targets.value.filter(row => row.multiplierBps === bps).length }))])
-const resultItems = computed(() => results.value.map(item => ({ id: item.id, label: item.provider + ' · ' + item.model, state: item.status, message: item.message })))
+const resultItems = computed(() => results.value.map(item => ({ id: item.id, label: item.provider + ' · ' + item.model, state: item.status, message: item.message, active: item.active })))
 const multiplierInvalid = computed(() => action.value === 'multiplier' && multiplierBps(multiplier.value) === null)
 const actionButton = computed(() => t(action.value === 'multiplier' ? 'console.pricing.setMultiplier' : action.value === 'delete' ? 'console.delete' : 'console.pricing.reset'))
 function checkLatest() { if (busy.value) return; checkRequested = true; checked.value = false; refresh() }

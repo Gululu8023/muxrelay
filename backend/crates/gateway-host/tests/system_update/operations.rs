@@ -56,7 +56,7 @@ async fn update_and_rollback_preserve_a_running_executable() {
     assert!(child.try_wait().expect("old process state").is_none());
 
     service
-        .rollback()
+        .rollback("1.0.0".into())
         .await
         .expect("rollback running executable");
     assert_eq!(
@@ -100,7 +100,7 @@ async fn restart_should_not_shutdown_when_replacement_spawn_fails() {
     let shutdown = CancellationToken::new();
     let service = ProcessSystemOperations::new(shutdown.clone(), config);
 
-    assert!(service.restart().await.is_err());
+    assert!(service.restart("1.0.0".into()).await.is_err());
     assert!(!shutdown.is_cancelled());
 }
 
@@ -112,7 +112,10 @@ async fn restart_should_request_process_restart_inside_docker() {
     config.deployment_mode = "docker".to_owned();
     let shutdown = CancellationToken::new();
     let service = ProcessSystemOperations::new(shutdown.clone(), config);
-    service.restart().await.expect("restart accepted");
+    service
+        .restart("1.0.0".into())
+        .await
+        .expect("restart accepted");
 
     tokio::time::timeout(Duration::from_secs(2), shutdown.cancelled())
         .await
@@ -127,7 +130,10 @@ async fn accepted_restart_excludes_system_operations_until_service_release() {
     config.deployment_mode = "docker".to_owned();
     let shutdown = CancellationToken::new();
     let service = ProcessSystemOperations::new(shutdown.clone(), config.clone());
-    service.restart().await.expect("restart accepted");
+    service
+        .restart("1.0.0".into())
+        .await
+        .expect("restart accepted");
 
     assert!(!shutdown.is_cancelled(), "response delivery still has time");
     assert_system_operations_rejected(&service, "服务正在重启").await;
@@ -135,7 +141,7 @@ async fn accepted_restart_excludes_system_operations_until_service_release() {
     let competing = ProcessSystemOperations::new(CancellationToken::new(), config);
     assert_eq!(
         competing
-            .restart()
+            .restart("1.0.0".into())
             .await
             .expect_err("another service cannot replace files during restart")
             .kind(),
@@ -173,8 +179,8 @@ async fn shutdown_rejects_new_system_operations() {
 
 async fn assert_system_operations_rejected(service: &ProcessSystemOperations, reason: &str) {
     for result in [
-        service.restart().await,
-        service.rollback().await,
+        service.restart("1.0.0".into()).await,
+        service.rollback("1.0.0".into()).await,
         service
             .perform_test_update(Some(TARGET_VERSION.to_owned()))
             .await,
@@ -202,7 +208,7 @@ async fn restart_should_wait_for_service_release_before_starting_replacement() {
 
     assert_eq!(
         service
-            .restart()
+            .restart("1.0.0".into())
             .await
             .expect("replacement scheduled")
             .kind(),
@@ -303,7 +309,10 @@ async fn restart_should_use_startup_path_after_running_executable_is_renamed() {
         fixture.backup()
     );
 
-    service.restart().await.expect("restart accepted");
+    service
+        .restart(TARGET_VERSION.into())
+        .await
+        .expect("restart accepted");
     drop(service);
     let marker = fixture.root.path().join("replacement-version");
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -353,7 +362,10 @@ async fn restart_should_conflict_while_another_system_operation_is_running() {
         .expect("update reaches release fetch while holding the operation lock")
         .expect("connected signal");
 
-    let error = service.restart().await.expect_err("restart during update");
+    let error = service
+        .restart("1.0.0".into())
+        .await
+        .expect_err("restart during update");
     assert_eq!(error.kind(), SystemOperationErrorKind::Conflict);
     assert!(!shutdown.is_cancelled());
 
@@ -364,7 +376,10 @@ async fn restart_should_conflict_while_another_system_operation_is_running() {
         wait_for_update(&service).await.operation.status,
         SystemOperationStatus::Failed
     );
-    service.restart().await.expect("restart after lock release");
+    service
+        .restart("1.0.0".into())
+        .await
+        .expect("restart after lock release");
 }
 
 #[tokio::test]
@@ -386,7 +401,7 @@ async fn rollback_should_restore_binary_web_and_version_state() {
         SystemOperationStatus::Succeeded,
         "{updated:?}"
     );
-    service.rollback().await.expect("rollback");
+    service.rollback("1.0.0".into()).await.expect("rollback");
 
     assert_eq!(
         fs::read(fixture.executable()).expect("binary"),
@@ -413,6 +428,53 @@ async fn rollback_should_restore_binary_web_and_version_state() {
         SystemOperationStatus::Succeeded,
         "第二次更新必须能替换旧的发行包"
     );
+}
+
+#[tokio::test]
+async fn rollback_and_restart_should_reject_a_changed_confirmed_target() {
+    let server = MockServer::start().await;
+    let fixture = Fixture::new();
+    fixture
+        .mount_release(
+            &server,
+            TARGET_VERSION,
+            ArchiveKind::Safe,
+            ChecksumKind::Valid,
+        )
+        .await;
+    let mut config = fixture.config(&format!("{}/repos", server.uri()));
+    config.self_restart_enabled = true;
+    config.deployment_mode = "docker".into();
+    let cancellation = CancellationToken::new();
+    let service = ProcessSystemOperations::new(cancellation.clone(), config);
+    let installed = complete_update(&service, TARGET_VERSION).await;
+
+    for (result, message) in [
+        (
+            service.rollback(TARGET_VERSION.into()).await,
+            "回滚目标版本已变化，请刷新后重新确认",
+        ),
+        (
+            service.restart("1.0.0".into()).await,
+            "重启目标版本已变化，请刷新后重新确认",
+        ),
+    ] {
+        let error = result.expect_err("target changed");
+        assert_eq!(error.kind(), SystemOperationErrorKind::Conflict);
+        assert_eq!(error.message(), message);
+    }
+    let status = service
+        .update_status()
+        .await
+        .expect("installation preserved");
+    assert_eq!(
+        status.operation.operation_id,
+        installed.operation.operation_id
+    );
+    assert_eq!(status.current_version.as_deref(), Some(TARGET_VERSION));
+    assert!(status.need_restart);
+    assert!(!cancellation.is_cancelled());
+    assert_eq!(fs::read(fixture.executable()).unwrap(), b"new-binary");
 }
 
 #[tokio::test]
@@ -788,7 +850,7 @@ async fn update_and_rollback_should_use_the_default_api_asset_directory() {
         b"new-web"
     );
 
-    service.rollback().await.expect("rollback");
+    service.rollback("1.0.0".into()).await.expect("rollback");
     assert_eq!(
         fs::read(fixture.executable()).expect("binary"),
         b"old-binary"
@@ -957,7 +1019,7 @@ async fn accepted_update_should_survive_a_lost_http_response() {
     );
     assert_eq!(
         service
-            .rollback()
+            .rollback("1.0.0".into())
             .await
             .expect_err("rollback during update")
             .kind(),

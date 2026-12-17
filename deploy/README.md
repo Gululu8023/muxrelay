@@ -216,13 +216,21 @@ Codex OAuth 账号默认用 WebSocket 连接 OpenAI，MuxRelay 会复用这些�
 | `ANTHROPIC_BASE_URL` | `https://网关域名/claude`，本机可用 `http://127.0.0.1:8080/claude` |
 | `ANTHROPIC_AUTH_TOKEN` | 管理端创建的密钥 |
 
-Base URL **不要加 `/v1`**，客户端会自己拼 `/v1/messages`。导出的配置默认开启网关模型发现，不指定模型时客户端会从密钥可用的模型里选。
+Base URL **不要加 `/v1`**，客户端会自己拼 `/v1/messages`。Claude Code 在自定义网关上默认关闭模型发现和网关提示头。
+模板显式设置 `CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1` 和 `CLAUDE_CODE_GATEWAY_HINT_HEADERS=1`，让模型选择器读取网关目录，并为请求附带类型和压缩提示。详见 [Claude Code 网关协议](https://code.claude.com/docs/en/llm-gateway-protocol)。
 
 ### Codex CLI / 桌面端
 
-在「使用密钥」中按操作系统复制 `config.toml`，合并到用户配置目录：Linux/macOS 是 `~/.codex/`，Windows 是 `%USERPROFILE%\.codex\`，设置了 `CODEX_HOME` 时以它为准。合并前先备份，合并后完全退出再重启 Codex。不需要 `auth.json`，原来的官方登录文件可以留着。
+在「使用密钥」中选择 Codex 和操作系统，将复制的内容合并到用户配置目录下的 `config.toml`。Linux/macOS 使用 `~/.codex/`，Windows 使用 `%USERPROFILE%\.codex\`，设置了 `CODEX_HOME` 时以它为准。合并前先备份，合并后完全退出再重启 Codex。
 
-接入配置示例，替换地址和密钥即可；模板不指定模型和推理偏好：
+| 登录时输入密钥 | 配置文件 | 使用方式 |
+| --- | --- | --- |
+| 开启（默认） | `requires_openai_auth = true`，不写入密钥 | 在 Codex 登录页选择 API Key，输入 MuxRelay 密钥 |
+| 关闭 | `requires_openai_auth = false`，完整密钥写入 `experimental_bearer_token` | 直接使用，无需登录。不要分享配置文件或将它提交到 Git |
+
+从直写密钥切回登录模式时，删除该 Provider 的旧 `experimental_bearer_token` 和 `env_key`，两者均优先于登录凭据。已有登录可能被复用，连接网关前请确认当前凭据是该网关的密钥，避免将其他账号的凭据发往网关。
+
+以下是默认登录模式的配置示例，使用时替换两处网关地址。
 
 ```toml
 model_provider = "custom"
@@ -231,30 +239,27 @@ experimental_realtime_ws_base_url = "http://127.0.0.1:8080/v1"
 [model_providers.custom]
 name = "MuxRelay"
 base_url = "http://127.0.0.1:8080/v1"
-model_catalog_url = "http://127.0.0.1:8080/v1/models"
-wire_api = "responses"
-supports_websockets = false
-requires_openai_auth = false
-experimental_bearer_token = "<client-api-key>"
+requires_openai_auth = true
 
 [model_providers.custom.capabilities]
 remote_compaction = "v2"
-
-[model_providers.custom.http_headers]
-X-OpenAI-Actor-Authorization = "proxy-managed"
 ```
 
 注意事项：
 
-- `custom` 是自定义 Provider ID，与 CC Switch 的表名一致；`model_provider`、Provider、`capabilities` 和 `http_headers` 的表名必须匹配，显示名为 `MuxRelay`
+- `custom` 是自定义 Provider ID，与 CC Switch 的表名一致。各子表使用同一个 ID，显示名为 `MuxRelay`
 - 合并时修改已有的 Provider 表，不要重复添加同名表；模型及推理偏好保留用户现有设置，首次接入可从客户端模型列表选择
-- 当前官方 Codex 默认开启模型发现、生图和 Goals，模板不重复设置 `[features]`；旧配置中显式关闭的功能不会被覆盖
-- 换网关地址时，`base_url`、`model_catalog_url`、`experimental_realtime_ws_base_url` 要一起改
-- 文件里的密钥是明文，不要提交到 Git
+- 按 [Codex 官方配置定义](https://github.com/openai/codex/blob/main/codex-rs/core/config.schema.json)，自定义 Provider 默认使用 Responses 协议，默认关闭 Responses WebSocket。模板只在勾选 WebSocket 时写入 `supports_websockets = true`
+- `remote_compaction = "v2"` 为自定义 Provider 启用远程上下文压缩。直写密钥时，模板还会在 `[model_providers.custom.http_headers]` 里设置 `X-OpenAI-Actor-Authorization = "proxy-managed"`。它只标记由网关托管认证，请勿在此填写账号凭据。切回登录模式时可移除该标记
+- 换网关地址时一起修改 `base_url` 和 `experimental_realtime_ws_base_url`。远程连接建议使用 HTTPS
 
-**CC Switch**：「使用密钥」里的一键导入和复制配置是同一份内容，包含 WebSocket 选择和每 30 分钟刷新一次的额度查询。
+模板省略 `model_catalog_url`，由 Codex 按客户端版本和连接方式选择**模型列表**。使用旧模板时，请从 `[model_providers.custom]` 删除该行并重启 Codex。内置列表中的模型仍受网关密钥权限限制。
 
-- CC Switch 4.0.10 及以上保留 Codex 的模型目录、远程压缩、请求头和 WebSocket 字段，Provider ID 统一为 `custom`；更早版本只保留连接地址和模型
+如需固定使用网关的动态目录，`model_catalog_url` 要指向可信的完整目录地址。Codex 会附加 `client_version` 并携带凭据。MuxRelay 对带该参数的 `GET /v1/models` 返回 Codex 格式的 `models` 数组，普通请求返回 OpenAI 格式的 `data` 数组。显式指定目录会停用内置列表兜底。若列表为空，请检查反向代理是否保留查询参数、请求状态码和密钥可见的模型。
+
+**CC Switch 一键导入**沿用相同的登录和 WebSocket 设置。两种模式的导入链接都会单独传递完整密钥，供客户端管理器保存凭据和每 30 分钟查询额度。请勿分享导入链接。如果只想手动输入密钥，请开启「登录时输入密钥」并选择「复制配置」。
+
+- CC Switch 4.0.10 及以上保留 Codex 的远程压缩、请求头和显式开启的 WebSocket 字段，Provider ID 统一为 `custom`。更早版本只保留连接地址和模型
 - 语音地址等顶层设置不会写入，需要手动合并到用户配置
 - 导入链接不指定模型，CC Switch 可能填入它的默认模型，导入后请从模型列表重新选择
 - Claude 导入保留已有的 `env` 字段，只写入连接、模型发现和网关提示头，不改动遥测设置
@@ -264,11 +269,11 @@ X-OpenAI-Actor-Authorization = "proxy-managed"
 
 ### 生图和 WebSocket
 
-模板默认开启原生生图：Codex 需要图片时会调用生图工具，网关转给 Images 接口处理。生图需要三个条件同时满足：客户端支持、对话模型支持图片输入、服务端有带生图权限和额度的 Codex 账号。Claude 账号不处理生图请求。
+Codex 默认启用原生生图，模板沿用客户端设置。生图需要客户端支持、对话模型支持图片输入，且服务端有带生图权限和额度的 Codex 账号。Claude 账号不处理生图请求。
 
-生图不依赖 WebSocket。要让客户端用 WebSocket 连网关，把 `supports_websockets` 改成 `true`，并确认反向代理允许 Upgrade。
+生图不依赖 WebSocket。要让客户端用 WebSocket 连网关，在「使用密钥」中勾选「使用 WebSocket」，并确认反向代理允许 Upgrade。
 
-客户端到网关、网关到上游是两段独立连接。客户端关掉 WebSocket，网关照样可以用 WebSocket 连上游。如果你的 Codex 账号都固定为 SSE 传输，客户端也保持 `supports_websockets = false`，免得每次先试 WebSocket 再回退。
+客户端到网关、网关到上游是两段独立连接。客户端关掉 WebSocket，网关照样可以用 WebSocket 连上游。如果你的 Codex 账号都固定为 SSE 传输，客户端也可以省略 `supports_websockets`，免得每次先试 WebSocket 再回退。
 
 ### 语音通话
 
@@ -304,8 +309,8 @@ metrics_exporter = "none"
 
 | 现象 | 检查 |
 | --- | --- |
-| 仍提示登录 | 确认 Codex 实际读的是哪个配置目录、选中的 Provider 和 `requires_openai_auth = false`，完全退出后重启 |
-| 没有生图工具 | 确认实际生效的 Provider 带了 `X-OpenAI-Actor-Authorization` 头且 `requires_openai_auth = false`。CC Switch 导入不含生图设置。本地缓存的免费账号登录也可能影响，先备份再排查，不要直接删光登录状态 |
+| 提示登录 | 登录模式下选择 API Key 并输入网关密钥。若要免登录，关闭「登录时输入密钥」，确认使用的 Provider 配有 `requires_openai_auth = false` 和 `experimental_bearer_token`，完全退出后重启 |
+| 没有生图工具 | 确认模型支持图片输入且客户端已开启生图。登录模式检查当前登录凭据，直写密钥时检查 `X-OpenAI-Actor-Authorization` 标记 |
 | 调用了生图但失败 | 看服务端账号的权限、额度和请求错误，文字对话正常不代表能生图 |
 | `401` | 密钥错误或已停用。Actor 头不能代替密钥 |
 | `400 client_version_too_old` / `client_version_unavailable` | 客户端版本低于管理员设置的最低版本，或反向代理丢了版本头。规则见[版本门禁](../docs/api.md#1-鉴权与公共约定) |
@@ -353,16 +358,16 @@ host:
 
 「内容审查」页面在请求发往上游前给 Prompt 打分，提前拦截可能被上游内容政策拒绝的请求，所有平台的请求都适用。页面包含概览、事件处置、审查日志和规则管理，使用说明从页头打开。
 
-- **运行模式**：观察模式只记录拟处置并放行，适合先观察效果；强制模式按策略执行
+- **运行模式**：观察模式只记录预计结果并放行，适合先观察效果；强制模式按策略执行
 - **本地规则**：命中后告警或阻断；开启"严格终止"后，严格规则单独计分，达到阈值直接拦截
-- **外部复核**（可选）：再交给一个独立的审核模型判断，支持 Chat Completions 或 Moderations 接口。复核用的是你单独配置的 Key，不占用订阅账号。Claude 请求送审前同样先经过 veil 脱敏
-- **学习队列**：被上游以内容政策拒绝的请求，会以脱敏后的证据进入学习队列，可以据此生成规则草稿。**草稿必须人工审核发布**，不会自动生效。使用 Moderations 复核时，生成草稿还需要另配一个同服务商的对话模型
+- **拒绝样本**：开启「收集拒绝样本」后，被上游以内容政策拒绝或原生拒答的请求会以脱敏样本进入候选规则，管理员对照样本手工起草规则。**规则必须人工审核发布**，不会自动生效
+- **检查不完整**：部分内容未能检查或解码不完整只记录在审查情况中，不触发告警或拦截；本地检查繁忙或失败时放行并记录运行告警
 
 审查记录只展示实际进入审查的请求，停用期间及审查前结束的请求仅保留普通请求记录。审查历史跟随请求保留期，不保存原文和匹配片段；停用审查不隐藏过去真实产生的记录。
 
-强制模式下，有本地风险证据且最终被拦截的请求，在启用会话限制且能够识别会话时施加限制。仅外部模型判为风险或复审故障不会单独锁定会话；上游明确内容策略拒绝按配置限制会话或相同内容重放。后续命中已有限制的请求关联原始事件，不延长限制或重复形成待办。
+强制模式下，本地规则实际拦截的请求和上游明确内容策略拒绝的请求都会进入「事件处置」。会话限制默认关闭，启用后默认 24 小时：本地拦截后，能够识别会话时同一会话的后续请求都会被拒绝；上游明确内容策略拒绝按配置限制会话或相同内容重放。后续命中已有限制的请求关联原始事件，不延长限制或重复形成待办。
 
-在「事件处置」或审查详情中核查影响范围，可保留或解除限制并记录原因。「已核查」与限制是否仍在生效分别展示；解除限制后请求仍按现行规则审查。关闭审查或切换为观察模式时限制暂停，重新启用后尚未到期且未解除的限制恢复生效。即使触发请求已超过保留期，仍可在「事件处置」列表上方单独列出的限制中解除；必要的限制元数据和处置历史保留到该限制不再生效后按请求保留期清理。
+处置只在「事件处置」中进行：确认误报会解除生效中的限制，确认违规会保留限制，均可附加说明；「审查日志」只读，属于事件的记录可跳转到事件处置。处置状态与限制是否仍在生效分别展示；解除限制后请求仍按现行规则审查。关闭审查或切换为观察模式时限制暂停，重新启用后尚未到期且未解除的限制恢复生效。即使触发请求已超过保留期，仍可在「事件处置」列表上方单独列出的限制中解除；必要的限制元数据和处置历史保留到该限制不再生效后按请求保留期清理。
 
 配置字段见 [Prompt 审查 API](../docs/api.md#prompt-审查)，规则来源与许可见 [licenses/codex2api](../licenses/codex2api/codex2api-NOTICE)。
 
@@ -612,7 +617,9 @@ docker compose -f deploy/compose.yaml up -d --no-build --wait
 
 Linux amd64、arm64 的官方构建（Docker 或二进制）支持在管理端在线更新；源码构建会显示不支持的原因。
 
-流程：点「下载更新」→ 操作记录显示下载、校验、安装进度 → 提示"需要重启后生效" → 点「重启」后才切换到新版本。更新成功后旧文件保留为 `*.backup`，可以在管理端回滚。如果备份文件被替换或丢失，就不提供在线回滚，需要手动部署已核实的发行包。
+流程：点「更新并重启」并确认一次 → 窗口依次显示下载安装、重启服务、服务恢复的进度和操作记录 → 新实例确认版本后提示「刷新页面」，刷新即加载新版本界面。回滚同样只确认一次，完成后自动重启。没有开启自重启时，安装完成后停在「等待重启」并显示原因，需要手动重启服务。回滚和重启都绑定确认时的目标版本；等待期间目标变化须刷新并重新确认。
+
+更新成功后旧文件保留为 `*.backup`。在线回滚同时核对备份文件和受控更新记录的数据库迁移集：只有迁移集与当前运行版本一致的已验证备份才允许回滚；旧备份缺少迁移凭证、迁移集不同或文件被替换时，管理端会显示禁止回滚的原因。升级尚未重启时，仍可撤销到与当前运行文件完全一致的备份。回滚会交换文件和迁移凭证，未运行候选的迁移兼容性保持未知。数据库已经应用新迁移时，不要直接启动旧程序；需要恢复与旧程序匹配的数据库备份后再整体恢复发行文件。备份缺失或不可核实时，先核对数据库兼容性，再手动部署已核实的发行包。
 
 二进制部署需要在 `config.yaml` 中开启自重启：
 

@@ -18,11 +18,11 @@ impl PgPromptGuardStore {
         let mut tx = self.pool.begin().await.map_err(unavailable)?;
         let mut targets = Vec::new();
         for target in input.targets {
-            // 主动加入待办或直接完成核查无需核查的记录，只能选已终结的原始审查记录，后续被锁请求不能另造事件。
-            let row: Option<(String, String, String)> = sqlx::query_as("select guard_event_id, client_api_key_ref, protocol from prompt_guard_record_workflow where id=$1 and prompt_guard_summary is not null and prompt_guard_action <> 'disabled'
-                and (($2 <> 'reopen' and ($2 <> 'resolve' or guard_workflow->>'needsReview' = 'true'))
-                    or (outcome <> 'running' and guard_event_id=id and prompt_guard_summary->>'reasonCode' is distinct from 'prompt_guard_conversation_locked'))")
-                .bind(&target.request_id).bind(&input.action).fetch_optional(&mut *tx).await.map_err(unavailable)?;
+            // 只处置原始事件。观察模式的拟限制仍是独立记录，实际因限制被拦的后续请求不能代替原事件提交。
+            let row: Option<(String, String, String)> = sqlx::query_as("select guard_event_id, client_api_key_ref, protocol from prompt_guard_record_workflow
+                where id=$1 and guard_event_id=id and outcome <> 'running' and prompt_guard_summary is not null and prompt_guard_action <> 'disabled'
+                    and (prompt_guard_action <> 'block' or prompt_guard_summary->>'reasonCode' is distinct from 'prompt_guard_conversation_locked')")
+                .bind(&target.request_id).fetch_optional(&mut *tx).await.map_err(unavailable)?;
             let row = if let Some(row) = row {
                 row
             } else if matches!(input.action.as_str(), "keep" | "release") {
@@ -55,41 +55,44 @@ impl PgPromptGuardStore {
             MutationActor::AdminApiKey => "admin_api_key".to_owned(),
             MutationActor::System => "system".to_owned(),
         };
-        // 无需核查的原始事件可人工加入待办或直接完成核查；资格已在上方按原始事件校验。
-        let manual_entry = matches!(input.action.as_str(), "reopen" | "resolve");
         for ((event_id, key, protocol), target) in targets {
             sqlx::query("select id from model_requests where id=$1 for update")
                 .bind(&event_id)
                 .fetch_optional(&mut *tx)
                 .await
                 .map_err(unavailable)?;
+            // 锁内重新核对原始事件的处置资格。缺少限制详情时不能把实际有效的锁当作无限制。
             let workflow: Option<Value> = sqlx::query_scalar(
-                "select guard_workflow from prompt_guard_record_workflow where id=$1",
+                "select guard_workflow from prompt_guard_record_workflow
+                 where id=$1 and guard_needs_review
+                   and (not guard_restricted or guard_workflow #>> '{restriction,status}' = 'active')",
             )
             .bind(&event_id)
             .fetch_optional(&mut *tx)
             .await
             .map_err(unavailable)?;
-            let workflow = if workflow
-                .as_ref()
-                .is_some_and(|value| value["needsReview"] == true || manual_entry)
-            {
-                workflow.expect("checked review record")
+            let workflow = if let Some(workflow) = workflow {
+                workflow
             } else if matches!(input.action.as_str(), "keep" | "release") {
                 // 审查摘要可能未写入成功，已确认存在的有效锁仍必须可以人工解除。
-                sqlx::query_scalar("select jsonb_build_object('needsReview', true, 'revision', coalesce(d.revision,0), 'restriction', jsonb_build_object('status', case when l.expires_at>now() then 'active' else 'expired' end, 'lockId', l.id, 'revision', l.revision))
+                sqlx::query_scalar("select jsonb_build_object('needsReview', true, 'status', coalesce(d.status,'pending'), 'revision', coalesce(d.revision,0), 'restriction', jsonb_build_object('status', case when l.expires_at>now() then 'active' else 'expired' end, 'lockId', l.id, 'revision', l.revision))
                     from prompt_guard_locks l left join prompt_guard_dispositions d on d.request_id=l.request_id where l.id=$1 and l.request_id=$2")
                     .bind(target.lock_id).bind(&event_id).fetch_optional(&mut *tx).await.map_err(unavailable)?
                     .ok_or_else(|| AdminError::conflict("限制已变化，请刷新后核对"))?
             } else {
                 return Err(AdminError::conflict(
-                    "此记录无需人工核查或审查结果尚未写入，请刷新后核对",
+                    "此记录无需处置或审查结果尚未写入，请刷新后核对",
                 ));
             };
-            if (workflow["needsReview"] != true && !manual_entry)
-                || workflow["revision"].as_i64() != Some(target.revision)
-            {
-                return Err(AdminError::conflict("处理状态已变化，请刷新后核对"));
+            let valid_status = match input.action.as_str() {
+                "keep" | "resolve" => workflow["status"] == "pending",
+                "reopen" => workflow["status"] == "processed",
+                // 已保留的有效限制也允许直接解除，仍须核对下方的锁 ID 和版本。
+                "release" => true,
+                _ => false,
+            };
+            if !valid_status || workflow["revision"].as_i64() != Some(target.revision) {
+                return Err(AdminError::conflict("处置状态已变化，请刷新后核对"));
             }
             let active = workflow["restriction"]["status"] == "active";
             if matches!(input.action.as_str(), "keep" | "release") {

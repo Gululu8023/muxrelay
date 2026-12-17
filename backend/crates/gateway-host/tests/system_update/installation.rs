@@ -67,18 +67,110 @@ async fn rollback_after_restart_should_require_restart_even_for_a_lower_version(
     let status = restarted.update_status().await.expect("new process");
     assert!(!status.need_restart);
     assert_eq!(status.previous_version.as_deref(), Some("1.0.0"));
-    restarted.rollback().await.expect("rollback");
+    assert!(status.rollback_blocked_reason.is_none());
+    restarted.rollback("1.0.0".into()).await.expect("rollback");
     let status = restarted.update_status().await.expect("pending rollback");
     assert!(status.need_restart);
     assert_eq!(status.current_version.as_deref(), Some("1.0.0"));
-    assert!(
-        !fixture
-            .service(&server)
+    let reverted = fixture.service(&server);
+    let status = reverted.update_status().await.expect("rollback restarted");
+    assert!(!status.need_restart);
+    assert!(status.rollback_blocked_reason.is_none());
+    reverted
+        .rollback(TARGET_VERSION.into())
+        .await
+        .expect("swap back with matching migrations");
+    let status = reverted.update_status().await.expect("swapped back");
+    assert!(status.need_restart);
+    assert_eq!(status.current_version.as_deref(), Some(TARGET_VERSION));
+    assert_eq!(status.previous_version.as_deref(), Some("1.0.0"));
+}
+
+#[tokio::test]
+async fn rollback_after_restart_should_require_matching_migration_evidence() {
+    for (proof, reason) in [
+        (
+            serde_json::Value::Null,
+            "无法确认备份版本的数据库迁移兼容性，已禁止在线回滚",
+        ),
+        (
+            serde_json::json!("different-migration-set"),
+            "备份版本与当前数据库迁移不兼容，已禁止在线回滚",
+        ),
+    ] {
+        let server = MockServer::start().await;
+        let fixture = Fixture::new();
+        fixture
+            .mount_release(
+                &server,
+                TARGET_VERSION,
+                ArchiveKind::Safe,
+                ChecksumKind::Valid,
+            )
+            .await;
+        complete_update(&fixture.service(&server), TARGET_VERSION).await;
+        let mut state: serde_json::Value =
+            serde_json::from_slice(&fs::read(fixture.state()).unwrap()).unwrap();
+        state["previousMigrationSet"] = proof;
+        fs::write(fixture.state(), serde_json::to_vec(&state).unwrap()).unwrap();
+        let mut config = fixture.config(&format!("{}/repos", server.uri()));
+        config.version = TARGET_VERSION.into();
+        let restarted = ProcessSystemOperations::new(CancellationToken::new(), config);
+
+        let status = restarted
             .update_status()
             .await
-            .expect("rollback restarted")
-            .need_restart
+            .expect("backup remains visible");
+        assert_eq!(status.previous_version.as_deref(), Some("1.0.0"));
+        assert_eq!(status.rollback_blocked_reason.as_deref(), Some(reason));
+        let error = restarted
+            .rollback("1.0.0".into())
+            .await
+            .expect_err("unsafe rollback");
+        assert_eq!(error.kind(), SystemOperationErrorKind::Conflict);
+        assert_eq!(error.message(), reason);
+        assert_eq!(fs::read(fixture.executable()).unwrap(), b"new-binary");
+    }
+}
+
+#[tokio::test]
+async fn pending_update_can_be_undone_without_migration_evidence_but_unknown_candidate_cannot_be_restored()
+ {
+    let server = MockServer::start().await;
+    let fixture = Fixture::new();
+    fixture
+        .mount_release(
+            &server,
+            TARGET_VERSION,
+            ArchiveKind::Safe,
+            ChecksumKind::Valid,
+        )
+        .await;
+    let service = fixture.service(&server);
+    complete_update(&service, TARGET_VERSION).await;
+    let mut state: serde_json::Value =
+        serde_json::from_slice(&fs::read(fixture.state()).unwrap()).unwrap();
+    state
+        .as_object_mut()
+        .unwrap()
+        .remove("previousMigrationSet");
+    fs::write(fixture.state(), serde_json::to_vec(&state).unwrap()).unwrap();
+
+    service
+        .rollback("1.0.0".into())
+        .await
+        .expect("restore currently running files");
+    let status = service.update_status().await.expect("undone update");
+    assert!(!status.need_restart);
+    assert_eq!(status.current_version.as_deref(), Some("1.0.0"));
+    assert_eq!(status.previous_version.as_deref(), Some(TARGET_VERSION));
+    assert_eq!(status.operation.target_version.as_deref(), Some("1.0.0"));
+    assert_eq!(
+        status.rollback_blocked_reason.as_deref(),
+        Some("无法确认备份版本的数据库迁移兼容性，已禁止在线回滚")
     );
+    assert!(service.rollback(TARGET_VERSION.into()).await.is_err());
+    assert_eq!(fs::read(fixture.executable()).unwrap(), b"old-binary");
 }
 
 #[tokio::test]
@@ -129,7 +221,11 @@ async fn pending_update_should_revoke_rollback_when_backup_content_changes() {
         .expect("pending with invalid backup");
     assert!(status.need_restart);
     assert!(status.previous_version.is_none());
-    assert!(service.rollback().await.is_err());
+    assert_eq!(
+        status.rollback_blocked_reason.as_deref(),
+        Some("无法核实回滚备份的完整性，已禁止在线回滚")
+    );
+    assert!(service.rollback("1.0.0".into()).await.is_err());
     assert_eq!(
         fs::read(fixture.executable()).expect("binary"),
         b"new-binary"

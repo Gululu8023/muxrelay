@@ -26,6 +26,10 @@ struct PersistedState {
     #[serde(default)]
     previous_files: Option<ReleaseFiles>,
     #[serde(default)]
+    current_migration_set: Option<String>,
+    #[serde(default)]
+    previous_migration_set: Option<String>,
+    #[serde(default)]
     operation: PersistedOperation,
 }
 
@@ -327,12 +331,17 @@ pub(crate) fn finish(
                 state.current_version = version.clone();
                 state.previous_files = state.current_files.take();
                 state.current_files = files;
+                state.previous_migration_set = state.current_migration_set.take();
             }
             SystemOperationKind::Rollback => {
                 let current = state.current_version.take();
                 state.current_version = state.previous_version.take();
                 state.previous_version = current;
                 std::mem::swap(&mut state.current_files, &mut state.previous_files);
+                std::mem::swap(
+                    &mut state.current_migration_set,
+                    &mut state.previous_migration_set,
+                );
             }
             SystemOperationKind::Restart => {
                 state.operation.message = Some("服务重启已确认".to_owned());
@@ -442,6 +451,7 @@ pub(crate) fn read_status(
         need_restart,
         previous_version: state.previous_version,
         current_version: state.current_version,
+        rollback_blocked_reason: None,
         operation: SystemOperationState {
             operation_id: operation.operation_id,
             kind: operation.kind.map(Into::into),
@@ -453,6 +463,15 @@ pub(crate) fn read_status(
             finished_at: parse_time(operation.finished_at),
         },
     })
+}
+
+pub(crate) fn read_unverified_status(path: &Path) -> Result<SystemUpdateStatus, OperationError> {
+    let status = read_status(path, false)?;
+    // 安装终态不能携带未经核实的 needRestart=false；重启交接标记仍可按 running 轮询。
+    if status.operation.status != SystemOperationStatus::Running {
+        return Err(conflict("系统更新状态尚未核实，请稍后重试"));
+    }
+    Ok(status)
 }
 
 /// 调用方必须持有进程内锁及文件锁，避免将安装中间态当成手动部署
@@ -481,24 +500,47 @@ pub(crate) fn reconcile_installation(
         state.current_files = Some(installed);
         changed = true;
     }
+    let migration_set = ReleaseFiles::migration_set();
+    if !need_restart && state.current_migration_set.as_ref() != Some(&migration_set) {
+        // 只有运行过的文件能证明其迁移集；尚未启动的候选保持未知，不能推测兼容性。
+        state.current_migration_set = Some(migration_set.clone());
+        changed = true;
+    }
+    let backup = ReleaseFiles::backup(config).ok();
     if state.previous_version.is_some() || state.previous_files.is_some() {
-        let backup_valid = state.previous_files.as_ref().is_some_and(|expected| {
-            ReleaseFiles::backup(config)
-                .as_ref()
-                .is_ok_and(|actual| actual == expected)
-        });
+        let backup_valid = state
+            .previous_files
+            .as_ref()
+            .is_some_and(|expected| backup.as_ref() == Some(expected));
         if !backup_valid {
             // 无法证明旧备份完整时撤销回滚资格，不删除用户的备份文件
             state.previous_version = None;
             state.previous_files = None;
+            state.previous_migration_set = None;
             changed = true;
         }
     }
+    let rollback_blocked_reason = if !ReleaseFiles::backup_exists(config)? {
+        None
+    } else if state.previous_version.is_none() || state.previous_files.is_none() {
+        Some("无法核实回滚备份的完整性，已禁止在线回滚")
+    } else if backup.as_ref() == Some(running) {
+        // 升级未重启时撤销到当前运行文件不会引入旧迁移，即使旧状态尚无迁移凭证也安全。
+        None
+    } else {
+        match state.previous_migration_set.as_deref() {
+            Some(previous) if previous == migration_set => None,
+            Some(_) => Some("备份版本与当前数据库迁移不兼容，已禁止在线回滚"),
+            None => Some("无法确认备份版本的数据库迁移兼容性，已禁止在线回滚"),
+        }
+    };
     if changed {
         write_persisted(path, &state)?;
     }
     // 指纹证明磁盘仍是本进程安装的候选，回滚到旧版本也必须等待重启
-    read_status(path, need_restart)
+    let mut status = read_status(path, need_restart)?;
+    status.rollback_blocked_reason = rollback_blocked_reason.map(ToOwned::to_owned);
+    Ok(status)
 }
 
 fn stale_lock(path: &Path) -> Result<bool, OperationError> {

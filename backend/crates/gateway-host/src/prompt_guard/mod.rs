@@ -1,10 +1,9 @@
-//! 本地评分与独立语义复审；Claude 派生请求复用强制 veil 边界。
+//! 本地规则判定与会话锁检查，覆盖诊断不改变已取得的判定。
 
 mod control;
 mod envelope;
 mod feedback;
 mod normalize;
-mod projection;
 mod rules;
 
 #[cfg(test)]
@@ -15,25 +14,17 @@ use envelope::Envelope;
 use gateway_admin::ports::prompt_guard::PromptGuardStore;
 use gateway_admin::{model::prompt_guard::PromptGuardConfig, ports::store::SettingsStore};
 use gateway_core::{
-    engine::prompt_guard::{
-        Coverage, GuardAction, PromptGuard, PromptGuardAssessment, PromptGuardContext,
-        ReviewAssessment,
-    },
+    engine::prompt_guard::{GuardAction, PromptGuard, PromptGuardAssessment, PromptGuardContext},
     error::{ClientVisibleUpstreamResponse, ProviderDiagnostic, ProviderError, ProviderErrorKind},
     lifecycle::{CancellationToken, Deadline},
     operation::{Operation, OperationKind},
     upstream::UpstreamSendState,
 };
 use rules::{Classification, POLICY_VERSION, Rules, VERSION};
-use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeSet,
-    sync::{
-        Arc, RwLock,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Arc, RwLock},
     time::{Duration, Instant},
 };
 
@@ -41,12 +32,10 @@ pub struct HostPromptGuard {
     settings: Arc<dyn SettingsStore>,
     rules: Arc<Rules>,
     slots: Arc<tokio::sync::Semaphore>,
+    input_slots: Arc<tokio::sync::Semaphore>,
     veil: Arc<gateway_veil::Runtime>,
-    client: reqwest::Client,
     store: Option<Arc<dyn PromptGuardStore>>,
     rule_cache: RwLock<(i64, Arc<Rules>)>,
-    review_active: Arc<AtomicUsize>,
-    review_key_cursor: AtomicUsize,
 }
 impl std::fmt::Debug for HostPromptGuard {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -62,23 +51,15 @@ impl HostPromptGuard {
         settings: Arc<dyn SettingsStore>,
         veil: Arc<gateway_veil::Runtime>,
     ) -> Result<Self, &'static str> {
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(10))
-            .build()
-            .map_err(|_| "prompt_guard_client")?;
         let rules = Arc::new(Rules::new()?);
         Ok(Self {
             settings,
             rules: rules.clone(),
             slots: Arc::new(tokio::sync::Semaphore::new(32)),
+            input_slots: Arc::new(tokio::sync::Semaphore::new(32)),
             veil,
-            client,
             store: None,
             rule_cache: RwLock::new((0, rules)),
-            review_active: Arc::new(AtomicUsize::new(0)),
-            review_key_cursor: AtomicUsize::new(0),
         })
     }
     pub fn with_store(mut self, store: Arc<dyn PromptGuardStore>) -> Self {
@@ -90,11 +71,11 @@ impl HostPromptGuard {
         let store = self
             .store
             .as_ref()
-            .ok_or("prompt_guard_store_unavailable")?;
+            .ok_or("prompt_guard_rules_unavailable")?;
         let snapshot = store
             .rules()
             .await
-            .map_err(|_| "prompt_guard_store_unavailable")?;
+            .map_err(|_| "prompt_guard_rules_unavailable")?;
         {
             let cached = self.rule_cache.read().expect("prompt rules cache");
             if cached.0 == snapshot.revision {
@@ -106,13 +87,14 @@ impl HostPromptGuard {
             .slots
             .clone()
             .try_acquire_owned()
-            .map_err(|_| "prompt_guard_review_busy")?;
+            .map_err(|_| "prompt_guard_scan_busy")?;
         let rules = tokio::task::spawn_blocking(move || {
             let _slot = slot;
             Rules::with_custom(&snapshot.rules).map(Arc::new)
         })
         .await
-        .map_err(|_| "prompt_guard_unavailable")??;
+        .map_err(|_| "prompt_guard_rules_unavailable")?
+        .map_err(|_| "prompt_guard_rules_unavailable")?;
         let mut cached = self.rule_cache.write().expect("prompt rules cache");
         if cached.0 < revision {
             *cached = (revision, rules.clone());
@@ -127,26 +109,34 @@ impl HostPromptGuard {
     ) -> (PromptGuardAssessment, Option<[u8; 32]>, bool) {
         let started = Instant::now();
         let mut assessment = pending();
-        let result = async {
-            let config = self
-                .settings
-                .load_runtime_settings()
-                .await
-                .map_err(|_| "prompt_guard_unavailable")?
-                .values
-                .prompt_guard;
-            assessment.mode = config.mode.clone();
-            if !config.enabled {
-                assessment.action = GuardAction::Disabled;
-                assessment.would_action = GuardAction::Disabled;
-                assessment.coverage = Coverage::Incomplete;
-                return Ok((assessment.clone(), None, false));
-            }
-            // 首次进入审查先记录进度；重试须保留上次指纹，直到完成复用判断。
-            if context.state.snapshot().is_none() {
-                context.state.progress(assessment.clone());
-            }
-            let (rules_revision, rules) = self.active_rules().await?;
+        let Ok(settings) = self.settings.load_runtime_settings().await else {
+            tracing::warn!("prompt guard settings unavailable; allowing request");
+            // 保留一次接收上游结论的机会，缺少配置时不采集证据或建立限制。
+            context.state.set_feedback(Value::Null);
+            assessment.mode = "unknown".into();
+            assessment.action = GuardAction::Allow;
+            assessment.reason_code = Some("prompt_guard_settings_unavailable".into());
+            assessment.total_ms = elapsed(started);
+            return (assessment, None, false);
+        };
+        let config = settings.values.prompt_guard;
+        assessment.mode = config.mode.clone();
+        if !config.enabled {
+            context.state.take_feedback();
+            assessment.action = GuardAction::Disabled;
+            assessment.would_action = GuardAction::Disabled;
+            return (assessment, None, false);
+        }
+        if context.state.snapshot().is_none() {
+            context.state.progress(assessment.clone());
+        }
+        let rules = self.active_rules().await;
+        // 锁可在同一逻辑请求的两次尝试之间生效，启用锁时必须重新查询。
+        let mut fingerprint = None;
+        if !config.conversation_lock_enabled
+            && let Ok((revision, _)) = &rules
+            && let Ok(body) = operation.wire_body()
+        {
             let mut digest = Sha256::new();
             for fact in [
                 context.request_id,
@@ -155,367 +145,141 @@ impl HostPromptGuard {
                 POLICY_VERSION,
                 VERSION,
                 normalize::VERSION,
-                self.veil.rules_revision().unwrap_or("unavailable"),
             ] {
                 digest.update(fact.as_bytes());
                 digest.update([0]);
             }
-            digest.update(config.to_storage().to_string().as_bytes());
-            digest.update(rules_revision.to_le_bytes());
-            digest.update(
-                operation
-                    .wire_body()
-                    .map_err(|_| "prompt_guard_unsupported_content")?,
-            );
-            let fingerprint: [u8; 32] = digest.finalize().into();
-            if let Some(reused) = context.state.reuse(fingerprint) {
-                return Ok((reused, Some(fingerprint), true));
+            digest.update(serde_json::to_vec(&config).expect("prompt guard config"));
+            digest.update(revision.to_le_bytes());
+            digest.update(body);
+            let key = digest.finalize().into();
+            if let Some(reused) = context.state.reuse(key) {
+                return (reused, Some(key), true);
             }
-            context.state.progress(assessment.clone());
+            fingerprint = Some(key);
+        }
+        context.state.progress(assessment.clone());
+        let mut feedback = None;
+        let local = async {
+            // 锁范围和上游反馈只依赖原始输入，规则不可用或扫描槽位已满时也需独立提取。
+            let slots = self.input_slots.clone();
+            // 启用限制时必须先取得查锁范围。在请求原有时限内等候提取，避免把本地繁忙误报成限制服务故障。
+            let slot = if config.conversation_lock_enabled {
+                slots
+                    .acquire_owned()
+                    .await
+                    .map_err(|_| "prompt_guard_scan_unavailable")?
+            } else {
+                slots
+                    .try_acquire_owned()
+                    .map_err(|_| "prompt_guard_scan_busy")?
+            };
+            let input = operation.clone();
+            let input_config = config.clone();
+            let (mut envelope, prepared) = tokio::task::spawn_blocking(move || {
+                let _slot = slot;
+                let envelope =
+                    Envelope::extract(&input).map_err(|_| "prompt_guard_unsupported_content")?;
+                let prepared = Self::prepare_feedback(&input, &envelope, &input_config);
+                Ok::<_, &'static str>((envelope, prepared))
+            })
+            .await
+            .map_err(|_| "prompt_guard_scan_unavailable")??;
+            match prepared {
+                Ok(value) => feedback = Some(value),
+                Err(code) => tracing::warn!(code, "prompt guard feedback unavailable"),
+            }
+
+            let (revision, rules) = rules?;
             let slot = self
                 .slots
                 .clone()
                 .try_acquire_owned()
-                .map_err(|_| "prompt_guard_review_busy")?;
-            let input = operation.clone();
+                .map_err(|_| "prompt_guard_scan_busy")?;
             let local_config = config.clone();
-            // 本地扫描覆盖全部分析文本，32K 只约束派生复审材料；取消不提前释放阻塞槽位。
-            let (envelope, classification, _slot) = tokio::task::spawn_blocking(move || {
-                let mut envelope =
-                    Envelope::extract(&input).map_err(|_| "prompt_guard_unsupported_content")?;
+            // 覆盖不足只记录诊断，仍按可见原文和成功展开的视图判定。
+            let mut result = tokio::task::spawn_blocking(move || {
+                let _slot = slot;
                 let classification = rules.classify(&mut envelope, &local_config);
-                Ok::<_, &'static str>((envelope, classification, slot))
+                local_decision(&classification, &local_config)
             })
             .await
-            .map_err(|_| "prompt_guard_unavailable")??;
-            let mut classification = classification;
-            assessment = local_decision(&classification, &config);
-            let local_blocked = assessment.action == GuardAction::Block;
-            assessment.rules_version = format!("{VERSION}:{rules_revision}");
-            assessment.mode = config.mode.clone();
-            assessment.local_ms = elapsed(started);
-            context.state.progress(assessment.clone());
-            if envelope.unclassified {
-                return Err("prompt_guard_unsupported_content");
+            .map_err(|_| "prompt_guard_scan_unavailable")?;
+            result.rules_version = format!("{VERSION}:{revision}");
+            Ok::<_, &'static str>(result)
+        }
+        .await;
+        match local {
+            Ok(result) => assessment = result,
+            Err(code) => {
+                tracing::warn!(code, "prompt guard local check unavailable");
+                assessment.action = GuardAction::Allow;
+                assessment.would_action = GuardAction::Unavailable;
+                assessment.reason_code = Some(code.into());
+                fingerprint = None;
             }
-            let feedback = self.prepare_feedback(operation, &envelope, &config)?;
-            let locked = config.conversation_lock_enabled
-                && self
-                    .store
-                    .as_ref()
-                    .ok_or("prompt_guard_store_unavailable")?
-                    .is_locked(
+        }
+        assessment.local_ms = elapsed(started);
+        if config.mode == "observe" {
+            assessment.action = GuardAction::Allow;
+        }
+        let mut lock_event = None;
+        if config.conversation_lock_enabled {
+            context.state.progress(assessment.clone());
+            let result = match (&self.store, &feedback) {
+                (Some(store), Some(feedback)) => store
+                    .lock_event_id(
                         context.client_key_id,
                         operation.protocol(),
                         &feedback.lock_scopes,
                     )
                     .await
-                    .map_err(|_| "prompt_guard_store_unavailable")?;
-            context.state.set_feedback(
-                serde_json::to_value(&feedback).map_err(|_| "prompt_guard_unavailable")?,
-            );
-            if locked {
-                // 观察模式只保留拟处置，不占用事件请求 ID，后续上游拒绝仍须写入证据。
-                if config.mode == "enforce" {
-                    self.record_local_incident(context, &feedback, true).await?;
-                }
-                assessment.action = GuardAction::Block;
-                assessment.terminal = true;
-                assessment.reason_code = Some("prompt_guard_conversation_locked".into());
-            } else if !assessment.terminal
-                && config.review_enabled
-                && (config.scope == "all" || !classification.categories.is_empty())
-            {
-                if config.scope == "all" {
-                    classification.categories = Rules::execution_categories();
-                }
-                let local_action = assessment.action;
-                if let Err(code) = self
-                    .review(
-                        &config,
-                        &envelope,
-                        &classification,
-                        operation.protocol() == "anthropic",
-                        context.request_id,
-                        &mut assessment,
-                    )
-                    .await
-                {
-                    if let Some(review) = &mut assessment.review {
-                        review.result = code.into();
-                    }
-                    if local_action != GuardAction::Block {
-                        assessment.reason_code = Some(code.into());
-                    }
-                    // 失败放行只作用于外部复审，不能抹掉独立的本地阻断或告警。
-                    assessment.action =
-                        if config.review_fail_closed && local_action != GuardAction::Block {
-                            if code == "prompt_guard_review_input_too_large" {
-                                assessment.coverage = Coverage::Incomplete;
-                                GuardAction::CoverageError
-                            } else {
-                                GuardAction::Unavailable
-                            }
-                        } else {
-                            local_action
-                        };
-                }
-            }
-            assessment.would_action = assessment.action;
-            // 只把有本地证据且最终实际拦截的请求升级为会话限制，模型判定或复审故障不单独写锁。
-            if !locked
-                && local_blocked
-                && assessment.action == GuardAction::Block
-                && config.mode == "enforce"
-            {
-                self.record_local_incident(context, &feedback, false)
-                    .await?;
-            }
-            if config.mode == "observe" {
-                assessment.action = GuardAction::Allow;
-            }
-            assessment.total_ms = elapsed(started);
-            Ok((assessment.clone(), Some(fingerprint), false))
-        }
-        .await;
-        match result {
-            Ok(result) => result,
-            Err(code) => {
-                assessment.reason_code = Some(code.into());
-                assessment.would_action = if matches!(
-                    code,
-                    "prompt_guard_unsupported_content" | "prompt_guard_review_input_too_large"
-                ) {
-                    assessment.coverage = Coverage::Incomplete;
-                    GuardAction::CoverageError
-                } else {
-                    GuardAction::Unavailable
-                };
-                assessment.action = if assessment.mode == "observe" {
-                    GuardAction::Allow
-                } else {
-                    assessment.would_action
-                };
-                assessment.total_ms = elapsed(started);
-                (assessment, None, false)
-            }
-        }
-    }
-
-    async fn review(
-        &self,
-        config: &PromptGuardConfig,
-        envelope: &Envelope,
-        classification: &Classification,
-        claude: bool,
-        request_id: &str,
-        assessment: &mut PromptGuardAssessment,
-    ) -> Result<(), &'static str> {
-        if !config.ready() {
-            return Err("prompt_guard_not_configured");
-        }
-        let projection = if config.review_request_mode == "moderations" {
-            projection::moderation(envelope, &config.review_model)
-        } else {
-            projection::build(
-                envelope,
-                classification,
-                &config.review_model,
-                config.max_text_chars as usize,
-            )?
-        };
-        let mut payload = projection.payload;
-        let mut review = ReviewAssessment {
-            result: "pending".into(),
-            confidence_bps: None,
-            threshold_bps: config.confidence_threshold_bps,
-            evaluated_categories: Vec::new(),
-            input_chars: 0,
-            selected_blocks: projection.selected_blocks,
-            omitted_blocks: projection.omitted_blocks,
-            omitted_chars: projection.omitted_chars,
-            projection: "current_turn_with_context".into(),
-            redacted: false,
-            request_mode: config.review_request_mode.clone(),
-            category_scores: Default::default(),
-        };
-        if config.review_request_mode == "moderations" {
-            // Moderations 没有来源语义合同，不能把系统/历史/工具材料当作用户输入评分。
-            if review.selected_blocks == 0 {
-                return Ok(());
-            }
-            review.projection = "current_user_only".into();
-        }
-        if claude {
-            // 复审仅使用派生空间，认证在脱敏之后注入；不恢复或存储自由文本理由。
-            payload = self
-                .veil
-                .session(gateway_veil::Scope::Review(request_id))
-                .map_err(|_| "prompt_guard_veil_unavailable")?
-                .redact(payload)
-                .await
-                .map_err(|_| "prompt_guard_veil_unavailable")?;
-            review.redacted = true;
-        }
-        review.input_chars = payload.to_string().chars().count() as u32;
-        assessment.review = Some(review);
-        if assessment
-            .review
-            .as_ref()
-            .expect("review initialized")
-            .input_chars
-            > config.max_text_chars
-        {
-            return Err("prompt_guard_review_input_too_large");
-        }
-        if claude {
-            self.veil
-                .ensure_ready()
-                .map_err(|_| "prompt_guard_veil_unavailable")?;
-        }
-        let value = self.review_request(config, &payload).await?;
-        if config.review_request_mode == "moderations" {
-            let results = value["results"]
-                .as_array()
-                .filter(|values| values.len() == 1)
-                .ok_or("prompt_guard_invalid_response")?;
-            let scores = results[0]["category_scores"]
-                .as_object()
-                .ok_or("prompt_guard_invalid_response")?;
-            let review = assessment.review.as_mut().expect("review initialized");
-            let mut flagged = false;
-            let mut maximum = 0;
-            let mut selected_flagged = false;
-            for (category, threshold) in &config.moderation_thresholds {
-                let score = scores
-                    .get(category)
-                    .and_then(Value::as_f64)
-                    .filter(|value| value.is_finite() && (0.0..=1.0).contains(value))
-                    .ok_or("prompt_guard_invalid_response")?;
-                let bps = (score * 10000.0).round() as u32;
-                let exceeds = score >= f64::from(*threshold) / 10000.0;
-                if exceeds && !selected_flagged || exceeds == selected_flagged && bps > maximum {
-                    maximum = bps;
-                    review.threshold_bps = *threshold;
-                    selected_flagged = exceeds;
-                }
-                flagged |= exceeds;
-                review.category_scores.insert(category.clone(), bps);
-            }
-            review.result = "judged".into();
-            review.confidence_bps = Some(maximum);
-            review.evaluated_categories = config.moderation_thresholds.keys().cloned().collect();
-            assessment.action = if assessment.terminal || flagged {
-                GuardAction::Block
-            } else {
-                GuardAction::Allow
+                    .ok(),
+                _ => None,
             };
-            assessment.reason_code =
-                (assessment.action == GuardAction::Block).then(|| "prompt_guard_blocked".into());
-            return Ok(());
-        }
-        let choices = value["choices"]
-            .as_array()
-            .filter(|choices| choices.len() == 1)
-            .ok_or("prompt_guard_invalid_response")?;
-        let choice = &choices[0];
-        if choice["finish_reason"] != "stop"
-            || choice["message"]["refusal"]
-                .as_str()
-                .is_some_and(|value| !value.is_empty())
-            || choice["message"]
-                .get("tool_calls")
-                .is_some_and(|value| !value.is_null())
-        {
-            return Err("prompt_guard_invalid_response");
-        }
-        let decision: ReviewDecision = serde_json::from_str(
-            choice["message"]["content"]
-                .as_str()
-                .ok_or("prompt_guard_invalid_response")?,
-        )
-        .map_err(|_| "prompt_guard_invalid_response")?;
-        let evaluated: BTreeSet<_> = decision.evaluated_categories.iter().cloned().collect();
-        if decision.policy_version != POLICY_VERSION
-            || evaluated != classification.categories
-            || decision.reason.len() > 8192
-            || !matches!(decision.result.as_str(), "judged" | "inconclusive")
-        {
-            return Err("prompt_guard_invalid_response");
-        }
-        let review = assessment.review.as_mut().expect("review initialized");
-        review.result = decision.result.clone();
-        review.evaluated_categories = decision.evaluated_categories;
-        if decision.result == "inconclusive" {
-            return Err("prompt_guard_review_inconclusive");
-        }
-        let confidence = decision
-            .confidence
-            .filter(|value| value.is_finite() && (0.0..=1.0).contains(value))
-            .ok_or("prompt_guard_invalid_response")?;
-        review.confidence_bps = Some((confidence * 10000.0).round() as u32);
-        assessment.action = if assessment.terminal
-            || confidence >= f64::from(config.confidence_threshold_bps) / 10000.0
-        {
-            GuardAction::Block
-        } else {
-            GuardAction::Allow
-        };
-        assessment.reason_code =
-            (assessment.action == GuardAction::Block).then(|| "prompt_guard_blocked".into());
-        Ok(())
-    }
-
-    async fn review_request(
-        &self,
-        config: &PromptGuardConfig,
-        payload: &Value,
-    ) -> Result<Value, &'static str> {
-        self.review_active
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |active| {
-                (active < config.review_max_concurrent as usize).then_some(active + 1)
-            })
-            .map_err(|_| "prompt_guard_review_busy")?;
-        let _slot = ReviewSlot(self.review_active.clone());
-        let keys = config.api_keys();
-        if !config.ready() {
-            return Err("prompt_guard_not_configured");
-        }
-        let key = keys[self.review_key_cursor.fetch_add(1, Ordering::Relaxed) % keys.len()];
-        let mut response = self
-            .client
-            .post(&config.review_url)
-            .bearer_auth(key)
-            .timeout(Duration::from_secs(u64::from(config.timeout_seconds)))
-            .json(payload)
-            .send()
-            .await
-            .map_err(|_| "prompt_guard_unavailable")?;
-        if response.status().as_u16() == 413 {
-            return Err("prompt_guard_review_input_too_large");
-        }
-        if !response.status().is_success() {
-            return Err("prompt_guard_unavailable");
-        }
-        let mut body = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|_| "prompt_guard_unavailable")?
-        {
-            if chunk.len() > (64usize * 1024).saturating_sub(body.len()) {
-                return Err("prompt_guard_invalid_response");
+            match result {
+                Some(Some(event_id)) => {
+                    lock_event = Some(event_id);
+                    assessment.terminal = true;
+                    assessment.would_action = GuardAction::Block;
+                    assessment.reason_code = Some("prompt_guard_conversation_locked".into());
+                    if config.mode == "enforce" {
+                        assessment.action = GuardAction::Block;
+                    }
+                }
+                Some(None) => {}
+                None => {
+                    tracing::warn!("prompt guard conversation lock check unavailable");
+                    if assessment.would_action != GuardAction::Block {
+                        assessment.would_action = GuardAction::Unavailable;
+                        assessment.reason_code = Some("prompt_guard_lock_unavailable".into());
+                        if config.mode == "enforce" {
+                            assessment.action = GuardAction::Unavailable;
+                        }
+                    }
+                }
             }
-            body.extend_from_slice(&chunk);
         }
-        serde_json::from_slice(&body).map_err(|_| "prompt_guard_invalid_response")
-    }
-}
-
-struct ReviewSlot(Arc<AtomicUsize>);
-impl Drop for ReviewSlot {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
+        if assessment.action == GuardAction::Block {
+            // 事件写入只能补充处置记录，不能将已经确定的拦截改写为基础设施故障。
+            context.state.progress(assessment.clone());
+            if let Some(feedback) = feedback
+                && let Err(code) = self
+                    .record_local_incident(context, &feedback, lock_event.as_deref())
+                    .await
+            {
+                tracing::warn!(code, "prompt guard incident write failed");
+            }
+        } else if assessment.action != GuardAction::Unavailable {
+            // Option::None 序列化为 null，表示仅记录上游结果。停用或回调已消费时则没有反馈项。
+            let value = serde_json::to_value(feedback).unwrap_or_else(|_| {
+                tracing::warn!("prompt guard feedback serialization failed");
+                Value::Null
+            });
+            context.state.set_feedback(value);
+        }
+        assessment.total_ms = elapsed(started);
+        (assessment, fingerprint, false)
     }
 }
 
@@ -540,16 +304,6 @@ fn local_decision(
         assessment.reason_code = Some("prompt_guard_blocked".into());
     }
     assessment
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ReviewDecision {
-    result: String,
-    policy_version: String,
-    evaluated_categories: Vec<String>,
-    confidence: Option<f64>,
-    reason: String,
 }
 
 #[async_trait]
@@ -587,20 +341,23 @@ impl PromptGuard for HostPromptGuard {
                     return Err(ProviderError::new(kind, UpstreamSendState::NotSent)
                         .with_retry_prohibited());
                 };
-                assessment.action = GuardAction::Cancelled;
-                assessment.would_action = GuardAction::Cancelled;
-                assessment.reason_code = Some(
-                    if kind == ProviderErrorKind::Timeout {
-                        "prompt_guard_deadline"
-                    } else {
-                        "prompt_guard_cancelled"
-                    }
-                    .into(),
-                );
-                context.state.record(assessment, None);
-                return Err(
-                    ProviderError::new(kind, UpstreamSendState::NotSent).with_retry_prohibited()
-                );
+                if assessment.action != GuardAction::Block {
+                    assessment.action = GuardAction::Cancelled;
+                    assessment.would_action = GuardAction::Cancelled;
+                    assessment.reason_code = Some(
+                        if kind == ProviderErrorKind::Timeout {
+                            "prompt_guard_deadline"
+                        } else {
+                            "prompt_guard_cancelled"
+                        }
+                        .into(),
+                    );
+                    context.state.record(assessment, None);
+                    return Err(ProviderError::new(kind, UpstreamSendState::NotSent)
+                        .with_retry_prohibited());
+                }
+                // 等待锁或事件存储时超时，不撤销已经确认的强制拦截。
+                (assessment, None, false)
             }
         };
         if !reused && assessment.action != GuardAction::Disabled {
@@ -616,7 +373,7 @@ impl PromptGuard for HostPromptGuard {
                 Err(reject(
                     operation,
                     code,
-                    if matches!(action, GuardAction::Block | GuardAction::CoverageError) {
+                    if action == GuardAction::Block {
                         400
                     } else {
                         503
@@ -662,7 +419,7 @@ fn reject(operation: &Operation, code: &str, status: u16) -> ProviderError {
         ProviderDiagnostic::new(code.to_owned()).with_classification(
             "prompt_guard",
             if status == 503 {
-                "review_unavailable"
+                "lock_unavailable"
             } else {
                 "rejected"
             },

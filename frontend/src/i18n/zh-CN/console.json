@@ -77,18 +77,21 @@
       "settledItem": "最新值与本次修改一致，无需提交",
       "verify": "操作结果待确认，请关闭弹窗并核对列表中的最新状态，再决定是否重试",
       "verifyConflict": "配置版本已变更，冲突项未提交，请关闭弹窗并核对最新配置",
-      "done": "处理完成",
-      "partial": "处理结束，部分项目未完成，详见下方",
+      "progress": "已处理 {done} / {total}",
+      "finished": "已完成",
+      "filterAll": "全部 {count}",
+      "filterAttention": "需处理 {count}",
+      "filterLabel": "结果筛选",
+      "noAttention": "没有需要处理的项",
       "sections": {
         "review": "待核对",
         "resumable": "待继续提交",
         "notRun": "未执行",
-        "closed": "已结束",
-        "pending": "处理中",
-        "success": "已成功"
+        "closed": "已结束"
       },
       "states": {
         "pending": "处理中",
+        "waiting": "等待中",
         "success": "成功",
         "failed": "失败",
         "conflict": "版本冲突",
@@ -311,21 +314,19 @@
       "online": "在线",
       "offline": "离线",
       "current": "当前版本",
-      "latest": "通道最新",
+      "latest": "最新版本",
       "channel": "发布通道",
-      "build": "构建",
-      "deployment": "部署",
+      "build": "构建类型",
+      "deployment": "部署方式",
       "notes": "发布说明",
       "release": "查看发行页",
-      "update": "下载更新",
+      "update": "更新并重启",
       "rollback": "回滚",
       "restart": "重启",
       "needRestart": "需要重启后生效",
-      "operation": "操作状态",
-      "confirmUpdate": "确认更新到 {version}？",
-      "confirmRollback": "确认回滚到保留的上一版本 {version}？",
-      "confirmRestart": "确认重启服务？现有连接可能中断。",
-      "accepted": "操作已受理，正在核对结果",
+      "confirmUpdate": "将更新到 {version}，安装完成后自动重启服务，重启期间请求会中断",
+      "confirmRollback": "将回滚到 {version} 并自动重启服务，重启期间请求会中断",
+      "confirmRestart": "将重启服务以启用已安装的 {version}，重启期间请求会中断",
       "checkUnknown": "操作结果待确认，请核对服务端状态，不要重复提交",
       "idle": "空闲",
       "running": "执行中",
@@ -337,6 +338,28 @@
       "acknowledge": "已核对服务端状态",
       "checking": "正在检查",
       "latestStatus": "已是最新版本",
+      "checkFailed": "无法检查更新",
+      "checkFailedShort": "检查失败",
+      "unsupportedShort": "不支持在线更新",
+      "needCheck": "需要核对",
+      "installedTitle": "{version} 已安装，等待重启",
+      "installedHint": "重启服务后生效",
+      "checkedAt": "上次检查 {time}",
+      "notesTitle": "{version} 发布说明",
+      "stepInstall": "下载安装 {version}",
+      "stepRollback": "回滚到 {version}",
+      "stepInstalled": "{version} 已安装",
+      "stepRestart": "重启服务",
+      "stepRecover": "服务恢复",
+      "failedUpdate": "更新失败，请核对服务端状态",
+      "failedRollback": "回滚失败，请核对服务端状态",
+      "failedRestart": "重启失败，请检查服务状态",
+      "mismatch": "无法确认服务已运行已确认的 {target}（当前版本：{current}），请核对服务端状态",
+      "targetChanged": "确认期间目标版本或更新通道已变化，请重新检查并确认新目标",
+      "doneUpdate": "已更新到 {version}，刷新页面以加载新版本界面",
+      "doneRollback": "已回滚到 {version}，刷新页面以加载对应版本界面",
+      "doneRestart": "服务已重启，当前版本 {version}，刷新页面以加载对应版本界面",
+      "reload": "刷新页面",
       "vb891334052": "检查版本、查看发布说明并执行在线更新"
     },
     "group": {
@@ -459,7 +482,7 @@
       "create": "创建密钥",
       "edit": "编辑密钥",
       "use": "使用密钥",
-      "reset": "重置限额用量",
+      "reset": "重置限额",
       "allAccounts": "全部账号",
       "groupAccounts": "指定分组",
       "never": "从未使用",
@@ -490,12 +513,15 @@
       "system": "系统",
       "wsHint": "需要上游支持 Responses WebSocket",
       "wsCodexOnly": "仅 Codex 生效",
+      "codexLogin": "登录时输入密钥",
+      "codexLoginHint": "开启后，配置文件不含密钥。请在 Codex 登录时选择 API Key，输入当前密钥。若已登录，请确认使用的是本网关的密钥。关闭后，完整密钥会写入配置文件，无需登录，请勿分享该文件。",
+      "codexLoginCopyHint": "复制的配置不含密钥，导入时会单独传递密钥",
       "maskedHint": "预览中密钥已遮挡，复制与导入使用完整密钥",
       "copySecret": "复制完整密钥",
       "copyConfig": "复制配置",
       "importClient": "导入到客户端管理器",
       "importOpened": "已发起客户端导入",
-      "copyFailed": "复制失败，请检查剪贴板权限。",
+      "copyFailed": "无法写入剪贴板，请检查浏览器权限或改用 HTTPS 访问",
       "created": "密钥已创建",
       "createdHint": "可以在“使用密钥”中再次读取完整密钥。",
       "sections": "密钥设置分区",
@@ -538,7 +564,7 @@
       "profile": {
         "provider": "身份平台",
         "custom": "自定义",
-        "follow": "跟随客户端请求",
+        "follow": "跟随客户端",
         "codexFollowHint": "使用请求中的原生 Codex 身份。身份信息缺失或冲突时拒绝请求。",
         "agentRequired": "请输入完整的单行 User-Agent，限 1–4096 个可见 ASCII 字符，首尾不能留空格。",
         "companionRequired": "该前缀需要配套的 originator 和 codexVersion。请使用带有这两个字段的已有配置，或输入原生 Codex User-Agent。",
@@ -802,7 +828,7 @@
         "rate_limit": "当前请求受到限流或并发限制。请稍后再试。",
         "invalid_request": "请求参数、模型或能力不受支持。请调整客户端请求。",
         "timeout": "请求超时。检查已返回的内容，反复出现时请联系管理员。",
-        "unavailable": "请求未成功。请将请求 ID 和发生时间提供给管理员核查。"
+        "unavailable": "请求未成功，请将请求 ID 和发生时间提供给管理员核实"
       }
     },
     "client": {
@@ -892,6 +918,7 @@
       "credentials": "凭据输入",
       "startAuthorization": "生成授权链接",
       "openAuthorization": "打开授权页面",
+      "openLink": "打开",
       "expires": "过期时间",
       "callback": "回调地址或授权码",
       "settings": "应用账号设置",
@@ -910,9 +937,13 @@
       "subscriptionExpiresAt": "订阅到期时间",
       "subscriptionObservedAt": "最近成功观测：{time}",
       "forecastHint": "预测由服务端基于真实窗口观测推算，不代表上游承诺的可用额度",
+      "forecastHintIncomplete": "预测由服务端基于真实窗口观测推算，不代表上游承诺的可用额度，本次样本较少或用量／费用观测不完整",
+      "forecastUsed": "周额度已用",
+      "forecastMonthlyTotal": "预计月总量",
+      "forecastMonthlyUsed": "月额度已用",
+      "forecastBasis": "观测于 {observed} · {reset} 重置（约 {remaining}）",
       "weekly": "每周",
       "monthly": "每月",
-      "forecastIncomplete": "样本较少或用量／费用观测不完整",
       "creditsHint": "使用重置卡会消耗上游权益，请确认所选卡后执行，结果待确认时使用同一兑换标识核对",
       "creditPending": "重置结果待核对",
       "creditPendingHint": "该操作可能已消耗权益，当前账号已暂停新的重置请求，请先到官方用量页核对库存与额度",
@@ -1220,8 +1251,7 @@
       "ve9424b9cfe": "选择此卡",
       "va264e840d4": "确认使用重置卡？",
       "v079638758a": "该平台目前只支持查询重置卡，请前往官方页面手动使用",
-      "ve9bf2c2fea": "周期",
-      "v31cd9d92a1": "预计总量",
+      "v31cd9d92a1": "预计周总量",
       "v69798fa8e7": "等价费用",
       "v96f2cb4f04": "确认使用",
       "v63fa2ab918": "窗口上限",
@@ -1683,11 +1713,12 @@
     },
     "guard": {
       "health": {
-        "title": "审查健康需要关注",
+        "title": "运行告警",
         "items": {
-          "unavailable": "次审查不可用",
-          "coverage": "次覆盖不足",
-          "review": "次复审失败",
+          "scan": "次规则检查未完成",
+          "unavailable": "次因审查无法完成而拒绝",
+          "coverage": "次因部分内容未能检查而拒绝",
+          "review": "次历史模型复审失败",
           "missing": "条缺少审查摘要"
         }
       },
@@ -1714,19 +1745,19 @@
           "steps": {
             "observe": {
               "title": "观察模式",
-              "body": "运行模式选观察模式，命中只记录拟处置并放行"
+              "body": "运行模式选观察模式，命中只记录预计结果并放行"
             },
             "review": {
               "title": "看记录",
-              "body": "在审查日志核对实际处置与拟处置。标为「无需核查」的原始请求可直接完成核查，也可填写理由加入待办，稍后跟进。"
+              "body": "在审查日志核对实际结果与预计结果，观察模式不会生成待处置事件，误伤时在命中规则中直接停用对应规则"
             },
             "tune": {
               "title": "调规则",
-              "body": "在规则管理查看各规则近 24 小时的命中情况，停用误伤的规则；审查详情里也可以直接停用命中的规则"
+              "body": "在规则管理查看各规则近 24 小时的命中情况，调整误伤的规则"
             },
             "enforce": {
               "title": "强制模式",
-              "body": "切到强制模式，再按需开启模型复审和重复请求限制"
+              "body": "切换到强制模式后，本地拦截和上游策略拒绝会进入事件处置，按需启用会话限制"
             }
           },
           "note": "观察模式下 Claude 的隐私脱敏仍强制执行，不会被绕过"
@@ -1741,15 +1772,11 @@
             },
             "score": {
               "title": "本地规则评分",
-              "body": "只有当前用户文本进入决策，系统、历史和工具内容只形成审计分"
+              "body": "仅当前用户文本中参与决策的规则计入风险评分，各类别单独计分，取最高分"
             },
             "action": {
-              "title": "处置",
-              "body": "普通命中按「命中处置」告警或拦截；严格规则达到阈值后直接终止，不再调用模型复审"
-            },
-            "review": {
-              "title": "模型复审（可选）",
-              "body": "按复审范围发送候选内容，复审失败时按「复审失败时拒绝请求」处理"
+              "title": "执行",
+              "body": "强制模式下按命中动作告警或拦截，启用严格终止后任一类别的严格分达标即拦截"
             },
             "finish": {
               "title": "放行或拒绝，写入记录",
@@ -1757,79 +1784,67 @@
             }
           }
         },
-        "local": {
-          "title": "本地判定",
-          "intro": "按规则对当前用户文本评分并处置，是内容审查的基础",
+        "runtime": {
+          "title": "运行设置",
+          "intro": "总开关和运行模式同时决定本地判定与拒绝反馈是否生效",
           "items": {
+            "enabled": {
+              "title": "启用审查",
+              "body": "关闭后不做本地判定，也不建立限制、不采集样本，Claude 的隐私脱敏仍独立执行"
+            },
             "mode": {
               "title": "运行模式",
-              "body": "强制模式按命中处置请求；观察模式记录拟处置但一律放行，不会建立新的限制"
-            },
-            "action": {
-              "title": "命中处置与决策阈值",
-              "body": "决策阈值默认 50，命中处置可选告警并放行或拦截。纯信号和仅观察类规则不推高决策分"
-            },
-            "strict": {
-              "title": "严格规则终止",
-              "body": "默认开启。严格分独立累计，阈值默认 90 且不低于决策阈值；达到后直接终止，不调用模型复审"
+              "body": "强制模式按命中动作处理请求，观察模式只记录预计结果并放行，不生成待处置事件，也不建立或执行会话限制"
             }
           }
         },
-        "review": {
-          "title": "模型复审",
-          "intro": "默认关闭，关闭后仍执行本地判定",
+        "local": {
+          "title": "本地判定",
+          "intro": "按规则对当前用户文本评分并决定告警或拦截，是内容审查的基础",
           "items": {
-            "scope": {
-              "title": "复审范围",
-              "body": "本地命中只复审本地规则命中的请求，全部请求则每个请求都复审。已有限制和严格规则终止优先于复审"
+            "action": {
+              "title": "命中动作与风险判定阈值",
+              "body": "最高类别分达到阈值后按配置告警放行或拦截，默认阈值为 50，仅信号和仅观察规则不计入风险评分"
             },
-            "format": {
-              "title": "接口格式",
-              "body": "Chat Completions 携带来源标记，Moderations 只评估当前用户文本。地址须是 HTTPS 或本机 HTTP，不跟随重定向"
-            },
-            "fail": {
-              "title": "复审失败时拒绝请求",
-              "body": "开启时复审故障会拒绝请求；关闭时放行，但不会撤销已有的本地拦截"
-            },
-            "privacy": {
-              "title": "隐私提示",
-              "body": "Codex 的候选内容会原样发送到你配置的复审节点，Claude 的内容先经脱敏再发送。复审节点须独立于托管的 OAuth 账号池"
+            "strict": {
+              "title": "严格规则终止",
+              "body": "默认开启，同一类别内的严格规则单独累计，强制模式下达到严格阈值即拦截，不受命中动作影响，阈值默认 90 且不能低于风险判定阈值"
             }
           }
         },
         "feedback": {
           "title": "拒绝反馈",
-          "intro": "上游因策略拒绝后，用重复请求限制阻止重复提交，用拒绝样本沉淀新规则",
+          "intro": "强制模式下本地规则实际拦截，以及上游明确策略拒绝，都会自动进入待处置列表，会话限制只决定是否额外限制后续请求",
           "items": {
             "terminal": {
               "title": "明确的策略拒绝是终态",
-              "body": "上游返回 cyber_policy 或 content_policy_violation 时不换号重放，也不算账号故障，概览和审查日志可单独查看。超时、429、额度和认证问题仍按原有调度处理"
+              "body": "上游返回 cyber_policy 或 content_policy_violation 时不换号重放，也不算账号故障，超时、429、额度和认证问题仍按原有调度处理"
             },
             "lock": {
-              "title": "重复请求限制",
-              "body": "按 Client Key、协议和会话隔离，并限制当前文本指纹。没有会话身份时只限制同一请求重放，不扩大为整个 Key；观察模式不建立新限制。可在事件处置中人工解除；触发记录已过保留期的限制会单独列在列表上方，仍可解除"
+              "title": "会话限制",
+              "body": "默认关闭，仅在强制模式下生效，默认时长 24 小时，按密钥和协议隔离，本地拦截后同一会话的后续请求都会被拒绝，上游策略拒绝还会拒绝相同文本，后续受限请求归入原始事件，可在事件处置中确认误报并解除"
             },
             "refusal": {
               "title": "模型拒答",
-              "body": "模型自身的拒绝照常交付给客户端，只作为学习反馈来源记录，不建立限制"
+              "body": "原生拒答在审查日志中显示为上游拒绝，照常交付客户端，不会自动生成待处置事件或建立限制"
             },
             "evidence": {
               "title": "拒绝样本",
-              "body": "开启后上游拒绝时收集脱敏样本，供在规则管理中生成规则草稿。只有完整的样本可以调用规则生成模型；复审接口为 Moderations 时需另配规则生成模型"
+              "body": "开启后收集上游策略拒绝和原生拒答的脱敏样本，可在全部候选记录中查看样本并手工起草规则"
             }
           }
         },
         "learning": {
           "title": "候选规则与发布",
-          "intro": "在规则管理页上方审核待审核的规则草稿；模型不能直接发布规则",
+          "intro": "在规则管理中手工起草或查看已有草稿，人工审核并发布后生效",
           "steps": {
             "evidence": {
               "title": "上游拒绝",
-              "body": "记录脱敏样本"
+              "body": "按配置收集脱敏样本"
             },
             "draft": {
-              "title": "生成草稿",
-              "body": "手工编写或由模型生成"
+              "title": "手工起草",
+              "body": "对照样本填写匹配条件、类别和权重"
             },
             "audit": {
               "title": "人工审核",
@@ -1840,41 +1855,53 @@
               "body": "Codex 与 Claude 共用"
             }
           },
-          "note": "已发布规则修改匹配内容要先停用，名称和说明可以直接修改。最多同时启用 256 条自定义规则，已发布规则不会随样本过期而撤销。同样本出现次数不代表独立违规事件数；来源协议只说明证据来自哪里，发布的规则仍由 Codex 与 Claude 共用。只有已形成规则草稿的候选会出现在待审核列表，仅有证据的候选可在全部候选记录中查看。"
+          "note": "已发布规则修改匹配内容要先停用，名称和说明可以直接修改 · 最多同时启用 256 条自定义规则，已发布规则不会随样本过期而撤销 · 同样本出现次数不代表独立违规次数，来源协议只说明证据来源，发布后的规则由 Codex 与 Claude 共用 · 只有已起草规则的候选会进入待审核列表，仅有样本的候选在全部候选记录中查看并起草"
         },
         "reading": {
           "title": "四个页面各做什么",
           "records": {
             "title": "审查日志",
-            "body": "每行展示请求的处置、原因与所属事件。日志只保存判定摘要，无法单凭摘要判断误报。已结束且执行过审查的原始请求若无需核查，可在详情中直接完成核查或填写理由加入待办。勾选同页记录可批量完成核查，所选记录均无需核查时也可批量加入待办。"
+            "body": "按审查结果和原因查找请求，日志只读，仅保存判定摘要，属于事件的记录可前往事件处置"
           },
           "overview": {
             "title": "概览",
-            "body": "查看近 24 小时统计、趋势和审查健康。密钥统计列出近 30 天风险最高的 10 个密钥，数字可下钻到对应审查日志；不会自动封禁密钥。"
+            "body": "查看近 24 小时的统计、趋势和运行告警，按已拦截或上游拒绝查看审查日志，密钥统计展示近 30 天风险最高的 10 个密钥"
           },
           "events": {
             "title": "事件处置",
-            "body": "可按核查和限制状态筛选。没有有效限制的待办可批量完成核查。仍有有效限制时须逐条填写理由，选择保留或解除，暂停执行的未到期限制也适用。后续受限请求只能回到原始事件处置。已处理事件可填写理由重新打开，保留历史，限制状态不变。普通告警、观察命中、拒答和审查故障不会自动成为待办。"
+            "body": "按处置状态和限制状态筛选事件 · 确认误报会解除有效限制，确认违规会保留限制 · 后续请求在原始事件中处置，已处置事件可填写说明重新处置 · 稍后处理保留待处置状态 · 从日志或概览进入时，办结或关闭后返回原页面 · 在待处置列表中办结后自动查看下一条"
           },
           "rules": {
             "title": "规则管理",
-            "body": "管理共享的内置与自定义规则，并查看近 24 小时命中情况。待审核的候选规则显示在规则目录上方；规则测试从工具栏打开，不保存样例，也不调用外部复审。配置由各页共用，使用说明从页头打开。"
+            "body": "管理共享的内置与自定义规则，查看近 24 小时命中情况，手工起草、审核和发布规则，规则测试使用已保存的本地配置，不保存样例"
           }
         },
         "coverage": {
           "title": "覆盖范围与隐私",
-          "text": "「仅文本」表示已审查可读文本，图片、二进制、签名历史和加密推理内容不在识别范围内。无法归类可执行内容时记为覆盖不足。强制模式会拒绝该请求，观察模式记录拟处置并放行。覆盖不足本身不能证明请求违规。记录和拒绝样本随请求记录保留期清理，已发布规则不受影响。密钥、草稿和原始提示词不写入浏览器本地存储。"
+          "text": "文字检查不包含图片、二进制、签名历史和加密推理内容，部分内容未能检查或解码不完整本身不触发告警或拦截，已检查内容仍按规则判定，已启用的会话限制仍有效，本地检查服务繁忙或失败时放行并记录运行告警，历史记录保留当时的实际审查结果，样本随请求记录过期，已发布规则不受影响，密钥、草稿和原始提示词不写入浏览器本地存储"
         },
         "faq": {
           "title": "常见问题",
           "items": {
+            "zeroScore": {
+              "title": "命中了规则，为什么实际计分是 0",
+              "body": "只有当前用户文本中参与决策的命中才计分，命中历史上下文、工具输出或系统指令只记录不计分，仅信号规则、防御性语境以及缺少明确操作意图的部分类别也不计分"
+            },
+            "coverage": {
+              "title": "部分内容未能检查，会被拦截吗",
+              "body": "不会，未能检查或解码不完整只记录在审查情况中，已检查的内容仍按规则判定"
+            },
+            "lockOff": {
+              "title": "没开会话限制，被拦截的请求去哪里处置",
+              "body": "强制模式下本地拦截仍会进入事件处置，只是不额外限制同一会话的后续请求"
+            },
             "missing": {
               "title": "记录显示缺失摘要，是放行了吗",
-              "body": "不能这样推断。摘要是尽力写入的，关闭审查或写入失败都会缺失，缺失摘要不代表审查通过"
+              "body": "不能这样推断，摘要是尽力写入的，关闭审查或写入失败都会缺失，缺失摘要不代表审查通过"
             },
             "redaction": {
               "title": "关闭内容审查后 Claude 还会脱敏吗",
-              "body": "会。关闭审查只停止本地判定和拒绝反馈，Claude 的强制脱敏独立执行"
+              "body": "会，关闭审查只停止本地判定和拒绝反馈，Claude 的强制脱敏独立执行"
             }
           }
         }
@@ -1892,97 +1919,63 @@
       },
       "config": "审查配置",
       "configHint": "独立保存配置；失败时保留草稿，版本冲突需核对",
-      "configGroups": "配置分组",
       "groups": {
         "local": "本地判定",
-        "review": "模型复审",
-        "lock": "重复请求限制",
+        "lock": "会话限制",
         "learning": "拒绝样本",
-        "feedback": "拒绝反馈"
+        "feedback": "拒绝反馈", "runtime": "运行设置"
       },
       "unsaved": "有未保存的审查草稿，确定离开吗？",
-      "reconcileHint": "复审密钥只显示数量，数量相同也无法判断密钥是否一致。保留后将提交本次修改，合并导致复审地址变化时需重新指定密钥操作。",
-      "currentKeyCount": "最新复审密钥数量 {count}",
-      "pendingKeyCount": "提交后数量 {count}",
-      "keyUrlChanged": "复审地址已更改。请为新地址重新输入密钥，或关闭复审并清除已保存的密钥。",
-      "keyDiscarded": "复审地址已更改，已取消原地址的密钥操作。请核对地址后重新选择。",
       "candidateStatusChanged": "候选状态已变化，当前状态不允许保存这些修改，请核对差异后采用最新版本",
       "matchConflictHint": "匹配条件、类别、权重和标志按整组保留，保留后将直接提交本次修改，共覆盖 {count} 项多方修改",
       "range": "范围 {min}–{max}，必须为整数",
-      "strictThresholdError": "严格阈值不能低于决策阈值",
-      "percentError": "百分比必须为 0.01–100，最多两位小数",
-      "reviewRequired": "启用复审时请填写地址、模型和至少一个密钥",
-      "keyLimit": "最多 64 个密钥，总输入不超过 64 KiB",
+      "strictThresholdError": "严格阈值不能低于风险判定阈值",
       "fields": {
         "enabled": "启用审查",
         "mode": "运行模式",
-        "localAction": "本地命中处置",
-        "threshold": "决策阈值",
+        "localAction": "本地命中动作",
+        "threshold": "风险判定阈值",
         "strictThreshold": "严格规则终止阈值",
         "strictTerminalEnabled": "启用严格规则终止",
-        "reviewEnabled": "启用模型复审",
-        "reviewFailClosed": "复审失败时拒绝请求",
-        "reviewMaxConcurrent": "复审并发上限",
-        "reviewRequestMode": "复审接口格式",
-        "scope": "复审范围",
-        "reviewUrl": "复审地址",
-        "reviewModel": "复审模型",
-        "reviewApiKey": "复审密钥池",
-        "timeoutSeconds": "复审超时（秒）",
-        "confidenceThresholdBps": "置信度阈值",
-        "maxTextChars": "最大复审字符数",
-        "conversationLockEnabled": "启用重复请求限制",
+        "disabledRules": "已停用规则",
+        "conversationLockEnabled": "启用会话限制",
         "conversationLockTtlHours": "限制有效期（小时）",
-        "learningEnabled": "收集拒绝样本",
-        "learningModel": "规则生成模型"
+        "learningEnabled": "收集拒绝样本"
       },
       "mode": {
         "observe": "观察模式",
-        "enforce": "强制模式"
+        "enforce": "强制模式",
+        "unknown": "未知"
       },
-      "modeHint": "观察模式记录拟处置并放行；强制模式执行策略",
+      "modeHint": "观察模式记录预计结果并放行，强制模式执行策略",
       "action": {
         "allow": "放行",
         "warn": "告警放行",
         "block": "拦截",
+        "upstream_rejected": "上游拒绝",
         "disabled": "未启用",
         "unavailable": "审查不可用",
-        "coverage_error": "覆盖不足",
+        "coverage_error": "检查不完整，已拒绝",
+        "scan_failure": "规则检查未完成",
+        "triggered": "已触发审查",
         "cancelled": "已取消",
         "missing": "未记录",
-        "review_failure": "复审失败"
+        "review_failure": "历史模型复审失败"
       },
-      "reviewHint": "使用配置的模型复审，请求中选取的文本会发送到复审地址",
-      "scope": {
-        "local_candidates": "本地命中",
-        "all": "全部请求"
-      },
-      "urlHint": "需要 HTTPS，回环地址可用 HTTP；不允许 URL 凭据、查询参数或片段",
-      "keyHint": "只写不读；多个 Key 以逗号、分号或空白分隔，保存时整池替换",
-      "keyState": {
-        "clear": "将清除",
-        "replace": "将替换",
-        "keep": "保留现有"
-      },
-      "keyCount": "{count} 个密钥",
-      "clearKeys": "清除已保存的复审密钥",
-      "failClosedHint": "开启时复审失败会拒绝请求，关闭时沿用本地判定，观察模式只记录结果",
-      "moderationThresholds": "Moderations 分类阈值",
-      "configure": "配置",
-      "lockHint": "上游策略拒绝后限制同一会话的重复请求，不影响该密钥的其他会话",
-      "learningHint": "收集脱敏样本；模型只能生成草稿，需人工发布",
+      "lockHint": "强制模式下拦截后限制同一会话，默认关闭",
+      "learningHint": "收集脱敏样本供人工起草和审核规则",
       "key": "密钥",
       "model": "模型",
       "platform": "平台",
       "time": "时间",
       "requestId": "请求 ID",
-      "wouldAction": "拟处置",
-      "score": "决策得分",
-      "coverageLabel": "覆盖度",
+      "wouldAction": "预计结果",
+      "score": "风险评分",
+      "coverageLabel": "审查情况",
       "coverage": {
-        "complete": "完整",
-        "text_only": "仅文本",
-        "incomplete": "不完整"
+        "complete": "已完成审查",
+        "text_only": "已检查文字内容",
+        "incomplete": "部分内容未能检查"
       },
       "localMs": "本地耗时",
       "totalMs": "总耗时",
@@ -1992,14 +1985,13 @@
         "ruleId": "规则 ID",
         "category": "类别",
         "origin": "来源",
-        "weight": "原始权重",
-        "effectiveWeight": "有效权重"
+        "weight": "规则权重",
+        "effectiveWeight": "实际计分"
       },
       "hits": "命中规则",
       "omittedHits": "省略 {count} 条命中",
-      "noReview": "本次未执行模型复审",
-      "missingHint": "未记录审查结果，不能推断为允许或未启用",
-      "observedHint": "拟处置：{action}",
+      "missingHint": "未记录审查结果，无法确认是否放行或停用",
+      "observedHint": "预计结果为{action}",
       "upstreamPolicy": "上游策略拒绝",
       "lockApplied": "已建立限制",
       "lockNotApplied": "未建立限制",
@@ -2013,7 +2005,7 @@
         "policyVersion": "策略版本",
         "reviewResult": "复审结果代码"
       },
-      "allActions": "全部处置",
+      "allActions": "全部审查结果",
       "allModes": "全部模式",
       "allOrigins": "全部来源",
       "originLabel": "内容来源",
@@ -2039,11 +2031,11 @@
       "minScore": "最低分",
       "maxScore": "最高分",
       "applyFilters": "查询",
-      "disposition": "处置",
+      "disposition": "审查结果",
       "noRecords": "没有符合条件的记录",
       "metrics": {
         "total": "审查范围请求",
-        "blocked": "拦截",
+        "blocked": "已拦截",
         "warned": "告警",
         "observedHits": "观察命中",
         "upstreamRejected": "上游拒绝"
@@ -2060,23 +2052,22 @@
       "missingCount": "结果待确认：{count} 条",
       "protection": "防护状态",
       "retention": "请求记录保留期：{days} 天；0 表示长期保留",
-      "reviewUnavailable": "模型复审配置尚未就绪",
       "evaluate": "规则试运行",
-      "evaluateHint": "使用已保存的本地规则，不保存样例，也不调用模型复审",
+      "evaluateHint": "按已保存的本地规则评估，不保存样例",
       "run": "评估",
       "categories": "命中类别",
       "categoriesHint": "按根请求去重，统计整个查询范围",
       "loading": "正在读取",
       "noHits": "暂无命中",
-      "hourly": "处置趋势",
-      "hourlyHint": "整个查询范围内的实际处置；未记录不会计为放行",
+      "hourly": "审查结果趋势",
+      "hourlyHint": "整个查询范围内的实际审查结果，未记录不计为放行",
       "recent": "最近触发",
-      "recentHint": "最近 5 条被处置、拟处置或上游拒绝的请求",
+      "recentHint": "最近 5 条被拦截、告警、观察模式下命中或上游拒绝的请求",
       "recentColumns": {
         "startedAt": "时间",
         "key": "密钥",
         "model": "模型",
-        "action": "处置"
+        "action": "审查结果"
       },
       "averageLocal": "平均本地耗时",
       "averageReview": "平均复审耗时",
@@ -2099,7 +2090,7 @@
       },
       "profileHints": {
         "requests": "近 30 天经过审查的请求数",
-        "rule_blocked": "被本地规则或复审拦截的请求，不含被既有限制拦下的后续请求",
+        "rule_blocked": "由本地规则或历史模型复审拦截的请求，不含已有限制拦截的后续请求",
         "restriction_blocked": "因既有限制被拦截的后续请求",
         "warned": "告警后放行的请求",
         "policy_rejections": "上游返回 cyber_policy 或 content_policy_violation 的请求",
@@ -2110,7 +2101,7 @@
       "ruleLogs": "查看该规则的审查日志",
       "backToRules": "返回规则管理",
       "pendingCandidates": "待审核候选规则 {count} 项",
-      "pendingCandidatesHint": "由上游拒绝样本生成、尚未发布的规则草稿",
+      "pendingCandidatesHint": "已保存、尚未发布的规则草稿",
       "allCandidates": "全部候选记录",
       "lockColumns": {
         "protocol": "协议",
@@ -2120,11 +2111,10 @@
       "noProfiles": "暂无风险画像",
       "saveDraftFirst": "请先保存或撤销修改再执行状态操作",
       "publishConfirm": "确认发布已保存的规则？发布后将用于后续请求审查",
-      "generateConfirm": "将脱敏样本发送到已配置的规则生成模型生成规则草稿，确认继续？",
       "operationConfirmed": "操作已完成",
       "editMetadata": "编辑名称与说明",
       "reviewCandidate": "复核候选",
-      "candidateHint": "模型只生成草稿，必须人工审核并发布；已发布规则只允许直接修改名称与说明",
+      "candidateHint": "手工起草、审核并发布规则，已发布规则只允许直接修改名称与说明",
       "candidateState": {
         "pending": "待审核",
         "published": "已发布",
@@ -2152,7 +2142,6 @@
       "rationale": "规则理由",
       "saveCandidate": "保存草稿",
       "saveRuleMetadata": "保存修改",
-      "generate": "生成规则草稿",
       "publish": "审核并发布",
       "dismiss": "忽略候选",
       "disableRule": "停用规则",
@@ -2167,6 +2156,13 @@
       },
       "allStates": "全部状态",
       "evidenceOnly": "待形成规则草稿",
+      "candidateSections": { "basic": "基本信息", "match": "匹配条件", "decision": "判定", "extra": "附加条件" },
+      "draftRule": "起草规则",
+      "noSampleManual": "手工规则，没有样本",
+      "noDraftHint": "还没有规则草稿，起草后可保存和审核发布",
+      "localActionHint": "风险评分达到阈值后执行",
+      "feedbackHint": "关闭会话限制后，本地规则拦截和上游策略拒绝仍自动进入待处置列表",
+      "ruleFlagHints": { "strict": "命中计入严格分，同类严格分达到严格阈值即拦截", "signalOnly": "只记录命中，不计入风险评分" },
       "candidateSource": {
         "manual": "手工规则",
         "upstream_refusal": "上游拒答",
@@ -2239,39 +2235,33 @@
       "v1ce7d54572": "用已保存的配置评估一段文本，不保存、不请求上游",
       "v570ea553d3": "测试文本",
       "vb0f0cb67c3": "未保存的规则草稿不参与；试试包含「入侵」「勒索」「token」的文本",
-      "veaad0dfcd1": "强制模式下将",
-      "v2488930c4f": "决策分",
-      "v4ce4c98eb2": "覆盖",
       "vafdf9f6481": "没有命中规则",
       "v4de355ed0a": "最近 24 小时各类别的命中次数",
-      "vfb63809438": "最近 24 小时每小时的处置分布",
-      "v84c13753a7": "近 24 小时处置分布",
+      "vfb63809438": "最近 24 小时每小时的审查结果分布",
+      "v84c13753a7": "近 24 小时审查结果分布",
       "v77764a60e3": "{value0} 拦截 {value1} · 告警 {value2} · 放行 {value3}",
-      "va92116f8d0": "最近 5 条被拦截、告警或拟处置的请求",
       "v692bf9768a": "未命中任何类别",
-      "v0c544fef08": "拟",
       "v654955ab03": "本地判定平均",
       "v6744b4c6a9": "已关闭",
       "va5d9b148b7": "严格规则终止 ",
       "v02d64268ef": "严格规则终止已关闭",
-      "va63c8b459b": "仍执行本地判定",
-      "vb9314a8f11": "上游拒绝后不建立新限制",
+      "vb9314a8f11": "未启用自动限制",
       "vc3648a9001": "收集脱敏样本供人工审核",
       "v635146483b": "平台 / 模型",
       "vabab465b2a": "· 权重",
       "v948c5c16d8": "审核",
       "vdb8db05304": "查看",
       "v6312acc1a2": "没有候选规则",
-      "v7478b86a65": "系统从上游拒绝与原生拒绝中归纳出新模式后，会出现在这里",
+      "v7478b86a65": "可手工起草规则，或开启收集拒绝样本后查看上游拒绝记录",
       "v8e63412d7e": "规则草稿",
       "v567ff46bcb": "来源 / 协议",
       "v4f8770e69f": "规则内容",
-      "vea5a704d05": "生成理由",
+      "vea5a704d05": "规则理由",
       "vb5e3420313": "样本（已脱敏）",
       "v6af921b1bd": "调整筛选条件，或扩大保留期内的查询范围",
-      "vbd272008ee": "审查未能覆盖全部必需内容，强制模式下会拒绝请求。覆盖不足本身不能证明请求违规。",
-      "v11e3f6b3fb": "审查服务不可用，该请求没有评估结论，不能推断为放行",
-      "v1c95bd5df8": "模型复审",
+      "vbd272008ee": "网关按请求当时的策略拒绝了本次请求，部分内容未能检查，无法据此判定违规",
+      "v11e3f6b3fb": "审查无法完成，网关已拒绝请求，未判定内容违规",
+      "v1c95bd5df8": "历史模型复审",
       "vd6b4fa901e": "协议 / 模型",
       "va384adb595": "拒绝码",
       "v478252ed16": "严格规则终止已关闭，「严格」属性的规则暂时不会独立终止请求",
@@ -2281,52 +2271,22 @@
       "vde907d10df": "普通",
       "v5b106073e5": "调整搜索词或来源筛选再试",
       "v4726205c1d": "修改后保存才会生效，保存失败或版本冲突时草稿会保留",
-      "v39eae64cfc": "开",
-      "v5d0ae622f6": "关",
-      "ve1e99329f5": "关闭后停止本地判定与上游拒绝反馈；Claude 的隐私脱敏仍独立执行",
-      "v919be86fa8": "观察模式只记录拟处置并放行，不会拦截任何请求",
+      "ve1e99329f5": "关闭后不做本地判定，也不建立限制、不采集样本，Claude 的隐私脱敏仍独立执行",
+      "v919be86fa8": "观察模式只记录预计结果并放行，不拦截也不执行限制",
       "vcec3312ddf": "先用观察模式评估误伤，再切换到强制模式",
-      "v94869cb540": "命中处置",
+      "v94869cb540": "命中动作",
       "v8ed524612f": "告警并放行",
       "vcc5c38e363": "1 到 1000，默认 50",
       "v1fa597eb85": "严格规则",
-      "vcd03660f2b": "严格规则独立达到阈值时直接终止，不再调用模型复审",
-      "v2574baaeeb": "不低于决策阈值，默认 90",
+      "vcd03660f2b": "强制模式下，任一类别的严格分达到阈值即拦截，不受命中动作影响",
+      "v2574baaeeb": "不低于风险判定阈值，默认 90",
       "v620a7ba114": "启用严格规则终止后生效",
-      "v566322dc34": "使用独立的复审节点与密钥池，不占用受保护的账号池",
-      "vc19a51e622": "开启后下列字段必填",
-      "vdc6b8ca001": "未启用，仍然执行本地判定",
-      "v13675a46f3": "本地命中请求",
-      "v77ff204272": "接口格式",
-      "vfcd42b189c": "需要 HTTPS，回环地址允许 HTTP；会外发被复审的文本",
-      "v96f67b1c6d": "仅用于保存，不会显示已保存的密钥，多个密钥用逗号、分号或空白分隔，保存时整组替换",
-      "v214f49053d": "留空保留已保存的密钥",
-      "v44cf8ef365": "粘贴密钥",
-      "v915e0a0219": "密钥状态",
-      "v3a116815bc": "个",
-      "vce1a8af929": "撤销清除",
-      "va44ab14f93": "清除已保存的密钥",
-      "v3b5e5025a2": "复审失败时拦截",
-      "v7bc475ac5c": "开启时复审失败会拒绝请求，关闭时沿用本地判定，观察模式只记录结果",
-      "va42c8d6a89": "高级参数",
-      "v5b84171145": "Moderations 格式使用 13 个固定分类的阈值，分类由服务端固定",
-      "vda8d65aacb": "1 到 64",
-      "v91b1accfe1": "复审超时",
-      "v64bf22306d": "1 到 60 秒",
-      "vda7512fd67": "复审输入上限",
-      "v9766e548ee": "Unicode 字符数，1 到 262144",
-      "v62a979dc3d": "拦截置信度",
-      "v62f500bec0": "0.01 到 100，默认 70",
-      "v85ecaa1353": "仅 Chat Completions 格式生效",
-      "v7a78c7b9fe": "上游因策略拒绝后，限制同一会话重复提交被拒绝的文本，观察模式只记录结果",
-      "v567ddbef1c": "关闭后，上游策略拒绝不再建立新的限制",
+      "v7a78c7b9fe": "默认关闭，仅强制模式生效，本地拦截后同一会话的后续请求都会被拒绝，上游策略拒绝还会拒绝相同文本，原生拒答不触发限制",
+      "v567ddbef1c": "关闭后暂停执行现有限制，不建立新限制",
       "v3252ee16b3": "限制时长",
-      "vbae9cf0407": "1 到 720 小时，默认 168",
-      "va98c750283": "模型只产生规则草稿，不会直接发布",
+      "vbae9cf0407": "1 到 720 小时，默认 24",
       "v8891ea4fff": "收集拒绝样本",
-      "v5c91f24dfd": "上游拒绝时收集脱敏后的样本，供管理员在候选规则中生成规则草稿",
-      "v9ed53f0589": "Moderations 格式下，用它从样本归纳规则草稿",
-      "v4b47e6480f": "仅复审接口为 Moderations 时需要",
+      "v5c91f24dfd": "收集上游策略拒绝和原生拒答的脱敏样本，可在全部候选记录中查看",
       "v17656d30f5": "有配置需要修正",
       "v2fb2610a09": "有未保存修改",
       "vaf5d747ce3": "没有修改"
@@ -2758,7 +2718,7 @@
         "outbound_proxy": "代理",
         "account_group": "分组",
         "prompt_guard_candidate": "审查规则",
-        "prompt_guard_lock": "重复请求限制",
+        "prompt_guard_lock": "会话限制",
         "prompt_guard_record": "审查记录",
         "runtime_settings": "系统设置",
         "codex_privacy": "Codex 隐私脱敏",
@@ -2804,7 +2764,7 @@
           "rule_saved": "保存审查规则",
           "rule_transition": "变更规则状态",
           "lock_released": "解除限制",
-          "record_processed": "人工核查"
+          "record_processed": "人工处置"
         },
         "admin_api_key": {
           "replace": "更换管理密钥",
@@ -3447,6 +3407,7 @@
     "running": "测试中",
     "previousRecord": "上一条",
     "nextRecord": "下一条",
+    "recordUnavailable": "所选记录已不在当前列表中，请重试或关闭详情",
     "tasks": {
       "progress": "{complete}/{total} · 失败 {failed} · 未知 {unknown} · 未执行 {skipped}",
       "v4c46c90439": "后台任务",

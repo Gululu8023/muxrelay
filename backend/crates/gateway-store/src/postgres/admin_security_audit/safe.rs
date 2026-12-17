@@ -51,10 +51,6 @@ fn fields(entity: &str) -> (&'static str, &'static [(&'static str, &'static str)
                 ("prompt_guard_mode", "prompt_guard_json->'mode'"),
                 ("prompt_guard_threshold", "prompt_guard_json->'threshold'"),
                 (
-                    "prompt_guard_review_enabled",
-                    "prompt_guard_json->'reviewEnabled'",
-                ),
-                (
                     "prompt_guard_learning_enabled",
                     "prompt_guard_json->'learningEnabled'",
                 ),

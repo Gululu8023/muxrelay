@@ -93,7 +93,14 @@ impl TestSystemUpdate for ProcessSystemOperations {
 async fn wait_for_update(service: &ProcessSystemOperations) -> SystemUpdateStatus {
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let status = service.update_status().await.expect("update status");
+            let status = match service.update_status().await {
+                Ok(status) => status,
+                Err(error) if error.kind() == SystemOperationErrorKind::Conflict => {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                    continue;
+                }
+                Err(error) => panic!("update status: {error}"),
+            };
             if status.operation.status != SystemOperationStatus::Running {
                 assert!(status.operation.finished_at.is_some(), "terminal timestamp");
                 return status;

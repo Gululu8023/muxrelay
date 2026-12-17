@@ -7,7 +7,7 @@ import type { TableColumn } from '@/ui'
 import { getGuardRecords, getGuardRecordPage, getGuardLocks, getGuardProfiles } from '@/api/modules/guard'
 import { useRemoteData } from '@/composables/useRemoteData'
 import { formatDate, formatNumber, t } from '@/i18n'
-import { actionLabel, actionTone, useGuardState, guardCategoryLabel, restrictionPaused } from './state'
+import { actionLabel, guardOutcome, guardResultFilter, useGuardState, guardCategoryLabel, guardScanFailed, locateGuardSource, restrictionPaused } from './state'
 import StatusText from '@/domain/shared/StatusText.vue'
 import CardRow from '@/patterns/CardRow.vue'
 import GuardRecordDialog from './GuardRecordDialog.vue'
@@ -15,29 +15,27 @@ import AttentionBar from '@/domain/dashboard/AttentionBar.vue'
 import type { AttentionItem } from '@/domain/dashboard/AttentionBar.vue'
 import ProviderMark from '@/domain/shared/ProviderMark.vue'
 import { fmtRelative, fmtClock } from '@/utils/format'
-const emit = defineEmits<{ config: [group?: 'local' | 'review' | 'lock' | 'learning'] }>()
+const emit = defineEmits<{ config: [group?: 'local' | 'lock' | 'learning'] }>()
 const state = useGuardState(), settings = state.data
 const router = useRouter()
 // 概览上的入口都是下钻：push 进入列表，浏览器后退回到概览。
-function showPending() { void router.push({ path: '/guard', query: { tab: 'events', processingStatus: 'pending' } }) }
 function showRestrictions() { void router.push({ path: '/guard', query: { tab: 'events', restriction: 'active' } }) }
-function showTriggered() { void router.push({ path: '/guard', query: { tab: 'records', action: 'triggered', start: data.value?.range.start, end: data.value?.range.end } }) }
+function showRecords(action: 'block' | 'upstream_rejected' | 'triggered') { void router.push({ path: '/guard', query: { tab: 'records', ...guardResultFilter(action), start: data.value?.range.start, end: data.value?.range.end } }) }
 function showKey(key: string, action?: string) { void router.push({ path: '/guard', query: { tab: 'records', clientKeyId: key, action } }) }
-function showProfile(key: string, protocol: string, action?: string) { if (data.value) void router.push({ path: '/guard', query: { tab: 'records', clientKeyId: key, protocol, action, ...data.value.profileRange } }) }
+function showProfile(key: string, protocol: string, action?: string) { if (data.value) void router.push({ path: '/guard', query: { tab: 'records', clientKeyId: key, protocol, ...guardResultFilter(action), ...data.value.profileRange } }) }
 const { data, loading, error } = useRemoteData(async signal => {
   // 所有卡片共用同一平台范围和请求时间锚点，图表不从最近几条记录推算。
   const query = state.query.value, options = { signal, silent: true }
-  const [summary, recent, pending, locks, profiles] = await Promise.all([
+  const [summary, recent, locks, profiles] = await Promise.all([
     getGuardRecords({ ...query, page: 1, pageSize: 1, includeCharts: true }, options),
     getGuardRecordPage({ ...query, page: 1, pageSize: 5, action: 'triggered' }, options),
-    getGuardRecordPage({ ...query, page: 1, pageSize: 1, eventsOnly: true, processingStatus: 'pending' }, options),
     getGuardLocks({ page: 1, pageSize: 1, protocol: query.protocol }, options),
     // 密钥统计固定展示风险最高的前 10 个，概览只负责发现问题，不分页。
     getGuardProfiles({ page: 1, pageSize: 10, protocol: query.protocol }, options),
   ])
   // 数字下钻沿用服务端统计快照的 30 天窗口；Key 名链接仍只限定 Key，不修改全局平台范围。
   const profileRange = { start: new Date(Date.parse(profiles.observedAt) - profiles.windowDays * 86400000).toISOString(), end: profiles.observedAt }
-  return { summary, recent, pending: pending.total, restrictions: locks.total, profiles: profiles.items, range: query, profileRange }
+  return { summary, recent, restrictions: locks.total, profiles: profiles.items, range: query, profileRange }
 }, { cache: 'guard.overview', key: () => state.query.value.protocol })
 // 审查健康与仪表盘“需要处理”同一形式：只在有异常时出现，每项是带筛选的下钻链接（RouterLink 默认 push）。
 const health = computed<AttentionItem[]>(() => {
@@ -45,6 +43,7 @@ const health = computed<AttentionItem[]>(() => {
   if (!summary) return []
   const to = (action: string) => ({ path: '/guard', query: { tab: 'records', action, start: data.value?.range.start, end: data.value?.range.end } })
   return [
+    { key: 'scan', label: t('console.guard.health.items.scan'), count: summary.scanFailures, tone: 'warn' as const, to: to('scan_failure') },
     { key: 'unavailable', label: t('console.guard.health.items.unavailable'), count: summary.unavailable, tone: 'danger' as const, to: to('unavailable') },
     { key: 'coverage', label: t('console.guard.health.items.coverage'), count: summary.coverageError, tone: 'warn' as const, to: to('coverage_error') },
     { key: 'review', label: t('console.guard.health.items.review'), count: summary.reviewFailures, tone: 'warn' as const, to: to('review_failure') },
@@ -62,7 +61,6 @@ const status = computed(() => {
   if (!config) return []
   return [
     { key: 'local' as const, label: t('console.guard.groups.local'), value: !config.enabled ? t('console.guard.v6744b4c6a9') : t('console.guard.mode.' + config.mode), detail: t('console.guard.fields.threshold') + ' ' + config.threshold + ' · ' + (config.strictTerminalEnabled ? t('console.guard.va5d9b148b7') + config.strictThreshold : t('console.guard.v02d64268ef')), tone: !config.enabled ? 'danger' as const : config.mode === 'observe' ? 'warn' as const : 'ok' as const },
-    { key: 'review' as const, label: t('console.guard.groups.review'), value: config.reviewEnabled ? config.scope === 'all' ? t('console.guard.scope.all') : t('console.guard.scope.local_candidates') : t('console.guard.v6744b4c6a9'), detail: config.reviewEnabled ? (config.reviewRequestMode === 'chat_completions' ? 'Chat Completions' : 'Moderations') + ' · ' + config.reviewModel : t('console.guard.va63c8b459b'), tone: config.reviewEnabled ? 'ok' as const : 'neutral' as const },
     { key: 'lock' as const, label: t('console.guard.groups.lock'), value: t(config.conversationLockEnabled ? 'console.enabled' : 'console.disabled'), detail: config.conversationLockEnabled ? t('console.guard.lockHours', { hours: config.conversationLockTtlHours }) : t('console.guard.vb9314a8f11'), tone: config.conversationLockEnabled ? 'ok' as const : 'neutral' as const },
     { key: 'learning' as const, label: t('console.guard.groups.learning'), value: t(config.learningEnabled ? 'console.enabled' : 'console.disabled'), detail: t('console.guard.vc3648a9001'), tone: config.learningEnabled ? 'ok' as const : 'neutral' as const },
   ]
@@ -76,11 +74,12 @@ const categories = computed(() => {
   const max = Math.max(1, ...rows.map(item => item.count))
   return rows.map(item => ({ name: guardCategoryLabel(item.category), n: item.count, pct: item.count / max * 100 }))
 })
-const recent = computed(() => data.value?.recent.items.map(row => ({ ...row, id: row.requestId })) ?? [])
-// 最近触发就地打开只读详情，可在详情内切换为处置。
-const selected = ref<string | null>(null), position = ref(0)
-function openRecent(id: string) { position.value = recent.value.findIndex(row => row.requestId === id); selected.value = id }
-function moveRecent(offset: number) { const next = recent.value[position.value + offset]; if (next) { position.value += offset; selected.value = next.requestId } }
+const recent = computed(() => data.value?.recent.items.map(row => ({ ...row, id: row.requestId, result: guardOutcome(row.assessment) })) ?? [])
+// 从事件页返回只定位原请求，不再打开详情。
+const selected = ref<string | null>(null)
+locateGuardSource(data, state.eventSource())
+const position = computed(() => recent.value.findIndex(row => row.requestId === selected.value))
+function moveRecent(offset: number) { const next = recent.value[position.value + offset]; if (next) selected.value = next.requestId }
 const profiles = computed(() => data.value?.profiles.map(row => ({ ...row, id: row.key + '/' + row.protocol })) ?? [])
 // 列宽为基准宽度，合计约 1000px；口径说明放在表头悬停提示中。
 const profileCols = computed<TableColumn[]>(() => [
@@ -90,7 +89,7 @@ const profileCols = computed<TableColumn[]>(() => [
   { key: 'maximum_score', label: t('console.guard.profileColumns.maximum_score'), width: '72px', kind: 'number' },
   { key: 'last_triggered_at', label: t('console.guard.profileColumns.last_triggered_at'), width: '100px', kind: 'time' },
 ])
-// 数字下钻到“该密钥 + 对应处置”的日志；限制拦截与拒答没有对应的处置筛选，只按密钥筛选。
+// 数字下钻到对应密钥的审查结果，无匹配条件的指标只按密钥筛选。
 const profileAction: Record<string, string | undefined> = { rule_blocked: 'block', warned: 'warn' }
 const recentCols = computed<TableColumn[]>(() => [
   { key: 'startedAt', label: t('console.requests.columns.time'), width: '110px', kind: 'time' },
@@ -104,17 +103,18 @@ const recentCols = computed<TableColumn[]>(() => [
   <div class="go">
     <UNotice v-if="error" tone="danger">{{ error }}</UNotice>
     <AttentionBar :items="health" :title="t('console.guard.health.title')" />
-    <!-- 请求统计使用近 24 小时，人工待办与当前限制独立读取完整保留范围。 -->
+    <!-- 请求统计使用近 24 小时，当前限制独立读取完整保留范围；待处置数量已在“事件处置”标签上显示，这里不重复。 -->
     <UOverview :items="kpis">
       <template #hint="{ item }">
         {{ item.hint }}
-        <button v-if="item.key === 'total' && data?.pending" type="button" class="go__missing" @click="showPending">{{ t('guardWorkflow.pendingCount', { count: formatNumber(data.pending) }) }}</button>
+        <button v-if="item.key === 'blocked'" type="button" class="go__missing" @click="showRecords('block')">{{ t('guardWorkflow.viewBlocked') }}</button>
+        <button v-if="item.key === 'upstreamRejected'" type="button" class="go__missing" @click="showRecords('upstream_rejected')">{{ t('guardWorkflow.viewUpstreamRejected') }}</button>
         <button v-if="item.key === 'total' && data?.restrictions" type="button" class="go__missing" @click="showRestrictions">{{ t(restrictionPaused(settings?.config) ? 'guardWorkflow.pausedCount' : 'guardWorkflow.restrictionCount', { count: formatNumber(data.restrictions) }) }}</button>
       </template>
     </UOverview>
 
     <CardRow cap cols="minmax(0, 1fr)">
-      <!-- 防护状态：一行四格的紧凑状态条，色点表示是否生效；点击任一格打开对应配置分组 -->
+      <!-- 点击状态条打开对应配置分组 -->
       <UCard :title="t('console.guard.protection')" :description="t('console.guard.vca1a6d7932')" flush>
         <div class="go__st">
           <button v-for="s in status" :key="s.key" type="button" @click="emit('config', s.key)">
@@ -143,14 +143,14 @@ const recentCols = computed<TableColumn[]>(() => [
       </UCard>
     </CardRow>
 
-    <UCard :title="t('console.guard.recent')" :description="t('console.guard.va92116f8d0')" flush>
-      <template #actions><UButton size="sm" @click="showTriggered">{{ t('console.viewAll') }}</UButton></template>
-      <UTable :columns="recentCols" :rows="recent" :loading="loading" @row-click="row => openRecent(row.requestId)">
-        <template #cell-startedAt="{ row }"><span class="faint">{{ fmtRelative(Date.parse(row.startedAt)) }}</span></template>
+    <UCard :title="t('console.guard.recent')" :description="t('console.guard.recentHint')" flush>
+      <template #actions><UButton size="sm" @click="showRecords('triggered')">{{ t('console.viewAll') }}</UButton></template>
+      <UTable :columns="recentCols" :rows="recent" :loading="loading" @row-click="row => selected = row.requestId">
+        <template #cell-startedAt="{ row }"><span :id="'guard-source-' + row.requestId" class="faint">{{ fmtRelative(Date.parse(row.startedAt)) }}</span></template>
         <template #cell-key="{ row }">{{ row.clientKeyName ?? row.clientKeyId }}</template>
         <template #cell-protocol="{ row }"><div class="go__m"><ProviderMark :provider="row.protocol ?? 'unknown'" :label="false" :size="14" bare /><span class="mono">{{ row.model }}</span></div></template>
         <template #cell-category="{ row }"><UValue :value="row.assessment?.categoryNames.map(guardCategoryLabel).join(', ') || null" :unknown-hint="t('console.guard.v692bf9768a')" /></template>
-        <template #cell-action="{ row }"><StatusText :tone="actionTone[row.assessment?.action ?? 'missing']">{{ actionLabel(row.assessment?.action) }}</StatusText><span v-if="row.assessment?.mode === 'observe' && row.assessment.wouldAction !== 'allow'" class="faint go__w">{{ t('console.guard.v0c544fef08') }}{{ actionLabel(row.assessment?.wouldAction) }}</span></template>
+        <template #cell-action="{ row }"><StatusText :tone="row.result.tone">{{ row.result.label }}</StatusText><span v-if="guardScanFailed(row.assessment)" class="go__w">{{ t('console.guard.action.scan_failure') }}</span><span v-else-if="row.assessment?.mode === 'observe' && row.assessment.wouldAction !== 'allow'" class="faint go__w">{{ t('console.guard.observedHint', { action: actionLabel(row.assessment.wouldAction) }) }}</span></template>
       </UTable>
     </UCard>
     <UCard :title="t('console.guard.tabs.profiles')" :description="t('console.guard.profilesHint')" flush>
@@ -164,7 +164,7 @@ const recentCols = computed<TableColumn[]>(() => [
       </UTable>
     </UCard>
     <p class="faint go__ms">{{ t('console.guard.v654955ab03') }} {{ data?.summary.summary.averageLocalMs == null ? '—' : formatNumber(data.summary.summary.averageLocalMs) + ' ms' }}</p>
-    <GuardRecordDialog :request-id="selected" :index="Math.max(0, position)" :total="recent.length" read-only @close="selected = null" @prev="moveRecent(-1)" @next="moveRecent(1)" @saved="state.refreshRange()" />
+    <GuardRecordDialog :request-id="selected" :index="Math.max(0, position)" :total="position < 0 ? 1 : recent.length" read-only @go-to-event="state.goToEvent" @close="selected = null" @prev="moveRecent(-1)" @next="moveRecent(1)" />
   </div>
 </template>
 
@@ -180,7 +180,7 @@ const recentCols = computed<TableColumn[]>(() => [
 .go__legend { display: flex; gap: var(--space-4); margin-top: var(--space-3); font-size: var(--text-xs); }
 .go__legend span { display: inline-flex; align-items: center; gap: 6px; }
 .go__legend i { width: 8px; height: 8px; border-radius: 2px; }
-/* 1px 间隙露出底色作为分隔线：宽时一行四格，窄时自动折成两行，分隔线始终完整 */
+/* 1px 间隙露出底色作为分隔线，窄屏自动折行 */
 .go__st { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1px; background: var(--line); border-radius: 0 0 var(--radius-lg) var(--radius-lg); overflow: hidden; }
 .go__st button { display: grid; gap: 4px; align-content: start; min-width: 0; padding: var(--space-3) var(--space-5); border: 0; background: var(--surface); text-align: left; cursor: pointer; color: var(--text); font: inherit; transition: background var(--dur-fast) var(--ease); }
 .go__st button:hover { background: var(--surface-hover); }

@@ -17,6 +17,8 @@ export interface BatchItem<T> {
   latest?: T
   reading: boolean
   readError: string
+  /** 正在提交（含自动回读后重提）的项；等待中的项为 false，结果列表据此区分「处理中」与「等待中」 */
+  active: boolean
 }
 /** 单项执行结果：返回字符串表示明确失败及原因 */
 export type BatchOperation<T> = (item: BatchItem<T>, signal: AbortSignal) => Promise<void | string>
@@ -54,7 +56,7 @@ export function useBatchQueue<T>(options: {
   function reset(entities: T[]) {
     controller.abort(); controller = new AbortController()
     started.value = false; busy.value = false; stopped.value = false; halt.value = null; chosen.value = new Set()
-    items.value = entities.map(entity => ({ id: options.id(entity), label: options.label(entity), state: 'pending', message: '', entity, reading: false, readError: '' }))
+    items.value = entities.map(entity => ({ id: options.id(entity), label: options.label(entity), state: 'pending', message: '', entity, reading: false, readError: '', active: false }))
   }
   /** 等待操作者决定的项：冲突、结果未知与未执行 */
   const awaiting = computed(() => items.value.filter(item => item.state === 'conflict' || item.state === 'unknown' || item.state === 'skipped'))
@@ -166,21 +168,25 @@ export function useBatchQueue<T>(options: {
       if (stopped.value) { for (const item of batch) item.state = 'skipped'; continue }
       // 实际发出前才采用人工确认的版本，被跳过后再继续也仍然是人工重提。
       const item = batch[0]!, confirmed = !!item.latest
-      for (const entry of batch) if (entry.latest) useLatest(entry, entry.latest)
-      await submit(batch, !!canRetry && !confirmed)
-      if (signal.aborted) return
-      if (!canRetry || item.state !== 'pending') continue
-      notifySaved()
-      await readLatest(item)
-      if (signal.aborted) return
-      if (item.state !== 'pending') continue
-      if (stopped.value || !item.latest || !canRetry(item.entity, item.latest)) {
-        item.state = 'conflict'
-        continue
+      for (const entry of batch) { entry.active = true; if (entry.latest) useLatest(entry, entry.latest) }
+      try {
+        await submit(batch, !!canRetry && !confirmed)
+        if (signal.aborted) return
+        if (!canRetry || item.state !== 'pending') continue
+        notifySaved()
+        await readLatest(item)
+        if (signal.aborted) return
+        if (item.state !== 'pending') continue
+        if (stopped.value || !item.latest || !canRetry(item.entity, item.latest)) {
+          item.state = 'conflict'
+          continue
+        }
+        useLatest(item, item.latest)
+        await submit(batch)
+        if (signal.aborted) return
+      } finally {
+        for (const entry of batch) entry.active = false
       }
-      useLatest(item, item.latest)
-      await submit(batch)
-      if (signal.aborted) return
     }
     notifySaved()
     busy.value = false

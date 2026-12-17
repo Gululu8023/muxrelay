@@ -417,20 +417,6 @@ impl SettingsService for DefaultSettingsService {
         context: &MutationContext,
         mut command: ReplaceRuntimeSettings,
     ) -> Result<RuntimeSettings, AdminError> {
-        // 空缺密钥表示保留，显式空字符串表示清除；revision CAS 防止并发覆盖
-        if command.values.prompt_guard.review_api_key.is_none() {
-            command.values.prompt_guard.review_api_key =
-                self.load().await?.values.prompt_guard.review_api_key;
-        }
-        if command
-            .values
-            .prompt_guard
-            .review_api_key
-            .as_ref()
-            .is_some_and(|key| key.expose().is_empty())
-        {
-            command.values.prompt_guard.review_api_key = None;
-        }
         validate_settings(&command)?;
         if command
             .request_profile_updates

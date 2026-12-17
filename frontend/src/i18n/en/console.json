@@ -77,18 +77,21 @@
       "settledItem": "The latest value already matches this change · Nothing to submit",
       "verify": "The result is awaiting confirmation · Close this dialog and check the latest status in the list before deciding whether to retry",
       "verifyConflict": "The configuration changed and conflicting items were not applied · Close this dialog and check the latest configuration",
-      "done": "All done",
-      "partial": "Finished with some items incomplete · See below",
+      "progress": "Processed {done} / {total}",
+      "finished": "Completed",
+      "filterAll": "All {count}",
+      "filterAttention": "Needs attention {count}",
+      "filterLabel": "Result filter",
+      "noAttention": "Nothing needs attention",
       "sections": {
         "review": "To review",
         "resumable": "Ready to continue",
         "notRun": "Not executed",
-        "closed": "Finished",
-        "pending": "In progress",
-        "success": "Succeeded"
+        "closed": "Finished"
       },
       "states": {
         "pending": "In progress",
+        "waiting": "Waiting",
         "success": "Succeeded",
         "failed": "Failed",
         "conflict": "Version conflict",
@@ -311,21 +314,19 @@
       "online": "Online",
       "offline": "Offline",
       "current": "Current version",
-      "latest": "Latest in channel",
+      "latest": "Latest version",
       "channel": "Release channel",
-      "build": "Build",
+      "build": "Build type",
       "deployment": "Deployment",
       "notes": "Release notes",
       "release": "View release",
-      "update": "Download update",
+      "update": "Update and restart",
       "rollback": "Roll back",
       "restart": "Restart",
       "needRestart": "Restart required to take effect",
-      "operation": "Operation status",
-      "confirmUpdate": "Update to {version}?",
-      "confirmRollback": "Roll back to the retained version {version}?",
-      "confirmRestart": "Restart the service? Existing connections may be interrupted.",
-      "accepted": "Operation accepted, checking the result",
+      "confirmUpdate": "Update to {version} and restart automatically after installation, requests are interrupted during the restart",
+      "confirmRollback": "Roll back to {version} and restart automatically, requests are interrupted during the restart",
+      "confirmRestart": "Restart the service to run the installed {version}, requests are interrupted during the restart",
       "checkUnknown": "The result is awaiting confirmation · Verify server state before submitting again",
       "idle": "Idle",
       "running": "Running",
@@ -337,6 +338,28 @@
       "acknowledge": "I have verified the server state",
       "checking": "Checking",
       "latestStatus": "Up to date",
+      "checkFailed": "Unable to check for updates",
+      "checkFailedShort": "Check failed",
+      "unsupportedShort": "Online update unavailable",
+      "needCheck": "Needs review",
+      "installedTitle": "{version} installed, restart required",
+      "installedHint": "Takes effect after the service restarts",
+      "checkedAt": "Last checked {time}",
+      "notesTitle": "{version} release notes",
+      "stepInstall": "Download and install {version}",
+      "stepRollback": "Roll back to {version}",
+      "stepInstalled": "{version} installed",
+      "stepRestart": "Restart service",
+      "stepRecover": "Service restored",
+      "failedUpdate": "Update failed, check the server state",
+      "failedRollback": "Rollback failed, check the server state",
+      "failedRestart": "Restart failed, check the service status",
+      "mismatch": "Unable to confirm the service is running the confirmed {target} (current version: {current}); check the server state",
+      "targetChanged": "The target version or update channel changed while confirming. Check again and confirm the new target",
+      "doneUpdate": "Updated to {version}, reload the page to load the new interface",
+      "doneRollback": "Rolled back to {version}, reload the page to load the matching interface",
+      "doneRestart": "Restarted on {version}, reload the page to load the matching interface",
+      "reload": "Reload page",
       "vb891334052": "Check versions, view release notes and perform an online update"
     },
     "group": {
@@ -490,12 +513,15 @@
       "system": "Operating system",
       "wsHint": "Requires upstream Responses WebSocket support",
       "wsCodexOnly": "Codex only",
+      "codexLogin": "Enter key at sign-in",
+      "codexLoginHint": "When on, the config file contains no key. Select API Key when signing in to Codex. If already signed in, check that you’re using this gateway’s key. When off, the file contains the full key and Codex skips sign-in. Keep the file private.",
+      "codexLoginCopyHint": "Copy excludes the key. Import sends it separately.",
       "maskedHint": "The key is masked in the preview; copy and import use the full key",
       "copySecret": "Copy full key",
       "copyConfig": "Copy configuration",
       "importClient": "Import into client manager",
       "importOpened": "Client import requested",
-      "copyFailed": "Copy failed. Check clipboard permission.",
+      "copyFailed": "Could not write to the clipboard · Check browser permissions or use HTTPS",
       "created": "Key created",
       "createdHint": "You can retrieve the full key again from Use key.",
       "sections": "Key settings sections",
@@ -538,7 +564,7 @@
       "profile": {
         "provider": "Identity provider",
         "custom": "Custom",
-        "follow": "Follow client request",
+        "follow": "Follow client",
         "codexFollowHint": "Use the native Codex identity in the request. Missing or conflicting identity information causes the request to be rejected.",
         "agentRequired": "Enter a single-line User-Agent with 1–4096 printable ASCII characters and no leading or trailing spaces.",
         "companionRequired": "This prefix requires originator and codexVersion. Use an existing profile with both fields or enter a native Codex User-Agent.",
@@ -892,6 +918,7 @@
       "credentials": "Credential input",
       "startAuthorization": "Generate authorization link",
       "openAuthorization": "Open authorization page",
+      "openLink": "Open",
       "expires": "Expires",
       "callback": "Callback URL or authorization code",
       "settings": "Account settings",
@@ -909,10 +936,14 @@
       "subscription": "Subscription",
       "subscriptionExpiresAt": "Subscription expires",
       "subscriptionObservedAt": "Last successful observation: {time}",
-      "forecastHint": "Forecasts are calculated by the server from observed quota windows; they do not guarantee upstream availability",
+      "forecastHint": "Forecasts are calculated by the server from observed quota windows and do not guarantee upstream availability",
+      "forecastHintIncomplete": "Forecasts are calculated by the server from observed quota windows and do not guarantee upstream availability, this one has limited samples or incomplete usage or cost observations",
+      "forecastUsed": "Weekly quota used",
+      "forecastMonthlyTotal": "Projected monthly total",
+      "forecastMonthlyUsed": "Monthly quota used",
+      "forecastBasis": "Observed {observed} · resets {reset} ({remaining})",
       "weekly": "Weekly",
       "monthly": "Monthly",
-      "forecastIncomplete": "Limited samples or incomplete usage/cost observations",
       "creditsHint": "Redeeming a reset credit consumes an upstream entitlement · Confirm the selected credit first · Results awaiting confirmation keep the same redemption ID",
       "creditPending": "Reset outcome needs verification",
       "creditPendingHint": "This operation may have used a reset credit. New resets are blocked for this account until you check credits and usage on the provider’s website.",
@@ -1220,8 +1251,7 @@
       "ve9424b9cfe": "Select",
       "va264e840d4": "Use this reset card?",
       "v079638758a": "This provider supports viewing reset cards only. Use cards on the official website.",
-      "ve9bf2c2fea": "Period",
-      "v31cd9d92a1": "Projected total",
+      "v31cd9d92a1": "Projected weekly total",
       "v69798fa8e7": "Equivalent cost",
       "v96f2cb4f04": "Confirm use",
       "v63fa2ab918": "Window limit",
@@ -1683,11 +1713,12 @@
     },
     "guard": {
       "health": {
-        "title": "Review health needs attention",
+        "title": "Operational alerts",
         "items": {
-          "unavailable": "unavailable reviews",
-          "coverage": "incomplete coverage",
-          "review": "review failures",
+          "scan": "incomplete rule checks",
+          "unavailable": "requests rejected because review could not complete",
+          "coverage": "past rejections due to incomplete checks",
+          "review": "past model review failures",
           "missing": "missing summaries"
         }
       },
@@ -1714,19 +1745,19 @@
           "steps": {
             "observe": {
               "title": "Observe",
-              "body": "Set the mode to observe so matches only record the would-be action"
+              "body": "Set the mode to observe so matches only record the expected result"
             },
             "review": {
               "title": "Check records",
-              "body": "Compare actual and proposed actions in review logs. For original requests marked as requiring no review, complete the review directly or add a reason to queue them for follow-up."
+              "body": "Compare actual and expected results in the review logs, observe mode creates no pending events, and disable any rule causing false positives in the matched rules list"
             },
             "tune": {
               "title": "Tune rules",
-              "body": "See each rule's hits over the last 24 hours in rule management and disable rules that cause false positives. You can also disable a matched rule directly from the review details"
+              "body": "Inspect rule hits over the last 24 hours in Rules and adjust rules that cause false positives"
             },
             "enforce": {
               "title": "Enforce",
-              "body": "Switch to enforce, then enable model review and repeat-request restrictions as needed"
+              "body": "After switching to enforce mode, local blocks and upstream policy rejections enter Events, enable conversation restrictions if needed"
             }
           },
           "note": "Claude privacy redaction is still enforced in observe mode"
@@ -1741,15 +1772,11 @@
             },
             "score": {
               "title": "Score with local rules",
-              "body": "Only current user text drives the decision. System, history and tool content only add audit score"
+              "body": "Only eligible rules on current user text count toward risk, using the highest individual category score"
             },
             "action": {
-              "title": "Act",
-              "body": "Normal matches warn or block per the hit action. Strict rules past their threshold stop the request without model review"
-            },
-            "review": {
-              "title": "Model review (optional)",
-              "body": "Sends content within the review scope. Failures follow the reject-on-review-failure setting"
+              "title": "Apply the hit action",
+              "body": "Enforce mode warns or blocks according to the hit action · With strict termination enabled, reaching the strict threshold in any category blocks the request"
             },
             "finish": {
               "title": "Allow or reject, then record",
@@ -1757,79 +1784,67 @@
             }
           }
         },
-        "local": {
-          "title": "Local decision",
-          "intro": "Scores current user text with rules and acts on it. Everything else builds on this",
+        "runtime": {
+          "title": "Runtime settings",
+          "intro": "The master switch and mode decide whether local assessment and refusal feedback take effect",
           "items": {
+            "enabled": {
+              "title": "Enable review",
+              "body": "When off, no local assessment, restrictions or sample collection, Claude privacy redaction continues independently"
+            },
             "mode": {
               "title": "Mode",
-              "body": "Enforce acts on matches. Observe records the would-be action, lets everything through and creates no new restrictions"
-            },
-            "action": {
-              "title": "Hit action and decision threshold",
-              "body": "Default threshold is 50 with warn or block as the action. Signal-only and observe-only rules do not raise the decision score"
-            },
-            "strict": {
-              "title": "Strict termination",
-              "body": "On by default. Strict score accumulates separately with a default threshold of 90, never below the decision threshold, and stops the request without model review"
+              "body": "Enforce mode applies the hit action · Observe mode only records the expected result and allows requests, creates no pending events and neither creates nor enforces conversation restrictions"
             }
           }
         },
-        "review": {
-          "title": "Model review",
-          "intro": "Off by default. Local decisions still apply when it is off",
+        "local": {
+          "title": "Local decision",
+          "intro": "Local rules score current user text to decide whether to warn or block",
           "items": {
-            "scope": {
-              "title": "Scope",
-              "body": "Local matches reviews only requests matched by local rules, all requests reviews every request. Existing restrictions and strict termination come first"
+            "action": {
+              "title": "Hit action and risk threshold",
+              "body": "When the highest category score reaches the threshold (default 50), warn and allow or block as configured. Signal-only and observe-only rules add no risk points"
             },
-            "format": {
-              "title": "API format",
-              "body": "Chat Completions carries origin markers, Moderations only scores current user text. The URL must be HTTPS or local HTTP and redirects are not followed"
-            },
-            "fail": {
-              "title": "Reject on review failure",
-              "body": "When on, review failures reject the request. When off they pass, but existing local blocks stay"
-            },
-            "privacy": {
-              "title": "Privacy",
-              "body": "Codex content is sent as is to your review endpoint, Claude content is redacted first. The endpoint must be independent of the managed OAuth account pool"
+            "strict": {
+              "title": "Strict termination",
+              "body": "On by default · Strict scores accumulate within each category and block in enforce mode at the strict threshold regardless of the hit action · The threshold defaults to 90 and must be at least the risk threshold"
             }
           }
         },
         "feedback": {
           "title": "Refusal feedback",
-          "intro": "After an upstream policy refusal, repeat-request restrictions limit resubmission and refusal samples feed new rules",
+          "intro": "In enforce mode, local rule blocks and explicit upstream policy rejections automatically enter the pending list, conversation restrictions only decide whether later requests are also restricted",
           "items": {
             "terminal": {
               "title": "Explicit policy rejections are final",
-              "body": "cyber_policy and content_policy_violation are not retried on another account and do not count as account failures; overview and review logs show them separately. Timeouts, 429, quota and auth errors keep the provider scheduling"
+              "body": "The gateway never retries cyber_policy or content_policy_violation on another account or counts them as account failures · Timeouts, 429s, quota and authentication errors follow normal scheduling"
             },
             "lock": {
-              "title": "Repeat-request restriction",
-              "body": "Restrictions are scoped by Client Key, protocol, conversation, and current-text fingerprint. Without conversation identity, they only limit replaying the same request and never the whole Key. Observe mode creates no new restrictions. Release them from Events; restrictions whose trigger record has expired are listed above the table and can still be released"
+              "title": "Conversation restriction",
+              "body": "Off by default and active only in enforce mode with a default duration of 24 hours · Scoped by key and protocol · After a local block every later request in the same conversation is rejected · Policy rejections also reject identical text · Follow-ups belong to the original event, confirm a false positive in Events to release"
             },
             "refusal": {
               "title": "Model refusal",
-              "body": "The model's own refusal is delivered as usual and only recorded as learning feedback, without a restriction"
+              "body": "Native refusals appear as Rejected upstream in the logs and reach the client as usual without creating pending events or restrictions"
             },
             "evidence": {
               "title": "Refusal samples",
-              "body": "When on, upstream rejections record redacted samples for drafting rules in rule management. Only complete samples can call the rule generation model; with Moderations review a separate rule generation model is required"
+              "body": "Collect redacted samples of policy rejections and native refusals. Open All candidate records to inspect samples and write rules manually"
             }
           }
         },
         "learning": {
           "title": "Rule candidates and publishing",
-          "intro": "Review drafts at the top of Rules. Models cannot publish rules directly",
+          "intro": "Write or inspect drafts in Rules. Rules take effect after manual review and publication",
           "steps": {
             "evidence": {
               "title": "Upstream rejection",
-              "body": "Redacted samples are recorded"
+              "body": "Collect redacted samples when enabled"
             },
             "draft": {
-              "title": "Draft",
-              "body": "Written by hand or generated by a model"
+              "title": "Write a draft",
+              "body": "Enter matching conditions, category and weight against the sample"
             },
             "audit": {
               "title": "Human review",
@@ -1840,41 +1855,53 @@
               "body": "Shared by Codex and Claude"
             }
           },
-          "note": "Changing a published pattern requires disabling it first, while the name and description can be edited directly. Up to 256 custom rules can be enabled, and published rules stay when samples expire. Same-sample occurrences are not independent violation events. Source protocol identifies the evidence source; published rules remain shared by Codex and Claude. Only candidates that already have a rule draft appear in the pending list; candidates with evidence only are available under All candidate records."
+          "note": "Changing a published pattern requires disabling it first, while the name and description can be edited directly · Up to 256 custom rules can be enabled and published rules stay when samples expire · Same-sample occurrences are not independent violations, source protocol only identifies the evidence source and published rules are shared by Codex and Claude · Only candidates with a rule draft enter the pending list, candidates with samples only are under All candidate records where you can draft a rule"
         },
         "reading": {
           "title": "What each page does",
           "records": {
             "title": "Review logs",
-            "body": "Each row shows the action, reason and related event. Logs store decision summaries only. A summary alone cannot establish a false positive. For a completed original request that was screened and requires no further review, record a conclusion directly or give a reason to queue it. Select rows on one page to complete reviews in bulk. You can also queue them together if none requires review."
+            "body": "Search read-only logs by review result and reason · Logs store decision summaries only · Open linked events in Events"
           },
           "overview": {
             "title": "Overview",
-            "body": "Review 24-hour statistics, trends and review health. Key statistics list the 10 highest-risk keys from the last 30 days, and each number drills into the matching review logs. Keys are never disabled automatically."
+            "body": "Check 24-hour totals, trends and operational alerts · Open blocked requests or upstream rejections in the logs · Key statistics show the 10 highest-risk keys over 30 days"
           },
           "events": {
             "title": "Events",
-            "body": "Filter by review and restriction status. Complete pending reviews in bulk when no active restriction applies. For each active restriction, including one paused before expiry, give a reason to keep or release it. Handle blocked follow-ups on the original event. Give a reason to reopen a completed event. Its history and restriction stay intact. Warnings, observed hits, refusals and review failures do not automatically enter the queue."
+            "body": "Filter by handling and restriction status · Confirm a false positive to release a restriction or a violation to keep it · Handle follow-ups on the original event · Enter a note to reopen a handled event · Deferring leaves the event pending · Handling or closing an event opened from the logs or overview returns to that page · In the pending list, handling an event opens the next one"
           },
           "rules": {
             "title": "Rule management",
-            "body": "Manage shared built-in and custom rules and see their hits in the last 24 hours. Candidate rules awaiting review appear above the catalog; rule testing opens from the toolbar, stores no samples and calls no external review. Configuration is shared across pages, and the guide opens from the page header."
+            "body": "Manage shared built-in and custom rules, inspect hits from the last 24 hours, and write, review and publish drafts. Rule testing uses saved local settings and does not store samples"
           }
         },
         "coverage": {
           "title": "Coverage and privacy",
-          "text": "Text-only coverage means readable text was checked. Images, binaries, signed history and encrypted reasoning are outside its scope. Unclassified executable content results in incomplete coverage. Enforce mode rejects the request. Observe mode records the proposed action and allows the request. Incomplete coverage alone does not establish a policy violation. Records and refusal samples follow request retention. Published rules remain. Keys, drafts and raw prompts stay out of browser storage."
+          "text": "Text checks exclude images, binary data, signed history and encrypted reasoning. Partial coverage or incomplete decoding alone triggers no alert or block. Rules still apply to checked text, and enabled session restrictions remain in effect. A busy or failed local check allows the request and raises an operational alert. History keeps the original review result. Samples expire with request records and published rules remain in effect. Keys, drafts and raw prompts stay out of browser storage"
         },
         "faq": {
           "title": "FAQ",
           "items": {
+            "zeroScore": {
+              "title": "Why does a matched rule score 0?",
+              "body": "Only matches in the current user text that take part in decisions are scored · Matches in history, tool output or system instructions are recorded without points, and so are signal-only rules, defensive context and some categories without clear operational intent"
+            },
+            "coverage": {
+              "title": "Is a request blocked when some content could not be checked?",
+              "body": "No · Unchecked or partially decoded content is only noted in the coverage details, and checked content is still assessed by the rules"
+            },
+            "lockOff": {
+              "title": "Where are blocked requests handled without conversation restrictions?",
+              "body": "In enforce mode local blocks still enter Events, later requests in the same conversation are just not restricted"
+            },
             "missing": {
               "title": "Does a missing summary mean the request passed?",
-              "body": "No. Summaries are best effort and go missing when review is off or a write fails"
+              "body": "No · Summaries are best effort and go missing when review is off or a write fails, a missing summary does not mean the request passed"
             },
             "redaction": {
               "title": "Is Claude still redacted with review off?",
-              "body": "Yes. Turning review off stops local decisions and refusal feedback, Claude redaction runs independently"
+              "body": "Yes · Turning review off stops local decisions and refusal feedback, Claude redaction runs independently"
             }
           }
         }
@@ -1892,97 +1919,63 @@
       },
       "config": "Review configuration",
       "configHint": "Save this configuration independently; failures preserve the draft and conflicts require comparison",
-      "configGroups": "Configuration groups",
       "groups": {
         "local": "Local assessment",
-        "review": "External review",
-        "lock": "Repeat-request restrictions",
+        "lock": "Conversation restrictions",
         "learning": "Refusal samples",
-        "feedback": "Refusal feedback"
+        "feedback": "Refusal feedback", "runtime": "Runtime settings"
       },
       "unsaved": "There are unsaved review changes. Leave?",
-      "reconcileHint": "Matching key counts do not guarantee the review keys match. Keeping your changes submits them immediately. If the merge changes the review URL, choose the key action again first.",
-      "currentKeyCount": "Latest review key count {count}",
-      "pendingKeyCount": "Count after saving {count}",
-      "keyUrlChanged": "The review URL changed. Enter keys for the new URL or disable review and clear the saved keys.",
-      "keyDiscarded": "The review URL changed, so the previous key action was canceled. Verify the URL before choosing a key action again.",
       "candidateStatusChanged": "The candidate status changed and these edits can no longer be saved · Review the differences and use the latest version",
       "matchConflictHint": "Match conditions, category, weight and flags are kept together · Keeping your changes submits them immediately and overwrites {count} conflicting changes in total",
       "range": "Integer from {min} to {max}",
-      "strictThresholdError": "Strict threshold cannot be below the decision threshold",
-      "percentError": "Percentage must be 0.01–100, with at most two decimal places",
-      "reviewRequired": "Provide a URL, model and at least one key to enable review",
-      "keyLimit": "Up to 64 keys and 64 KiB of total input",
+      "strictThresholdError": "Strict threshold cannot be below the risk threshold",
       "fields": {
         "enabled": "Enable review",
         "mode": "Mode",
         "localAction": "Local hit action",
-        "threshold": "Decision threshold",
+        "threshold": "Risk threshold",
         "strictThreshold": "Strict termination threshold",
         "strictTerminalEnabled": "Enable strict termination",
-        "reviewEnabled": "Enable external review",
-        "reviewFailClosed": "Reject requests on review failure",
-        "reviewMaxConcurrent": "Maximum review concurrency",
-        "reviewRequestMode": "Review API format",
-        "scope": "Review scope",
-        "reviewUrl": "Review URL",
-        "reviewModel": "Review model",
-        "reviewApiKey": "Review key pool",
-        "timeoutSeconds": "Review timeout (seconds)",
-        "confidenceThresholdBps": "Confidence threshold",
-        "maxTextChars": "Maximum review characters",
-        "conversationLockEnabled": "Enable repeat-request restrictions",
+        "disabledRules": "Disabled rules",
+        "conversationLockEnabled": "Enable conversation restrictions",
         "conversationLockTtlHours": "Restriction duration (hours)",
-        "learningEnabled": "Collect refusal samples",
-        "learningModel": "Rule generation model"
+        "learningEnabled": "Collect refusal samples"
       },
       "mode": {
         "observe": "Observe",
-        "enforce": "Enforce"
+        "enforce": "Enforce",
+        "unknown": "Unknown"
       },
-      "modeHint": "Observe mode records the proposed action and allows the request; enforce mode applies the policy",
+      "modeHint": "Observe mode records the expected result and allows the request, enforce mode applies the policy",
       "action": {
         "allow": "Allow",
         "warn": "Warn and allow",
         "block": "Block",
+        "upstream_rejected": "Rejected upstream",
         "disabled": "Disabled",
         "unavailable": "Review unavailable",
-        "coverage_error": "Insufficient coverage",
+        "coverage_error": "Rejected after incomplete checks",
+        "scan_failure": "Rule check incomplete",
+        "triggered": "Review triggered",
         "cancelled": "Cancelled",
         "missing": "Not recorded",
-        "review_failure": "Review failed"
+        "review_failure": "Past model review failed"
       },
-      "reviewHint": "Review with the configured model, sending selected request text to the review URL",
-      "scope": {
-        "local_candidates": "Local matches",
-        "all": "All requests"
-      },
-      "urlHint": "HTTPS required except HTTP loopback; URL credentials, query parameters and fragments are prohibited",
-      "keyHint": "Write only; separate keys with commas, semicolons or whitespace. Saving replaces the pool",
-      "keyState": {
-        "clear": "Will clear",
-        "replace": "Will replace",
-        "keep": "Keep existing"
-      },
-      "keyCount": "{count} keys",
-      "clearKeys": "Clear saved review keys",
-      "failClosedHint": "Reject on review failure when enabled, otherwise keep the local decision, while observe mode only records the result",
-      "moderationThresholds": "Moderations category thresholds",
-      "configure": "Configure",
-      "lockHint": "Limit repeated requests in the rejected session without blocking other sessions using the key",
-      "learningHint": "Collect redacted samples; generated drafts require human publication",
+      "lockHint": "Restrict the conversation after a block in enforce mode, off by default",
+      "learningHint": "Collect redacted samples for manual drafting and review",
       "key": "Key",
       "model": "Model",
       "platform": "Platform",
       "time": "Time",
       "requestId": "Request ID",
-      "wouldAction": "Proposed action",
-      "score": "Decision score",
-      "coverageLabel": "Coverage",
+      "wouldAction": "Expected result",
+      "score": "Risk score",
+      "coverageLabel": "Review status",
       "coverage": {
-        "complete": "Complete",
-        "text_only": "Text only",
-        "incomplete": "Incomplete"
+        "complete": "Review complete",
+        "text_only": "Text checked",
+        "incomplete": "Some content could not be checked"
       },
       "localMs": "Local duration",
       "totalMs": "Total duration",
@@ -1992,14 +1985,13 @@
         "ruleId": "Rule ID",
         "category": "Category",
         "origin": "Origin",
-        "weight": "Original weight",
-        "effectiveWeight": "Effective weight"
+        "weight": "Rule weight",
+        "effectiveWeight": "Points counted"
       },
       "hits": "Rule hits",
       "omittedHits": "{count} omitted hits",
-      "noReview": "No model review was performed",
-      "missingHint": "No review result was recorded; this does not imply allowed or disabled",
-      "observedHint": "Proposed: {action}",
+      "missingHint": "No review result was recorded, so the outcome is unknown",
+      "observedHint": "Expected result · {action}",
       "upstreamPolicy": "Upstream policy rejection",
       "lockApplied": "Restriction applied",
       "lockNotApplied": "No restriction applied",
@@ -2013,7 +2005,7 @@
         "policyVersion": "Policy version",
         "reviewResult": "Review result code"
       },
-      "allActions": "All actions",
+      "allActions": "All review results",
       "allModes": "All modes",
       "allOrigins": "All origins",
       "originLabel": "Content origin",
@@ -2039,7 +2031,7 @@
       "minScore": "Minimum score",
       "maxScore": "Maximum score",
       "applyFilters": "Apply filters",
-      "disposition": "Action",
+      "disposition": "Review result",
       "noRecords": "No matching records",
       "metrics": {
         "total": "Requests in scope",
@@ -2060,23 +2052,22 @@
       "missingCount": "Awaiting confirmation: {count}",
       "protection": "Protection status",
       "retention": "Request retention: {days} days; 0 means no expiry",
-      "reviewUnavailable": "External review configuration is not ready",
       "evaluate": "Rule evaluation",
-      "evaluateHint": "Use saved local rules without saving the sample or calling model review",
+      "evaluateHint": "Evaluate with saved local rules without storing the sample",
       "run": "Evaluate",
       "categories": "Hit categories",
       "categoriesHint": "Deduplicated per root request across the entire query range",
       "loading": "Loading",
       "noHits": "No hits",
-      "hourly": "Action trend",
-      "hourlyHint": "Actual actions across the query range; missing records are not counted as allowed",
+      "hourly": "Result trend",
+      "hourlyHint": "Actual results across the query range, missing records are not counted as allowed",
       "recent": "Recent triggers",
-      "recentHint": "Latest five requests with an action, proposed action or upstream rejection",
+      "recentHint": "Latest five blocked, warned, observe-mode matched or upstream-rejected requests",
       "recentColumns": {
         "startedAt": "Time",
         "key": "Key",
         "model": "Model",
-        "action": "Action"
+        "action": "Review result"
       },
       "averageLocal": "Average local duration",
       "averageReview": "Average review duration",
@@ -2099,7 +2090,7 @@
       },
       "profileHints": {
         "requests": "Requests reviewed in the last 30 days",
-        "rule_blocked": "Requests blocked by local rules or model review, excluding follow-ups blocked by an existing restriction",
+        "rule_blocked": "Requests blocked by local rules or past model reviews, excluding requests blocked by an existing restriction",
         "restriction_blocked": "Follow-up requests blocked by an existing restriction",
         "warned": "Requests allowed with a warning",
         "policy_rejections": "Requests the upstream rejected with cyber_policy or content_policy_violation",
@@ -2110,7 +2101,7 @@
       "ruleLogs": "View review logs for this rule",
       "backToRules": "Back to rule management",
       "pendingCandidates": "{count} candidate rules awaiting review",
-      "pendingCandidatesHint": "Unpublished rule drafts generated from upstream rejection samples",
+      "pendingCandidatesHint": "Saved rule drafts awaiting publication",
       "allCandidates": "All candidate records",
       "lockColumns": {
         "protocol": "Protocol",
@@ -2120,11 +2111,10 @@
       "noProfiles": "No risk profiles",
       "saveDraftFirst": "Save or discard your changes before changing its status",
       "publishConfirm": "Publish the saved rule for reviewing subsequent requests?",
-      "generateConfirm": "Send the redacted samples to the configured rule generation model to generate a draft?",
       "operationConfirmed": "Operation completed",
       "editMetadata": "Edit name and description",
       "reviewCandidate": "Review candidate",
-      "candidateHint": "Generated rules remain drafts until reviewed and published; only names and descriptions of published rules can be edited directly",
+      "candidateHint": "Write, review and publish drafts manually. Only names and descriptions can be edited directly after publication",
       "candidateState": {
         "pending": "Pending",
         "published": "Published",
@@ -2152,7 +2142,6 @@
       "rationale": "Rationale",
       "saveCandidate": "Save draft",
       "saveRuleMetadata": "Save changes",
-      "generate": "Generate draft",
       "publish": "Approve and publish",
       "dismiss": "Dismiss",
       "disableRule": "Disable rule",
@@ -2167,6 +2156,13 @@
       },
       "allStates": "All states",
       "evidenceOnly": "No rule draft yet",
+      "candidateSections": { "basic": "Basics", "match": "Match conditions", "decision": "Decision", "extra": "Additional conditions" },
+      "draftRule": "Draft rule",
+      "noSampleManual": "Manual rule, no sample",
+      "noDraftHint": "No rule draft yet, draft one to save and publish",
+      "localActionHint": "Applied when the risk score reaches the threshold",
+      "feedbackHint": "Local rule blocks and upstream policy rejections enter the pending list even when conversation restrictions are off",
+      "ruleFlagHints": { "strict": "Counts toward the strict score, blocks when a category reaches the strict threshold", "signalOnly": "Records the hit without adding to the risk score" },
       "candidateSource": {
         "manual": "Manual rule",
         "upstream_refusal": "Upstream refusal",
@@ -2239,39 +2235,33 @@
       "v1ce7d54572": "Evaluate text against saved settings, without saving it or contacting the upstream",
       "v570ea553d3": "Evaluation text",
       "vb0f0cb67c3": "Unsaved rule drafts are excluded; try sample text relevant to the configured rules",
-      "veaad0dfcd1": "In enforce mode:",
-      "v2488930c4f": "Decision score",
-      "v4ce4c98eb2": "Coverage",
       "vafdf9f6481": "No rules matched",
       "v4de355ed0a": "Hits by category in the last 24 hours",
-      "vfb63809438": "Hourly actions in the last 24 hours",
-      "v84c13753a7": "Actions over the last 24 hours",
+      "vfb63809438": "Hourly results over the last 24 hours",
+      "v84c13753a7": "Results over the last 24 hours",
       "v77764a60e3": "{value0}: blocked {value1} · warned {value2} · allowed {value3}",
-      "va92116f8d0": "The 5 most recent blocked, warned or would-be actioned requests",
       "v692bf9768a": "No categories matched",
-      "v0c544fef08": "Would",
       "v654955ab03": "Average local evaluation",
       "v6744b4c6a9": "Disabled",
       "va5d9b148b7": "Strict rule termination ",
       "v02d64268ef": "Strict rule termination is disabled",
-      "va63c8b459b": "Local evaluation remains enabled",
-      "vb9314a8f11": "Upstream rejections do not create new restrictions",
+      "vb9314a8f11": "Automatic restrictions are off",
       "vc3648a9001": "Collect redacted samples for human review",
       "v635146483b": "Provider / model",
       "vabab465b2a": "· Weight",
       "v948c5c16d8": "Review",
       "vdb8db05304": "View",
       "v6312acc1a2": "No rule candidates",
-      "v7478b86a65": "New patterns inferred from upstream policy rejections and native refusals appear here",
+      "v7478b86a65": "Write a manual draft or enable refusal sample collection to inspect upstream rejections",
       "v8e63412d7e": "Rule draft",
       "v567ff46bcb": "Source / protocol",
       "v4f8770e69f": "Rule content",
-      "vea5a704d05": "Rationale",
+      "vea5a704d05": "Rule rationale",
       "vb5e3420313": "Samples (redacted)",
       "v6af921b1bd": "Adjust filters or expand the query range within the retention period",
-      "vbd272008ee": "Review could not cover all required content. Enforce mode rejects the request. Incomplete coverage alone does not establish a policy violation.",
-      "v11e3f6b3fb": "The review service was unavailable. This request has no assessment; it cannot be assumed allowed.",
-      "v1c95bd5df8": "Model review",
+      "vbd272008ee": "The gateway rejected this request under the policy in effect at the time because some content could not be checked, which does not establish a policy violation",
+      "v11e3f6b3fb": "The gateway rejected this request because review could not complete, with no finding of a violation",
+      "v1c95bd5df8": "Past model review",
       "vd6b4fa901e": "Protocol / model",
       "va384adb595": "Rejection code",
       "v478252ed16": "Strict rule termination is disabled. Rules marked strict will not independently terminate requests.",
@@ -2281,52 +2271,22 @@
       "vde907d10df": "Normal",
       "v5b106073e5": "Try another search or source filter",
       "v4726205c1d": "Changes take effect after saving. Drafts are preserved if saving fails or a version conflict occurs.",
-      "v39eae64cfc": "On",
-      "v5d0ae622f6": "Off",
-      "ve1e99329f5": "Disabling stops local evaluation and upstream refusal feedback. Claude privacy redaction continues independently.",
-      "v919be86fa8": "Observe mode records proposed actions and allows requests without blocking",
+      "ve1e99329f5": "When off, no local assessment, restrictions or sample collection, Claude privacy redaction continues independently",
+      "v919be86fa8": "Observe mode records expected results and allows requests, without blocking or enforcing restrictions",
       "vcec3312ddf": "Use observe mode to assess false positives before switching to enforce mode",
-      "v94869cb540": "Action on match",
+      "v94869cb540": "Hit action",
       "v8ed524612f": "Warn and allow",
       "vcc5c38e363": "1–1000, default 50",
       "v1fa597eb85": "Strict rules",
-      "vcd03660f2b": "A strict rule reaching its own threshold terminates the request without model review",
-      "v2574baaeeb": "Must be at least the decision threshold; default 90",
+      "vcd03660f2b": "In enforce mode, block if any category reaches its strict score threshold, regardless of the hit action",
+      "v2574baaeeb": "At least the risk threshold, default 90",
       "v620a7ba114": "Applies when strict rule termination is enabled",
-      "v566322dc34": "Uses a separate review endpoint and key pool, without occupying the protected account pool",
-      "vc19a51e622": "The fields below are required when enabled",
-      "vdc6b8ca001": "Disabled; local evaluation still runs",
-      "v13675a46f3": "Locally matched requests",
-      "v77ff204272": "API format",
-      "vfcd42b189c": "HTTPS is required; loopback addresses may use HTTP. Text under review is sent to this endpoint.",
-      "v96f67b1c6d": "Saved keys are not shown, separate multiple keys with commas, semicolons or whitespace, saving replaces the entire pool",
-      "v214f49053d": "Leave blank to keep saved keys",
-      "v44cf8ef365": "Paste keys",
-      "v915e0a0219": "Key status",
-      "v3a116815bc": "keys",
-      "vce1a8af929": "Undo clearing",
-      "va44ab14f93": "Clear saved keys",
-      "v3b5e5025a2": "Block when review fails",
-      "v7bc475ac5c": "Reject on review failure when enabled, otherwise keep the local decision, while observe mode only records the result",
-      "va42c8d6a89": "Advanced parameters",
-      "v5b84171145": "Moderations uses thresholds for 13 fixed categories defined by the server",
-      "vda8d65aacb": "1–64",
-      "v91b1accfe1": "Review timeout",
-      "v64bf22306d": "1–60 seconds",
-      "vda7512fd67": "Review input limit",
-      "v9766e548ee": "Unicode characters, 1–262144",
-      "v62a979dc3d": "Blocking confidence",
-      "v62f500bec0": "0.01–100, default 70",
-      "v85ecaa1353": "Applies to Chat Completions",
-      "v7a78c7b9fe": "Limit rejected text resubmissions in the same session after an upstream policy rejection, while observe mode only records the result",
-      "v567ddbef1c": "When disabled, upstream policy rejections create no new restrictions",
+      "v7a78c7b9fe": "Off by default, enforce mode only · Local blocks reject later requests in the same conversation · Upstream policy rejections also reject identical text · Native refusals never trigger restrictions",
+      "v567ddbef1c": "Disabling pauses existing restrictions and prevents new ones",
       "v3252ee16b3": "Restriction duration",
-      "vbae9cf0407": "1–720 hours, default 168",
-      "va98c750283": "Models produce rule drafts only; they never publish directly",
+      "vbae9cf0407": "1–720 hours, default 24",
       "v8891ea4fff": "Collect refusal samples",
-      "v5c91f24dfd": "Collect redacted samples from upstream rejections so administrators can generate rule drafts during review",
-      "v9ed53f0589": "Used to infer rule drafts from samples when the review API uses Moderations",
-      "v4b47e6480f": "Required only when the review API uses Moderations",
+      "v5c91f24dfd": "Collect redacted samples of upstream policy rejections and native refusals for inspection in All candidate records",
       "v17656d30f5": "Some settings need correction",
       "v2fb2610a09": "Unsaved changes",
       "vaf5d747ce3": "No changes"
@@ -2758,7 +2718,7 @@
         "outbound_proxy": "Proxy",
         "account_group": "Group",
         "prompt_guard_candidate": "Review rule",
-        "prompt_guard_lock": "Repeat-request restriction",
+        "prompt_guard_lock": "Conversation restriction",
         "prompt_guard_record": "Review record",
         "runtime_settings": "System settings",
         "codex_privacy": "Codex privacy",
@@ -2804,7 +2764,7 @@
           "rule_saved": "Save review rule",
           "rule_transition": "Change rule state",
           "lock_released": "Release restriction",
-          "record_processed": "Manual triage"
+          "record_processed": "Handle event"
         },
         "admin_api_key": {
           "replace": "Replace admin API key",
@@ -3447,6 +3407,7 @@
     "running": "Testing",
     "previousRecord": "Previous",
     "nextRecord": "Next",
+    "recordUnavailable": "The selected record is no longer in this list · Retry or close the details",
     "tasks": {
       "progress": "{complete}/{total} · Failed {failed} · Unknown {unknown} · Not run {skipped}",
       "v4c46c90439": "Background tasks",

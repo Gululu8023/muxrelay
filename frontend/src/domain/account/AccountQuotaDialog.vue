@@ -17,9 +17,10 @@ function newRedemptionId() {
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { UButton, UDialog, UNotice, UToggleRow, UValue } from '@/ui'
 import DetailList from '@/patterns/DetailList.vue'
+import RecordStats from '@/patterns/RecordStats.vue'
 import ReconcilePanel from '@/patterns/ReconcilePanel.vue'
 import ConfigComparison from '@/patterns/ConfigComparison.vue'
-import type { Account } from '@/api/modules/accounts'
+import type { Account, AccountQuotaForecast } from '@/api/modules/accounts'
 import { batchUpdateAccounts, getAccountDetail, getAccountQuotaForecast, getAccountResetCredits, consumeAccountResetCredit } from '@/api/modules/accounts'
 import { getPendingAccountResetCredit, resolveAccountResetCredit } from '@/api/modules/accounts/reset-credits'
 import type { AccountResetCredit } from '@/api/modules/accounts/reset-credits'
@@ -29,6 +30,7 @@ import { useRemoteData } from '@/composables/useRemoteData'
 import { ApiError } from '@/api/request'
 import { operationError } from '@/utils/errors'
 import { formatDate, formatNumber, formatUsd, t } from '@/i18n'
+import { fmtCompact, fmtRelative, fmtUpdated } from '@/utils/format'
 const props = defineProps<{ account: Account | null, kind: 'forecast' | 'credits' }>()
 const emit = defineEmits<{ close: [], changed: [] }>()
 const busy = ref(false), error = ref(''), resultCode = ref('')
@@ -51,6 +53,24 @@ watch([() => props.account, () => props.kind], () => {
 }, { immediate: true })
 onScopeDispose(() => controller.abort())
 const { data: forecast, loading: forecastLoading, error: forecastError } = useRemoteData(signal => props.account && props.kind === 'forecast' ? getAccountQuotaForecast({ accountId: props.account.id }, { signal, silent: true }) : Promise.resolve(null))
+// 只展示对应周期的真实窗口，不能把周、月之间的折算值当作独立额度。
+const forecasts = computed(() => forecast.value?.forecasts.filter(item => !item.extrapolated) ?? [])
+// 观测时间看数据是否新鲜，重置时间同时给出具体时刻与剩余时长；每分钟刷新相对时间。
+const now = ref(Date.now()), forecastClock = setInterval(() => { now.value = Date.now() }, 60_000)
+onScopeDispose(() => clearInterval(forecastClock))
+function forecastStats(value: AccountQuotaForecast) {
+  const monthly = value.period === 'monthly'
+  return [
+    { label: t(monthly ? 'console.account.forecastMonthlyTotal' : 'console.account.v31cd9d92a1'), value: value.estimatedTokens == null ? null : fmtCompact(value.estimatedTokens) + ' Token' },
+    { label: t('console.account.v69798fa8e7'), value: value.estimatedUsd == null ? null : formatUsd(String(value.estimatedUsd)) },
+    { label: t(monthly ? 'console.account.forecastMonthlyUsed' : 'console.account.forecastUsed'), value: value.source?.usedPercent == null ? null : formatNumber(value.source.usedPercent) + '%' },
+  ]
+}
+// 样本较少或观测不完整时如实说明，接在底部说明之后，不单独占一条提示。
+const forecastNote = computed(() => {
+  const incomplete = forecasts.value.some(value => !value.unavailableReason && (value.lowSample || value.incompleteCost || value.incompleteTokens))
+  return t(incomplete ? 'console.account.forecastHintIncomplete' : 'console.account.forecastHint')
+})
 const { data: snapshot, pending: readingCredits, error: creditError, refresh: readCredits } = useRemoteData(async signal => {
   const account = props.account
   if (!account || props.kind !== 'credits') return null
@@ -207,22 +227,26 @@ async function accept(keep: boolean) {
       <UButton size="sm" variant="ghost" :disabled="busy" @click="readCredits">{{ t('console.refresh') }}</UButton>
     </template>
     <template v-else-if="kind === 'forecast'">
-      <template v-for="item in forecast?.forecasts ?? []" :key="item.period">
-        <UNotice v-if="item.unavailableReason" tone="info">{{ t('console.account.' + item.period) }} · {{ t('console.account.forecastReason.' + item.unavailableReason) }}</UNotice>
-        <DetailList v-else :items="[{ label: t('console.account.ve9bf2c2fea'), key: 'period' }, { label: t('common.v937683da32'), key: 'used' }, { label: t('console.account.v31cd9d92a1'), key: 'tokens' }, { label: t('console.account.v69798fa8e7'), key: 'cost' }]"><template #default="{ item: row }"><template v-if="row.key === 'period'">{{ t('console.account.' + item.period) }}</template><UValue v-else-if="row.key === 'used'" :value="item.source?.usedPercent == null ? null : formatNumber(item.source.usedPercent) + '%'" /><UValue v-else-if="row.key === 'tokens'" :value="item.estimatedTokens" compact unit="Token" /><UValue v-else :value="item.estimatedUsd == null ? null : formatUsd(String(item.estimatedUsd))" /></template></DetailList>
-        <p v-if="item.source" class="faint aq__hint">{{ item.source.label }} · {{ formatDate(item.source.observedAt) }} · {{ formatDate(item.source.resetAt) }}</p>
-        <UNotice v-if="item.lowSample || item.incompleteCost || item.incompleteTokens" tone="warn">{{ t('console.account.forecastIncomplete') }}</UNotice>
-      </template>
-      <p class="faint aq__hint">{{ t('console.account.forecastHint') }}</p>
+      <div v-for="item in forecasts" :key="item.period" class="aq__forecast">
+        <p v-if="item.unavailableReason" class="aq__empty"><template v-if="item.source">{{ t('console.quotaWindow.' + item.period) }} · </template>{{ t('console.account.forecastReason.' + item.unavailableReason) }}</p>
+        <template v-else>
+          <RecordStats :items="forecastStats(item)" />
+          <p v-if="item.source" class="faint aq__basis">{{ t('console.account.forecastBasis', { observed: fmtRelative(item.source.observedAt ? Date.parse(item.source.observedAt) : null, now) ?? '—', reset: fmtUpdated(item.source.resetAt), remaining: fmtRelative(Date.parse(item.source.resetAt), now) ?? '—' }) }}</p>
+        </template>
+      </div>
+      <p class="faint aq__hint">{{ forecastNote }}</p>
     </template>
-    <template #footer><UButton :disabled="busy" @click="emit('close')">{{ t('console.close') }}</UButton><template v-if="kind === 'credits' && decision"><UButton @click="accept(false)">{{ t('console.reconcile.useLatest') }}</UButton><UButton variant="primary" @click="accept(true)">{{ t('console.reconcile.keepMine') }}</UButton></template><UButton v-else-if="kind === 'credits' && !reconcile && baseline?.capabilities.quotaCredits && autoCredits !== baseline.autoUseQuotaCredits" variant="primary" :loading="busy" @click="saveCredits">{{ t('console.save') }}</UButton><UButton v-if="kind === 'credits' && confirming" variant="danger" :disabled="!canConfirm" :loading="busy" @click="consume">{{ t('console.account.v96f2cb4f04') }}</UButton></template>
+    <template #footer><!-- 额度预测只供查看，关闭为主按钮；重置卡视图另有保存等主操作 --><UButton :variant="kind === 'forecast' ? 'primary' : 'secondary'" :disabled="busy" @click="emit('close')">{{ t('console.close') }}</UButton><template v-if="kind === 'credits' && decision"><UButton @click="accept(false)">{{ t('console.reconcile.useLatest') }}</UButton><UButton variant="primary" @click="accept(true)">{{ t('console.reconcile.keepMine') }}</UButton></template><UButton v-else-if="kind === 'credits' && !reconcile && baseline?.capabilities.quotaCredits && autoCredits !== baseline.autoUseQuotaCredits" variant="primary" :loading="busy" @click="saveCredits">{{ t('console.save') }}</UButton><UButton v-if="kind === 'credits' && confirming" variant="danger" :disabled="!canConfirm" :loading="busy" @click="consume">{{ t('console.account.v96f2cb4f04') }}</UButton></template>
   </UDialog>
 </template>
 
 <style scoped>
 .aq__grid { margin-top: var(--space-3); }
 .aq__toggles { margin-top: var(--space-3); }
+.aq__forecast + .aq__forecast { margin-top: var(--space-4); }
 .aq__hint { margin-top: var(--space-2); font-size: var(--fs-hint); }
+.aq__basis { margin: var(--space-2) 0 0; font-size: var(--text-xs); }
+.aq__empty { margin: 0; padding: var(--space-5) 0; text-align: center; color: var(--text-2); font-size: var(--text-sm); }
 .aq__card { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); margin-top: var(--space-3); padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-md); }
 .aq__card p { font-size: var(--text-xs); margin-top: 2px; }
 </style>

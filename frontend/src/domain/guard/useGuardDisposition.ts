@@ -5,19 +5,27 @@ import type { GuardDispositionAction, GuardDispositionTarget } from '@/api/modul
 import { operationError } from '@/utils/errors'
 import { t } from '@/i18n'
 
-/** 限制变更及主动入队均须留下说明；结案可仅保存结论选项。 */
-export const reasonRequired = (action: GuardDispositionAction) => action === 'keep' || action === 'release' || action === 'reopen'
-/** 标记已核查时把结论选项并入说明，与服务端 1000 个 Unicode 字符上限按同一口径计算。 */
-export function dispositionReason(action: GuardDispositionAction, conclusion: string, note: string) {
-  return action === 'resolve' ? [t('guardWorkflow.' + conclusion), note.trim()].filter(Boolean).join(' · ') : note.trim()
+/**
+ * 服务端要求限制变更和重新处置带非空说明。待处置事件的解除与保留会由 dispositionReason 自动写入
+ * 「确认误报」「确认违规」结论，补充说明可选；已办结事件解除限制和重新入队没有结论可写，须手填。
+ */
+export const reasonRequired = (action: GuardDispositionAction, pendingReview: boolean) =>
+  action === 'reopen' || action === 'release' && !pendingReview
+/** 只有待处置事件解除限制才表示确认误报。已办结事件与过期记录的限制可单独解除。 */
+export function dispositionLabel(action: GuardDispositionAction, pendingReview: boolean) {
+  return t(action === 'release' && pendingReview ? 'guardWorkflow.confirmRelease' : 'guardWorkflow.actions.' + action)
 }
-/** 完成核查的结论选项，按“请求正常 → 判定成立但无需动作 → 已在外部处置”排列；结论只并入说明文字保存，不改变接口结构。 */
-export const conclusionOptions = ['falsePositive', 'noAction', 'actionTaken'] as const
+/** 将结论与人工说明一并保存，合计不得超过服务端的 1000 个 Unicode 字符上限。 */
+export function dispositionReason(action: GuardDispositionAction, conclusion: GuardConclusion, note: string, pendingReview: boolean) {
+  const result = action === 'resolve' ? conclusion : action === 'keep' ? 'violation' : action === 'release' && pendingReview ? 'falsePositive' : null
+  return result ? [t('guardWorkflow.' + result), note.trim()].filter(Boolean).join(' · ') : note.trim()
+}
+export const conclusionOptions = ['falsePositive', 'violation', 'noAction'] as const
 export type GuardConclusion = typeof conclusionOptions[number]
 export const reasonTooLong =(reason: string) => Array.from(reason).length > 1000
 
 /**
- * 人工核查提交：记录详情底栏与批量／解除弹窗共用。
+ * 事件处置提交：记录详情底栏与批量／解除弹窗共用。
  * 失败时结果未知，只有切换目标或读取到新快照才能重置。提交不自动重试。
  */
 export function useGuardDisposition() {

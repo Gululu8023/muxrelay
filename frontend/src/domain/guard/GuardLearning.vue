@@ -15,16 +15,19 @@ import ListPanel from '@/patterns/ListPanel.vue'
 import ListToolbar from '@/patterns/ListToolbar.vue'
 import GuardCandidateDialog from './GuardCandidateDialog.vue'
 const state = useGuardState(), status = usePageState('guard.learning.status', 'pending'), page = usePageState('guard.learning.page', 1), pageSize = usePageState('guard.learning.size', 20), selected = ref<number | null>(null), position = ref(0), pendingPosition = ref<number | null>(null)
-const savedSelection = ref<number | null>(null), total = ref(0)
+const savedSelection = ref<number | null>(null)
 const route = useRoute(), router = useRouter(), ruleId = computed(() => typeof route.query.ruleId === 'string' ? route.query.ruleId : undefined)
 // 规则跨平台共享；从历史命中定位撤回候选时，不受证据来源协议或上次待审核筛选限制。
 const protocol = computed(() => ruleId.value ? undefined : state.query.value.protocol)
 watch(ruleId, value => { if (value) { status.value = ''; page.value = 1 } }, { immediate: true, flush: 'sync' })
 usePageScope('guard.learning', () => JSON.stringify([protocol.value, ruleId.value]), page)
 watch([status, pageSize, () => state.scope.value, ruleId], () => { page.value = 1; selected.value = null; pendingPosition.value = null; savedSelection.value = null })
-const { data, loading, error, refresh } = useRemoteData(signal => { void state.asOf.value; return getGuardCandidates({ page: page.value, pageSize: pageSize.value, protocol: protocol.value, ruleId: ruleId.value, status: status.value || undefined }, { signal, silent: true }) }, { cache: 'guard.learning', key: () => JSON.stringify([protocol.value, ruleId.value, status.value, page.value, pageSize.value]) })
+const { data, loading, pending, error, refresh } = useRemoteData(signal => { void state.asOf.value; return getGuardCandidates({ page: page.value, pageSize: pageSize.value, protocol: protocol.value, ruleId: ruleId.value, status: status.value || undefined }, { signal, silent: true }) }, { cache: 'guard.learning', key: () => JSON.stringify([protocol.value, ruleId.value, status.value, page.value, pageSize.value]) })
 function clearRule() { void router.replace({ query: { ...route.query, ruleId: undefined } }) }
 const rows = computed(() => data.value?.items.map(item => ({ ...item, candidateId: item.id, id: String(item.id) })) ?? [])
+// 跨页期间列表可能缩短，不能把不存在的目标替换成第一页或最后一条。
+const missingTarget = computed(() => pendingPosition.value !== null && savedSelection.value === null && !pending.value && !error.value && !!data.value && !data.value.items[pendingPosition.value])
+const navigationError = computed(() => error.value || (missingTarget.value ? t('console.recordUnavailable') : ''))
 const columns = computed<TableColumn[]>(() => [
   { key: 'status', label: t('console.guard.candidateColumns.status'), width: '96px' },
   { key: 'rule', label: t('console.guard.candidateColumns.rule'), minWidth: '240px' },
@@ -38,18 +41,21 @@ const columns = computed<TableColumn[]>(() => [
 const qualityTint = (value: string) => value === 'complete' ? 'tint-green' : value === 'truncated' ? 'tint-orange' : 'is-neutral'
 const sourceTint = (value: string) => value === 'upstream_policy' ? 'tint-orange' : value === 'upstream_refusal' ? 'tint-red' : 'is-neutral'
 function open(id: number) { selected.value = id; position.value = rows.value.findIndex(row => row.candidateId === id) }
+function close() {
+  if (missingTarget.value) page.value = Math.max(1, Math.ceil(data.value!.total / pageSize.value))
+  selected.value = null; pendingPosition.value = null; savedSelection.value = null
+}
 function updated() { savedSelection.value = selected.value; refresh(); state.refresh() }
 function navigate(direction: number) {
-  if (loading.value) return
+  if (pending.value || error.value) return
   const target = position.value + direction
   if (target >= 0 && target < rows.value.length) { position.value = target; selected.value = rows.value[target]!.candidateId }
   else if (direction < 0 && page.value > 1) { pendingPosition.value = pageSize.value - 1; page.value-- }
   else if (direction > 0 && page.value * pageSize.value < (data.value?.total ?? 0)) { pendingPosition.value = 0; page.value++ }
 }
-// 缓存在注册监听前已恢复；详情导航不能等待后台刷新后才获得总数。
-watch(data, value => {
-  if (!value) return
-  total.value = value.total
+// 跨页和保存后都要等本轮列表读取成功，缓存或失败时保留原候选及待定位的位置。
+watch([data, pending, error], ([value, waiting, failed]) => {
+  if (!value || waiting || failed || missingTarget.value) return
   const maxPage = Math.max(1, Math.ceil(value.total / pageSize.value))
   if (page.value > maxPage) { page.value = maxPage; pendingPosition.value = selected.value === null ? null : 0; return }
   if (pendingPosition.value !== null) {
@@ -77,12 +83,12 @@ watch(data, value => {
       <template #cell-evidence="{ row }"><div class="gl__ev"><span class="num">{{ formatNumber(row.evidenceCount) }} {{ t('common.vf004f1d84c') }}</span><span class="gl__chip" :class="qualityTint(row.evidenceQuality)">{{ t('console.guard.quality.' + row.evidenceQuality) }}</span></div></template>
       <template #cell-rationale="{ row }"><span class="muted gl__why" :title="row.rationalePreview">{{ row.rationalePreview }}</span></template>
       <template #cell-lastSeenAt="{ row }"><span :title="formatDate(row.lastSeenAt)">{{ fmtRelative(Date.parse(row.lastSeenAt)) }}</span></template>
-      <template #cell-actions="{ row }"><div class="row-actions" @click.stop><UButton size="sm" @click="open(row.candidateId)">{{ row.status === 'pending' ? t('console.guard.v948c5c16d8') : t('console.guard.vdb8db05304') }}</UButton></div></template>
+      <template #cell-actions="{ row }"><div class="row-actions" @click.stop><UButton size="sm" :disabled="pending || !!error" @click="open(row.candidateId)">{{ row.status === 'pending' ? t('console.guard.v948c5c16d8') : t('console.guard.vdb8db05304') }}</UButton></div></template>
       <template #empty><UEmpty :title="t('console.guard.v6312acc1a2')" :hint="t('console.guard.v7478b86a65')" /></template>
     </UTable>
     <template #footer><UPagination v-model:page="page" v-model:page-size="pageSize" :total="data?.total ?? 0" :disabled="loading" /></template>
   </ListPanel>
-  <GuardCandidateDialog :id="selected" :index="(page - 1) * pageSize + position" :total="total" :navigation-loading="loading" :navigation-error="error" @retry-navigation="refresh" @close="selected = null; pendingPosition = null; savedSelection = null" @saved="updated" @prev="navigate(-1)" @next="navigate(1)" />
+  <GuardCandidateDialog :id="selected" :index="(page - 1) * pageSize + position" :total="data?.total ?? 0" :navigation-loading="pending || pendingPosition !== null || savedSelection !== null" :navigation-error="navigationError" @retry-navigation="refresh" @close="close" @saved="updated" @prev="navigate(-1)" @next="navigate(1)" />
 </template>
 <style scoped>
 .gl__rule { display: grid; line-height: 1.4; font-size: var(--text-sm); min-width: 0; }

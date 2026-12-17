@@ -37,17 +37,17 @@ impl HostPromptGuard {
         &self,
         context: &PromptGuardContext<'_>,
         feedback: &Feedback,
-        locked: bool,
+        lock_event: Option<&str>,
     ) -> Result<(), &'static str> {
+        let locked = lock_event.is_some();
         let scopes: Vec<_> = feedback
             .lock_scopes
             .iter()
             .filter(|scope| locked || scope.starts_with("session:"))
             .cloned()
             .collect();
-        if scopes.is_empty() || !locked && feedback.lock_hours.is_none() {
-            return Ok(());
-        }
+        // 本地拦截始终留存原始事件。未启用限制或没有会话标识时，不创建提示词重放锁。
+        let lock_hours = feedback.lock_hours.filter(|_| !scopes.is_empty());
         let incident = GuardIncident {
             request_id: context.request_id.into(),
             client_key_id: context.client_key_id.into(),
@@ -65,15 +65,17 @@ impl HostPromptGuard {
             }
             .into(),
         };
-        self.store
+        let store = self
+            .store
             .as_ref()
-            .ok_or("prompt_guard_store_unavailable")?
-            .record_incident(incident, if locked { None } else { feedback.lock_hours })
-            .await
-            .map_err(|_| "prompt_guard_store_unavailable")
+            .ok_or("prompt_guard_store_unavailable")?;
+        match lock_event {
+            Some(event_id) => store.record_lock_hit(&incident, event_id).await,
+            None => store.record_incident(incident, lock_hours).await,
+        }
+        .map_err(|_| "prompt_guard_store_unavailable")
     }
     pub(super) fn prepare_feedback(
-        &self,
         operation: &Operation,
         envelope: &Envelope,
         config: &PromptGuardConfig,
@@ -168,8 +170,17 @@ impl HostPromptGuard {
         let Some(value) = context.state.take_feedback() else {
             return;
         };
-        let Ok(feedback) = serde_json::from_value::<Feedback>(value) else {
+        let Ok(feedback) = serde_json::from_value::<Option<Feedback>>(value) else {
             tracing::error!("invalid internal prompt guard feedback");
+            return;
+        };
+        // 检查故障放行时可能没有可用输入。上游明确给出的结论仍属于本次请求，不能据此补造证据或限制。
+        let Some(feedback) = feedback else {
+            context.state.upstream_policy(UpstreamPolicyAssessment {
+                code: code.into(),
+                recorded: false,
+                lock_applied: false,
+            });
             return;
         };
         let lock_hours = feedback.lock_hours.filter(|_| allow_lock);
@@ -240,7 +251,7 @@ impl HostPromptGuard {
 }
 
 fn limit_evidence(blocks: Vec<String>) -> (Vec<String>, bool) {
-    // 预览中的换行也占用预算；截断保留块结构，但截断证据不能自动学习。
+    // 预览中的换行也占用预算，截断时保留块结构并标明证据不完整。
     let complete = blocks
         .iter()
         .map(|text| text.chars().count())

@@ -16,7 +16,14 @@ let controller = new AbortController()
 watch([() => props.account, () => props.kind], () => { controller.abort(); controller = new AbortController(); page.value = 1; busy.value = false; error.value = '' })
 onScopeDispose(() => controller.abort())
 const { data: models, error: modelError, refresh: readModels } = useRemoteData(signal => props.account && props.kind === 'models' ? getAccountModels({ accountId: props.account.id }, { signal, silent: true }) : Promise.resolve(null))
-const { data: concurrency, error: concurrencyError, loading, refresh: readConcurrency } = useRemoteData(signal => props.account && props.kind === 'concurrency' ? getAccountConcurrency({ accountId: props.account.id, page: page.value, pageSize: 20 }, { signal, silent: true }) : Promise.resolve(null))
+const { data: concurrency, error: concurrencyError, loading, pending, refresh: readConcurrency } = useRemoteData(async signal => {
+  if (!props.account || props.kind !== 'concurrency') return null
+  const result = await getAccountConcurrency({ accountId: props.account.id, page: page.value, pageSize: 20 }, { signal, silent: true })
+  // 并发请求可能在翻页期间结束。越界时先切到有效页，让旧查询失效，避免展示空的末页。
+  const last = Math.max(1, Math.ceil(result.total / result.pageSize))
+  if (!signal.aborted && result.page > last) page.value = last
+  return result
+}, { key: () => props.kind === 'concurrency' ? props.account?.id : null })
 const columns = computed<TableColumn[]>(() => [{ key: 'requestId', label: t('console.account.requestId') }, { key: 'clientKeyName', label: t('console.account.clientKey') }, { key: 'model', label: t('console.account.models') }, { key: 'startedAt', label: t('console.account.startedAt') }])
 async function action(kind: 'refreshModels' | 'catalog') {
   if (!props.account || busy.value) return
@@ -36,7 +43,7 @@ async function action(kind: 'refreshModels' | 'catalog') {
 <template>
   <AccountProfileDialog v-if="kind === 'profile'" :account="account" @close="emit('changed'); emit('close')" />
   <AccountQuotaDialog v-else-if="kind === 'forecast' || kind === 'credits'" :account="account" :kind="kind" @close="emit('close')" @changed="emit('changed')" />
-  <UDialog v-else :open="!!account" :title="t(kind === 'concurrency' ? 'console.account.liveRequests' : 'console.account.' + kind)" size="lg" @close="!busy && emit('close')">
+  <UDialog v-else :open="!!account" :title="t(kind === 'concurrency' ? 'console.account.liveRequests' : 'console.account.' + kind)" size="lg" :stable="kind === 'concurrency'" @close="!busy && emit('close')">
     <UNotice v-if="error || modelError || concurrencyError" tone="danger">{{ error || modelError || concurrencyError }}</UNotice>
     <template v-if="kind === 'models'">
       <div class="ai__actions"><UButton :loading="busy" @click="action('refreshModels')">{{ t('console.refresh') }}</UButton><UButton v-if="account?.provider === 'openai' && account.authenticationKind === 'oauth'" :disabled="busy" @click="action('catalog')">{{ t('console.account.downloadCatalog') }}</UButton></div>
@@ -45,7 +52,7 @@ async function action(kind: 'refreshModels' | 'catalog') {
     <template v-else-if="kind === 'concurrency'">
       <UNotice tone="info">{{ t('console.account.concurrencyFacts') }}</UNotice><p v-if="concurrency">{{ formatDate(concurrency.observedAt) }}</p>
       <UTable :columns="columns" :rows="(concurrency?.entries ?? []).map(item => ({ ...item, id: item.leaseId }))" :loading="loading"><template #cell-startedAt="{ row }"><span class="mono">{{ formatDate(row.startedAt) }}</span></template></UTable>
-      <UPagination v-model:page="page" :page-size="20" :sizes="[20]" :total="concurrency?.total ?? 0" :disabled="loading" /><UButton @click="readConcurrency">{{ t('console.refresh') }}</UButton>
+      <UPagination :page="concurrency?.page ?? 1" :page-size="20" :sizes="[20]" :total="concurrency?.total ?? 0" :disabled="pending" @update:page="page = $event" /><UButton :disabled="pending" @click="readConcurrency">{{ t(concurrencyError ? 'console.retry' : 'console.refresh') }}</UButton>
     </template>
     <template #footer><UButton :disabled="busy" @click="emit('close')">{{ t('console.close') }}</UButton></template>
   </UDialog>

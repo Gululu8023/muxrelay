@@ -3,7 +3,7 @@ import { useRouter } from 'vue-router'
 import ChartSummary from '@/patterns/ChartSummary.vue'
 import { getApiKeys } from '@/api/modules/keys'
 import type { UsageErrorReason, UsageListRecord } from '@/api/modules/usage'
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, onDeactivated, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { UAreaChart, UCard, UEmpty, UIconButton, UNotice, USegmented, USparkline } from '@/ui'
 import type { ChartSeries } from '@/ui'
 import { getDashboardModels, getDashboardRuntime } from '@/api/modules/dashboard'
@@ -48,13 +48,21 @@ const router = useRouter()
 provideUsageDetails()
 function openReason(reason: UsageErrorReason) { void router.push({ path: '/requests', query: { code: reason.code, source: reason.source, window: String(Date.parse(overview.value!.rangeStart)), windowEnd: String(Date.parse(overview.value!.rangeEnd)) } }) }
 // 最近请求固定展示最新 10 条，不做结果筛选。后端未传 status 时默认只返回成功请求，所以必须显式传 all。
-const selectedId = ref<string | null>(null)
 const { data: recent, loading: recentLoading, pending: recentPending, error: recentError, refresh: refreshRecent } = useRemoteData(signal => getUsageRecords({ ...query.value, currentPage: 1, pageSize: 10, status: 'all', sort: 'time', direction: 'desc' }, { signal, silent: true }), { cache: 'dashboard.recent', key: () => resourceKey() })
-watch(resourceKey, () => { selectedId.value = null })
-const index = computed(() => recent.value?.items.findIndex(row => row.id === selectedId.value) ?? -1)
-const selectedRow = ref<UsageListRecord | null>(null)
-const current = computed(() => selectedId.value ? recent.value?.items[index.value] ?? selectedRow.value : null)
-watch(current, row => { if (row) selectedRow.value = row })
+// 后台刷新会替换最新十条。弹窗固定打开时的顺序，同一请求仍可接收更新后的观测。
+const browsing = shallowRef<UsageListRecord[]>([])
+const index = ref(0)
+const current = computed(() => {
+  const row = browsing.value[index.value]
+  return row ? recent.value?.items.find(item => item.id === row.id) ?? row : null
+})
+function openRecent(row: UsageListRecord) {
+  browsing.value = recent.value?.items ?? []
+  index.value = browsing.value.findIndex(item => item.id === row.id)
+}
+function closeRecent() { browsing.value = [] }
+watch(resourceKey, closeRecent)
+onDeactivated(closeRecent)
 const recentCols = computed(() => requestColumns().filter(c => ['time', 'result', 'model', 'transport', 'key', 'platform', 'account', 'tokens', 'latency', 'cost'].includes(c.key)).map(c => ({ ...c, sortable: false })))
 const attention = computed<AttentionItem[]>(() => {
   const pool = dashboard.value?.poolSummary
@@ -135,7 +143,7 @@ watch([pending, recentPending, limitedPending, range], scheduleRefresh, { immedi
 function visible() { clearTimeout(refreshTimer); if (!document.hidden && !pending.value && !recentPending.value && !limitedPending.value) refresh() }
 document.addEventListener('visibilitychange', visible)
 onUnmounted(() => { clearTimeout(refreshTimer); document.removeEventListener('visibilitychange', visible) })
-function move(offset: number) { selectedId.value = recent.value?.items[index.value + offset]?.id ?? selectedId.value }
+function move(offset: number) { if (browsing.value[index.value + offset]) index.value += offset }
 </script>
 <template>
   <div class="page-flow dash">
@@ -180,13 +188,13 @@ function move(offset: number) { selectedId.value = recent.value?.items[index.val
       <template #actions>
         <StatusText :tone="error || recentError ? 'danger' : 'ok'">{{ t(error || recentError ? 'console.dashboard.refreshFailed' : 'console.dashboard.live') }}</StatusText>
       </template>
-      <RequestTable :columns="recentCols" :rows="recent?.items ?? []" :loading="recentLoading" @row-click="row => selectedId = row.id">
+      <RequestTable :columns="recentCols" :rows="recent?.items ?? []" :loading="recentLoading" @row-click="openRecent">
         <template #empty>
           <UEmpty :title="t('common.v8789aaa26c')" :hint="t('console.dashboard.v5721d2db7d')" />
         </template>
       </RequestTable>
     </UCard>
-    <RequestDialog :row="current" :index="Math.max(0, index)" :total="recent?.items.length ?? 0" @close="selectedId = null" @prev="move(-1)" @next="move(1)" />
+    <RequestDialog :row="current" :index="index" :total="browsing.length" @close="closeRecent" @prev="move(-1)" @next="move(1)" />
   </div>
 </template>
 

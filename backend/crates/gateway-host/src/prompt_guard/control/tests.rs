@@ -59,29 +59,6 @@ fn rule_metadata_rejects_controls_before_trimming() {
 }
 
 #[test]
-fn generated_proposals_preserve_only_administrator_metadata() {
-    let mut existing: GuardRule = serde_json::from_value(rule_json()).unwrap();
-    existing.name = "管理员名称".into();
-    existing.summary = "管理员说明".into();
-    for include_metadata in [false, true] {
-        let mut proposed = rule_json();
-        proposed["pattern"] = json!("omega");
-        if include_metadata {
-            proposed["name"] = json!("model name");
-            proposed["summary"] = json!("model summary");
-        }
-        let content = json!({"rule":proposed,"rationale":"reason"}).to_string();
-        let (regenerated, rationale) = parse_proposal(&content, Some(&existing)).unwrap();
-        assert_eq!(regenerated.name, existing.name);
-        assert_eq!(regenerated.summary, existing.summary);
-        assert_eq!(regenerated.pattern, "omega");
-        assert_eq!(rationale, "reason");
-        let (generated, _) = parse_proposal(&content, None).unwrap();
-        assert!(generated.name.is_empty() && generated.summary.is_empty());
-    }
-}
-
-#[test]
 fn catalog_exposes_metadata_only_for_custom_rules() {
     let mut rule: GuardRule = serde_json::from_value(rule_json()).unwrap();
     rule.name = "显示名称".into();

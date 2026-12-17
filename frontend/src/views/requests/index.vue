@@ -19,10 +19,10 @@ import LatencyCard from '@/domain/request/LatencyCard.vue'
 import ErrorReasonsCard from '@/domain/request/ErrorReasonsCard.vue'
 import RequestTable from '@/domain/request/RequestTable.vue'
 import RequestDialog from '@/domain/request/RequestDialog.vue'
-import { provideUsageDetails } from '@/domain/request/useUsageDetails'
+import { provideUsageDetails, useRequestNavigation } from '@/domain/request/useUsageDetails'
 import { DEFAULT_REQUEST_COLUMNS, requestColumns } from '@/domain/request/requestColumns'
 import { getUsageRecordInsightsOverview, getUsageRecords, getUsageClearBoundary, clearUsageRecords } from '@/api/modules/usage'
-import type { UsageListRecord, UsageErrorReason, UsagePageQuery, UsageRecordStatus, UsageSort } from '@/api/modules/usage'
+import type { UsageErrorReason, UsagePageQuery, UsageRecordStatus, UsageSort } from '@/api/modules/usage'
 import { useColumnVisibility } from '@/composables/useColumnVisibility'
 import { useRemoteData } from '@/composables/useRemoteData'
 import { useScope } from '@/composables/useScope'
@@ -44,8 +44,7 @@ const query = computed(() => ({ ...localTime.value, provider: localScope.value =
 const route = useRoute()
 const collapsed = ref(localStorage.getItem('muxrelay-console-rq-collapsed') === '1')
 watch(collapsed, value => localStorage.setItem('muxrelay-console-rq-collapsed', value ? '1' : '0'))
-const page = ref(1), pageSize = ref(20), selectedId = ref<string | null>(null)
-const pendingPosition = ref<number | null>(null), selectedPosition = ref(0), recordTotal = ref(0)
+const page = ref(1), pageSize = ref(20)
 const sort = ref<UsageSort>('time'), direction = ref<'asc' | 'desc'>('desc')
 const router = useRouter()
 const search = ref(''), result = ref<UsageRecordStatus | 'retried' | 'gateway'>('all'), transport = ref('all')
@@ -139,32 +138,13 @@ watch(() => route.query, value => {
 const hasFilter = computed(() => !!(search.value || result.value !== 'all' || transport.value !== 'all' || focus.value || bucket.value || reason.value || windowRange.value))
 watch(localScope, () => { if (active.value) reset() }, { flush: 'sync' })
 watch(localResource, () => { if (bucket.value) clearBucket() })
-watch([resourceKey, filters, sort, direction, pageSize], () => { pendingPosition.value = null; page.value = 1; selectedId.value = null })
+watch([resourceKey, filters, sort, direction, pageSize], () => { resetSelection(); page.value = 1 })
 const { data: overview, loading: overviewLoading, pending: overviewPending, error: overviewError, refresh: refreshOverview } = useRemoteData(signal => getUsageRecordInsightsOverview(query.value, { signal, silent: true }), { key: resourceKey, enabled: () => active.value })
-const { data: records, loading, pending: recordsPending, error, refresh: refreshRecords } = useRemoteData(signal => gateway.value ? Promise.resolve(undefined) : getUsageRecords({ ...query.value, ...filters.value, currentPage: page.value, pageSize: pageSize.value, sort: sort.value, direction: direction.value }, { signal, silent: true }), { key: () => JSON.stringify([resourceKey(), filters.value, page.value, pageSize.value, sort.value, direction.value]), enabled: () => active.value })
-watch(records, value => { if (value) page.value = Math.min(page.value, Math.max(1, Math.ceil(value.total / pageSize.value))) })
-const index = computed(() => records.value?.items.findIndex(row => row.id === selectedId.value) ?? -1)
-const selectedRow = ref<UsageListRecord | null>(null)
-const current = computed(() => selectedId.value ? records.value?.items[index.value] ?? selectedRow.value : null)
-watch(current, row => { if (row) selectedRow.value = row })
-watch(index, value => { if (value >= 0) selectedPosition.value = (page.value - 1) * pageSize.value + value })
+const { data: resultPage, loading, pending: recordsPending, error, refresh: refreshRecords } = useRemoteData(signal => gateway.value ? Promise.resolve(undefined) : getUsageRecords({ ...query.value, ...filters.value, currentPage: page.value, pageSize: pageSize.value, sort: sort.value, direction: direction.value }, { signal, silent: true }), { key: () => JSON.stringify([resourceKey(), filters.value, page.value, pageSize.value, sort.value, direction.value]), enabled: () => active.value })
+const { list: records, selection, navigating, navigationError, open, close, reset: resetSelection, move, retry } =
+  useRequestNavigation(page, pageSize, resultPage, error, refreshRecords)
 const { columns, options, toggle, reset: resetColumns } = useColumnVisibility('requests', requestColumns, DEFAULT_REQUEST_COLUMNS, ['time'])
 function changeSort(key: string) { if (sort.value === key) direction.value = direction.value === 'asc' ? 'desc' : 'asc'; else { sort.value = key as UsageSort; direction.value = 'desc' } }
-function move(offset: number) {
-  if (loading.value) return
-  const target = index.value + offset
-  if (records.value?.items[target]) selectedId.value = records.value.items[target]!.id
-  else if (offset < 0 && page.value > 1) { pendingPosition.value = pageSize.value - 1; page.value-- }
-  else if (offset > 0 && page.value * pageSize.value < (records.value?.total ?? 0)) { pendingPosition.value = 0; page.value++ }
-}
-watch(page, () => { if (pendingPosition.value === null) selectedId.value = null })
-watch(records, value => {
-  if (value) recordTotal.value = value.total
-  if (value && pendingPosition.value !== null) {
-    selectedId.value = value.items[Math.min(pendingPosition.value, value.items.length - 1)]?.id ?? null
-    pendingPosition.value = null
-  }
-})
 function pickBucket(selection:HourPick) {
   if(!overview.value)return
   const point = selection.hour == null ? undefined : overview.value.health.points[selection.hour]
@@ -180,20 +160,20 @@ function pickBucket(selection:HourPick) {
 }
 function refresh() { refreshTime(); localTime.value = { ...timeQuery.value }; refreshOverview(); refreshRecords() }
 // 离开前捕获共享滚动容器；失活后 DOM 已移走，不能再用 closest 读取位置。
-let scrollTop = 0, reopenId: string | null = null
+let scrollTop = 0, reopen: typeof selection.value = null
 onBeforeRouteLeave(() => {
   active.value = false; scrollTop = document.getElementById('request-records')?.closest('.shell__content')?.scrollTop ?? 0
-  reopenId = selectedId.value; selectedId.value = null; confirmClear.value = false
+  reopen = selection.value; close(); confirmClear.value = false
 })
 onActivated(() => {
   if (!active.value) {
-    if (externalEntry || resourceKey() !== timeResourceKey() + ':' + scope.value) { scrollTop = 0; reopenId = null }
+    if (externalEntry || resourceKey() !== timeResourceKey() + ':' + scope.value) { scrollTop = 0; reopen = null }
     externalEntry = false
     active.value = true
     localTime.value = { ...timeQuery.value }; localScope.value = scope.value; localResource.value = timeResourceKey()
     refreshOverview(); refreshRecords()
   }
-  void nextTick(() => { document.getElementById('request-records')?.closest('.shell__content')?.scrollTo({ top: scrollTop }); selectedId.value = reopenId; reopenId = null })
+  void nextTick(() => { document.getElementById('request-records')?.closest('.shell__content')?.scrollTo({ top: scrollTop }); selection.value = reopen; reopen = null })
 })
 </script>
 <template>
@@ -211,7 +191,7 @@ onActivated(() => {
       <CardRow follow cols="repeat(2, minmax(0, 1fr))"><HealthCard :data="overview?.health" :loading="overviewLoading" :selected="selectedBucket" @pick="pickBucket" /><HotspotPanel :query="query" :resource-key="resourceKey()" :selected="focus" @pick="pick" /></CardRow>
       <CardRow cap cols="repeat(2, minmax(0, 1fr))"><LatencyCard :data="overview?.performance" :loading="overviewLoading" /><ErrorReasonsCard :groups="overview?.errorReasons" :health="overview?.health" :loading="overviewLoading" :selected="reason ? reason.source + ':' + reason.code : null" @pick="pickReason" /></CardRow>
     </template>
-    <UNotice v-if="error" tone="danger">{{ error }}</UNotice>
+    <UNotice v-if="error && !navigating" tone="danger">{{ error }}</UNotice>
     <ListPanel id="request-records" class="rq__records" :fill="false" :title="t('console.requests.records')" :count="gateway ? gatewayTotal : records?.total">
       <template #toolbar><ListToolbar>
         <template #filters>
@@ -230,12 +210,12 @@ onActivated(() => {
         </template>
       </ListToolbar></template>
       <GatewayErrorsTable v-if="gateway" v-model:page="page" v-model:page-size="pageSize" :query="query" :search="searchQuery" @total="value => gatewayTotal = value" />
-      <RequestTable v-else :columns="columns" :rows="records?.items ?? []" :loading="loading" :sort-key="sort" :sort-dir="direction" @row-click="row => selectedId = row.id" @sort="changeSort">
+      <RequestTable v-else :columns="columns" :rows="records?.items ?? []" :loading="loading && !navigating" :sort-key="sort" :sort-dir="direction" @row-click="open" @sort="changeSort">
         <template #empty><UEmpty :title="t('console.requests.va17627065d')" :hint="t('console.requests.v90153fd76a')"><template #action><UButton size="sm" @click="reset">{{ t('console.audit.reset') }}</UButton></template></UEmpty></template>
       </RequestTable>
       <template #footer><UPagination v-model:page="page" v-model:page-size="pageSize" :total="(gateway ? gatewayTotal : records?.total) ?? 0" :disabled="loading" /></template>
     </ListPanel>
-    <RequestDialog :row="current" :index="selectedPosition" :total="recordTotal" :navigation-loading="loading" :navigation-error="error" @retry-navigation="refreshRecords" @close="selectedId = null; pendingPosition = null" @prev="move(-1)" @next="move(1)" />
+    <RequestDialog :row="selection?.row ?? null" :index="selection?.index ?? 0" :total="selection?.list.total ?? 0" :navigation-loading="navigating" :navigation-error="navigationError" @retry-navigation="retry" @close="close" @prev="move(-1)" @next="move(1)" />
     <UDialog :open="confirmClear" :title="t('console.requests.vf1272e1e74')" :description="t('console.requests.v6e197a33ec')" size="sm" @close="confirmClear = false">
       <UNotice v-if="clearError || boundaryError" tone="danger">{{ clearError || boundaryError }} <UButton v-if="boundaryError" @click="reloadBoundary">{{ t('console.retry') }}</UButton></UNotice>
       <p class="muted">{{ t('console.requests.v0a165d1c88') }}</p>

@@ -21,11 +21,13 @@ import { i18n, t } from '@/i18n'
 import { fmtDateTime } from '@/utils/format'
 
 const { query: timeQuery, resourceKey } = useTimeRange()
-const page = usePageState('audit.page', 1), pageSize = usePageState('audit.size', 20), selectedId = ref<string | null>(null)
+const page = usePageState('audit.page', 1), pageSize = usePageState('audit.size', 20)
+const target = ref<{ summary: AuditSummary, index: number, total: number } | null>(null)
+const pendingPosition = ref<'first' | 'last' | null>(null)
 usePageScope('audit', resourceKey, page)
 const search = usePageState('audit.search', ''), category = usePageState('audit.category', ''), result = usePageState<'' | AuditResult>('audit.result', '')
 const { query: searchQuery, submit: submitSearch } = useDebouncedSearch(search)
-watch([searchQuery, category, result, pageSize, resourceKey], () => { page.value = 1; selectedId.value = null }, { flush: 'sync' })
+watch([searchQuery, category, result, pageSize, resourceKey], () => { page.value = 1; target.value = null; pendingPosition.value = null }, { flush: 'sync' })
 const columns = computed<TableColumn[]>(() => [
   { key: 'createdAt', label: t('console.audit.fields.createdAt'), width: '180px', nowrap: true, kind: 'time' },
   { key: 'actorRef', label: t('console.audit.fields.actorRef'), width: '152px' },
@@ -65,16 +67,33 @@ function entity(row: AuditSummary) {
   return row.entityRef
 }
 const { data: bounds, loading: boundsLoading, pending: boundsPending, error: boundsError, refresh: refreshBounds } = useRemoteData(signal => getTimeRange(timeQuery.value, { signal, silent: true }), { cache: 'audit.bounds', key: resourceKey })
-const { data, loading, error, refresh } = useRemoteData(signal => {
+const { data, loading, pending: listPending, error, refresh } = useRemoteData(signal => {
   // 同一时间选择只解析一次；翻页、搜索和排序复用服务端边界。
   const params = { page: page.value, pageSize: pageSize.value, search: searchQuery.value.trim() || undefined, entityKind: category.value || undefined, result: result.value || undefined }
   if (!bounds.value) return Promise.resolve(null)
   return getAuditEvents({ ...params, start: bounds.value.start, end: bounds.value.end }, { signal, silent: true })
 }, { cache: 'audit.records', key: () => JSON.stringify([resourceKey(), page.value, pageSize.value, searchQuery.value, category.value, result.value]), enabled: () => !boundsPending.value && !!bounds.value })
-const position = ref(0), pendingPosition = ref<number | null>(null)
-const summary = computed(() => data.value?.items.find(row => row.id === selectedId.value) ?? null)
-function open(id: string) { selectedId.value = id; position.value = data.value?.items.findIndex(row => row.id === id) ?? 0 }
-const { data: detail, loading: detailLoading, error: detailError, refresh: retryDetail } = useRemoteData(signal => selectedId.value ? getAuditDetail(selectedId.value, { signal, silent: true }) : Promise.resolve(null))
+function open(row: AuditSummary) {
+  const list = data.value!
+  target.value = { summary: row, index: (page.value - 1) * pageSize.value + list.items.findIndex(item => item.id === row.id), total: list.total }
+}
+// 跨页时列表会先变化。序号和标题跟随最后一次成功的详情一起切换，关闭即清空。
+const { data: displayed, loading: detailLoading, pending: detailPending, error: detailError, refresh: retryDetail } = useRemoteData(async signal => {
+  const item = target.value
+  if (!item) return null
+  return { ...item, detail: await getAuditDetail(item.summary.id, { signal, silent: true }) }
+}, { key: () => !!target.value })
+const detail = computed(() => displayed.value?.detail)
+const summary = computed(() => target.value?.summary)
+const navigationError = computed(() => pendingPosition.value && !listPending.value && !boundsPending.value
+  ? boundsError.value || error.value || t('console.recordUnavailable') : '')
+const busy = computed(() => !!pendingPosition.value || listPending.value || detailPending.value || !!detailError.value)
+function close() {
+  const visible = displayed.value ?? target.value
+  if (visible) page.value = Math.floor(visible.index / pageSize.value) + 1
+  pendingPosition.value = null
+  target.value = null
+}
 const facts = computed(() => {
   const row = detail.value
   if (!row) return []
@@ -110,13 +129,18 @@ function changeValue(field: string, value: unknown): string {
   return display(value)
 }
 function move(offset: number) {
-  if (loading.value) return
-  const target = position.value + offset
-  if (data.value?.items[target]) { position.value = target; selectedId.value = data.value.items[target]!.id }
-  else if (offset < 0 && page.value > 1) { pendingPosition.value = pageSize.value - 1; page.value-- }
-  else if (offset > 0 && page.value * pageSize.value < (data.value?.total ?? 0)) { pendingPosition.value = 0; page.value++ }
+  if (busy.value || !displayed.value || !data.value) return
+  const position = data.value.items.findIndex(item => item.id === displayed.value!.summary.id)
+  const next = data.value.items[position + offset]
+  if (next) open(next)
+  else if (offset < 0 && page.value > 1) { pendingPosition.value = 'last'; page.value-- }
+  else if (offset > 0 && page.value * pageSize.value < data.value.total) { pendingPosition.value = 'first'; page.value++ }
 }
-watch(data, value => { if (value && pendingPosition.value !== null) { position.value = Math.min(pendingPosition.value, value.items.length - 1); selectedId.value = value.items[position.value]?.id ?? null; pendingPosition.value = null } })
+watch([data, listPending], ([list, pending]) => {
+  if (!pendingPosition.value || pending || error.value || !list) return
+  const next = list.items[pendingPosition.value === 'last' ? list.items.length - 1 : 0]
+  if (next) { pendingPosition.value = null; open(next) }
+})
 </script>
 
 <template><div class="page-fill">
@@ -127,7 +151,7 @@ watch(data, value => { if (value && pendingPosition.value !== null) { position.v
     <USelect v-model="category" :options="[{ label: t('console.guard.allCategories'), value: '' }, ...(data?.entityKinds ?? []).map(value => ({ value, label: label('categories', value) }))]" :aria-label="t('console.guard.ruleFields.category')" />
     <USelect v-model="result" :options="['', 'succeeded', 'failed', 'conflict'].map(value => ({ value, label: t('console.audit.results.' + (value || 'all')) }))" :aria-label="t('console.audit.fields.result')" />
   </template></ListToolbar></template>
-  <UTable :columns="columns" :rows="data?.items ?? []" :loading="loading || boundsLoading" @row-click="row => open(row.id)">
+  <UTable :columns="columns" :rows="data?.items ?? []" :loading="loading || boundsLoading" @row-click="open">
     <template #cell-createdAt="{ row }"><span class="mono muted">{{ fmtDateTime(Date.parse(row.createdAt)) }}</span></template>
     <template #cell-actorRef="{ row }"><span :title="row.actorRef">{{ actor(row) }}</span><span v-if="row.actorKind === 'anonymous'" class="faint au__unauthenticated">{{ t('console.audit.unverified') }}</span></template>
     <template #cell-clientIp="{ row }"><CopyText v-if="row.clientIp || row.sourceIp" :text="row.clientIp ?? row.sourceIp!" @click.stop /><span v-else class="faint">—</span><span v-if="!row.clientIp && row.sourceIp" class="faint au__unauthenticated">{{ t('console.audit.peerOnly') }}</span></template>
@@ -137,11 +161,14 @@ watch(data, value => { if (value && pendingPosition.value !== null) { position.v
     <template #cell-result="{ row }"><StatusText :tone="tones[row.result]">{{ t('console.audit.results.' + row.result) }}</StatusText></template>
     <template #empty><UEmpty :title="t('console.audit.empty')" :hint="t('console.audit.noRecordsHint')" /></template>
   </UTable><template #footer><UPagination v-model:page="page" v-model:page-size="pageSize" :total="data?.total ?? 0" :disabled="loading" /></template></ListPanel>
-  <RecordDialog :open="!!selectedId" :title="label('actions', detail?.action ?? summary?.action ?? '')" :subtitle="dialogSubtitle" :index="(page - 1) * pageSize + position" :total="data?.total ?? 0" size="lg" @close="selectedId = null" @prev="move(-1)" @next="move(1)">
+  <RecordDialog :open="!!target" :record-key="detail?.id" :title="label('actions', detail?.action ?? summary?.action ?? '')" :subtitle="dialogSubtitle" :index="displayed?.index ?? target?.index ?? 0" :total="displayed?.total ?? target?.total ?? 0" :busy="busy" size="lg" @close="close" @prev="move(-1)" @next="move(1)">
     <template #status><StatusText v-if="detail || summary" :tone="tones[(detail ?? summary)!.result]">{{ t('console.audit.results.' + (detail ?? summary)!.result) }}</StatusText></template>
     <!-- 审计详情内容少，单页显示：事件信息（两列）+ 变更内容；不用摘要条与标签页 -->
-    <template #main>
+    <template #navigationError>
+      <UNotice v-if="navigationError" tone="danger">{{ navigationError }} <UButton @click="boundsError ? refreshBounds() : refresh()">{{ t('console.retry') }}</UButton></UNotice>
       <UNotice v-if="detailError" tone="danger">{{ detailError }} <UButton @click="retryDetail">{{ t('console.retry') }}</UButton></UNotice>
+    </template>
+    <template #main>
       <p v-if="detailLoading" class="faint">{{ t('console.loading') }}</p>
       <template v-if="detail">
         <dl class="au__facts">
@@ -160,7 +187,7 @@ watch(data, value => { if (value && pendingPosition.value !== null) { position.v
         </section>
       </template>
     </template>
-    <template #footer><UButton @click="selectedId = null">{{ t('console.close') }}</UButton></template>
+    <template #footer><UButton @click="close">{{ t('console.close') }}</UButton></template>
   </RecordDialog>
 </div></template>
 <style scoped>

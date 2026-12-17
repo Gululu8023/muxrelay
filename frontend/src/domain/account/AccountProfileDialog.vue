@@ -99,7 +99,8 @@ const local = computed(() => {
   const requests = days.reduce((sum, day) => sum + day.requestCount, 0)
   const peak = Math.max(...days.map(day => day.requestCount))
   const usage = days.reduce(addDay, emptyUsage)
-  const note = usage.incomplete ? ' · ' + t(usage.tokens === null ? 'console.account.localActivity.unrecorded' : 'console.account.localActivity.observedOnly') : ''
+  // 部分日期未记录 Token 时合计只是已知部分；说明放在悬停提示里，标签保持简短，未知部分仍不计为零。
+  const hint = usage.incomplete ? t(usage.tokens === null ? 'console.account.localActivity.unrecorded' : 'console.account.localActivity.observedOnly') : undefined
   // 服务端按部署时区从周日连续返回到今天，直接分周，避免浏览器时区改变归属日期；
   // 月份标签只取日期字符串里的月份，按 UTC 格式化，与 Codex 日历的「N月」写法一致。
   const monthFormat = new Intl.DateTimeFormat(i18n.global.locale.value, { month: 'short', timeZone: 'UTC' })
@@ -116,11 +117,13 @@ const local = computed(() => {
       { label: t('console.account.localActivity.requests'), value: formatNumber(requests) },
       { label: t('console.account.localActivity.activeDays'), value: formatNumber(days.filter(day => day.requestCount > 0).length) },
       { label: t('console.account.localActivity.peakRequests'), value: formatNumber(peak) },
-      { label: t('console.quotaCell.cumulative') + note, value: usage.tokens },
-      { label: t('console.account.profileMetric.peakTokens') + note, value: usage.peak },
+      { label: t('console.quotaCell.cumulative'), value: usage.tokens, hint },
+      { label: t('console.account.profileMetric.peakTokens'), value: usage.peak, hint },
     ],
   }
 })
+// 只有本地 Token 统计带悬停说明，官方统计项没有这个字段。
+const metricHint = (item: { label: string, hint?: string }) => item.hint
 // 部分观测的标记随本周或累计范围传递，后续有记录的日期不能补全此前的未知用量。
 const localCells = computed(() => {
   let cumulative = emptyUsage
@@ -173,7 +176,7 @@ const stats = computed(() => {
           </div>
         </div>
         <dl v-if="hasActivity || local?.requests" class="ap__stats">
-          <div v-for="s in local?.metrics ?? stats" :key="s.label"><dd><UValue :value="s.value" compact /></dd><dt>{{ s.label }}</dt></div>
+          <div v-for="s in local?.metrics ?? stats" :key="s.label" :title="metricHint(s)"><dd><UValue :value="s.value" compact /></dd><dt>{{ s.label }}</dt></div>
         </dl>
         <UNotice v-else-if="localAccountId && !activityError" tone="info">{{ t(activityPending ? 'console.loading' : 'console.account.localActivity.empty') }}</UNotice>
         <UNotice v-else-if="localAccountId" tone="danger">{{ activityError }}</UNotice>
@@ -242,8 +245,9 @@ const stats = computed(() => {
       </template>
     </div>
     <template #footer>
-      <UButton @click="emit('close')">{{ t('console.close') }}</UButton>
-      <UButton :disabled="refreshing" @click="refresh"><template #icon><RefreshCw :size="14" :class="{ ap__spin: refreshing }" /></template>{{ t('console.account.v9695bcbc30') }}</UButton>
+      <!-- 查看类弹窗：工具按钮靠左，没有待完成操作，关闭为主按钮靠右。 -->
+      <UButton class="ap__tool" :disabled="refreshing" @click="refresh"><template #icon><RefreshCw :size="14" :class="{ ap__spin: refreshing }" /></template>{{ t('console.account.v9695bcbc30') }}</UButton>
+      <UButton variant="primary" @click="emit('close')">{{ t('console.close') }}</UButton>
     </template>
   </UDialog>
 </template>
@@ -254,6 +258,7 @@ const stats = computed(() => {
 .ap__who { display: flex; align-items: center; gap: var(--space-3); }
 .ap__who b { display: block; font-size: var(--text-lg); margin-bottom: 4px; }
 .ap__avatar { width: 48px; height: 48px; display: grid; place-items: center; border-radius: 50%; background: var(--accent); color: var(--accent-contrast); font-size: 20px; font-weight: 700; }
+.ap__tool { margin-right: auto; }
 .ap__stats { margin: 0; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: var(--space-3); text-align: center; }
 /* 值里混有「小时」「天」等中文单位，不用等宽字体（中文会退回衬线字体且字距过宽）；数字对齐由 UValue 的 .num 负责，值保持单行 */
 .ap__stats dd { margin: 0; font-size: var(--text-lg); font-weight: 650; white-space: nowrap; }

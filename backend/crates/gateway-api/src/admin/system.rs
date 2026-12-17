@@ -80,6 +80,13 @@ pub struct UpdateRequest {
     channel: Option<SystemUpdateChannel>,
 }
 
+/// 回滚和重启只接受操作者已经确认的安装目标
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SystemTargetRequest {
+    target_version: String,
+}
+
 impl UpdateRequest {
     /// 取出确认的目标版本原值，由更新领域负责版本规范化和校验
     #[must_use]
@@ -220,6 +227,7 @@ impl From<(SystemOperationState, crate::time::TimePresenter)> for SystemOperatio
 struct SystemUpdateStatusView {
     previous_version: Option<String>,
     current_version: Option<String>,
+    rollback_blocked_reason: Option<String>,
     need_restart: bool,
     operation: SystemOperationStateView,
 }
@@ -229,6 +237,7 @@ impl From<(SystemUpdateStatus, crate::time::TimePresenter)> for SystemUpdateStat
         Self {
             previous_version: status.previous_version,
             current_version: status.current_version,
+            rollback_blocked_reason: status.rollback_blocked_reason,
             need_restart: status.need_restart,
             operation: SystemOperationStateView::from((status.operation, time)),
         }
@@ -455,6 +464,7 @@ where
 async fn rollback<S>(
     _auth: AdminAuth,
     State(state): State<S>,
+    AdminJson(payload): AdminJson<SystemTargetRequest>,
 ) -> Result<impl IntoResponse, AdminError>
 where
     S: SessionState + Send + Sync,
@@ -462,7 +472,7 @@ where
     let result = state
         .admin_services()
         .system()
-        .rollback()
+        .rollback(payload.target_version)
         .await
         .map_err(map_system_error)?;
     let SystemOperationAccepted::Rollback {
@@ -486,6 +496,7 @@ where
 async fn restart<S>(
     _auth: AdminAuth,
     State(state): State<S>,
+    AdminJson(payload): AdminJson<SystemTargetRequest>,
 ) -> Result<impl IntoResponse, AdminError>
 where
     S: SessionState + Send + Sync,
@@ -493,7 +504,7 @@ where
     let result = state
         .admin_services()
         .system()
-        .restart()
+        .restart(payload.target_version)
         .await
         .map_err(map_system_error)?;
     let SystemOperationAccepted::Restart {

@@ -33,8 +33,9 @@ pub trait SystemService: Send + Sync {
         channel: Option<SystemUpdateChannel>,
     ) -> Result<SystemOperationAccepted, AdminError>;
     async fn update_status(&self) -> Result<SystemUpdateStatus, AdminError>;
-    async fn rollback(&self) -> Result<SystemOperationAccepted, AdminError>;
-    async fn restart(&self) -> Result<SystemOperationAccepted, AdminError>;
+    async fn rollback(&self, target_version: String)
+    -> Result<SystemOperationAccepted, AdminError>;
+    async fn restart(&self, target_version: String) -> Result<SystemOperationAccepted, AdminError>;
 }
 
 /// 保持 Host 能力窄边界的默认系统用例
@@ -91,12 +92,21 @@ impl SystemService for DefaultSystemService {
             .map_err(map_system_error)
     }
 
-    async fn rollback(&self) -> Result<SystemOperationAccepted, AdminError> {
-        self.operations.rollback().await.map_err(map_system_error)
+    async fn rollback(
+        &self,
+        target_version: String,
+    ) -> Result<SystemOperationAccepted, AdminError> {
+        self.operations
+            .rollback(target_version)
+            .await
+            .map_err(map_system_error)
     }
 
-    async fn restart(&self) -> Result<SystemOperationAccepted, AdminError> {
-        self.operations.restart().await.map_err(map_system_error)
+    async fn restart(&self, target_version: String) -> Result<SystemOperationAccepted, AdminError> {
+        self.operations
+            .restart(target_version)
+            .await
+            .map_err(map_system_error)
     }
 }
 

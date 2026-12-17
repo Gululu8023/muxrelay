@@ -6,7 +6,7 @@ import { evaluateGuard } from '@/api/modules/guard'
 import type { GuardAssessment } from '@/api/modules/guard'
 import { operationError } from '@/utils/errors'
 import { t } from '@/i18n'
-import { actionLabel, actionTone, guardCategoryLabel, guardRuleLabel, useGuardState } from './state'
+import { actionLabel, actionTone, guardCategoryLabel, guardCoverageLabel, guardReasonLabel, guardRuleLabel, guardScanFailed, useGuardState } from './state'
 import StatusText from '@/domain/shared/StatusText.vue'
 const state = useGuardState()
 const sample = ref(''), origin = ref('current_user'), result = ref<GuardAssessment | null>(null), evaluating = ref(false), evaluationError = ref('')
@@ -20,7 +20,7 @@ async function run() {
   controller?.abort(); controller = new AbortController(); const signal = controller.signal
   evaluating.value = true; evaluationError.value = ''; result.value = null
   try {
-    // 服务端执行生产本地规则；试运行不保存样例，不调用外部复审，也不伪造关键词评分。
+    // 试运行使用已保存的本地规则，不保存样例。
     const value = await evaluateGuard({ text: sample.value, origin: origin.value }, { signal, silent: true })
     if (!signal.aborted) result.value = value
   } catch (cause) { if (!signal.aborted) evaluationError.value = operationError(cause) }
@@ -35,9 +35,15 @@ async function run() {
     <div class="gs__run"><UButton variant="primary" :disabled="!sample.trim() || evaluating" :loading="evaluating" @click="run"><template #icon><Play :size="13" /></template>{{ t('console.guard.run') }}</UButton></div>
     <UNotice v-if="evaluationError" tone="danger">{{ evaluationError }}</UNotice>
     <div v-if="result" class="go__res">
-      <div class="go__rh"><StatusText :tone="actionTone[result.action]">{{ actionLabel(result.action) }}</StatusText><span v-if="result.mode === 'observe' && result.wouldAction !== 'allow'" class="faint">{{ t('console.guard.veaad0dfcd1') }}{{ actionLabel(result.wouldAction) }}</span><span class="mono">{{ t('console.guard.v2488930c4f') }} {{ result.decisionScore }}</span><span class="faint">{{ t('console.guard.v4ce4c98eb2') }} {{ t('console.guard.coverage.' + result.coverage) }}</span></div>
-      <p v-if="!result.hits.length" class="faint">{{ t('console.guard.vafdf9f6481') }}</p>
-      <ul v-else><li v-for="h in result.hits" :key="h.ruleId"><b>{{ guardRuleLabel({ id: h.ruleId, source: 'builtin' }) }}</b><span class="mono faint">{{ h.ruleId }} · {{ guardCategoryLabel(h.category) }}</span><span class="mono">{{ t('console.guard.ruleFields.weight') }} {{ h.effectiveWeight }}</span></li></ul>
+      <div class="go__rh">
+        <StatusText :tone="actionTone[result.action]">{{ actionLabel(result.action) }}</StatusText>
+        <span v-if="result.mode === 'observe' && result.wouldAction !== 'allow' && !guardScanFailed(result)" class="faint">{{ t('console.guard.observedHint', { action: actionLabel(result.wouldAction) }) }}</span>
+        <span v-if="!guardScanFailed(result)" :title="t('guardWorkflow.scoreHint')">{{ t('console.guard.score') }} {{ result.decisionScore }}</span>
+        <span class="faint">{{ t('console.guard.coverageLabel') }} · {{ guardCoverageLabel(result) }}</span>
+      </div>
+      <p v-if="guardScanFailed(result)" class="faint">{{ guardReasonLabel(result.reasonCode) }}</p>
+      <p v-else-if="!result.hits.length" class="faint">{{ t('console.guard.vafdf9f6481') }}</p>
+      <ul v-else><li v-for="h in result.hits" :key="h.ruleId"><b>{{ guardRuleLabel({ id: h.ruleId, source: 'builtin' }) }}</b><span class="mono faint">{{ h.ruleId }} · {{ guardCategoryLabel(h.category) }}</span><span class="mono">{{ t('console.guard.hit.weight') }} {{ h.weight }} · {{ t('console.guard.hit.effectiveWeight') }} {{ h.effectiveWeight ?? '—' }}</span></li></ul>
     </div>
   </div>
 </template>

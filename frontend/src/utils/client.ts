@@ -10,26 +10,28 @@ interface CodexConfigInput {
   apiKey: string
   baseUrl: string
   websocketEnabled?: boolean
+  requiresOpenaiAuth: boolean
 }
 
 export function buildCodexConfig(input: CodexConfigInput): string {
   const baseUrl = input.baseUrl.replace(/\/+$/, '')
   const websocketEnabled = input.websocketEnabled ?? CODEX_WEBSOCKET_ENABLED_BY_DEFAULT
-  // 模板只配置网关连接与能力；模型、推理偏好及默认功能开关交给客户端选择。
-  return `model_provider = "${CODEX_PROVIDER_ID}"
+  const token = input.requiresOpenaiAuth ? '' : `\nexperimental_bearer_token = ${JSON.stringify(input.apiKey)}`
+  // 显式设置 model_catalog_url 会禁用 Codex 内置模型列表的回退机制。
+  const config = `model_provider = "${CODEX_PROVIDER_ID}"
 experimental_realtime_ws_base_url = ${JSON.stringify(baseUrl)}
 
 [model_providers.${CODEX_PROVIDER_ID}]
 name = ${JSON.stringify(BRAND.name)}
-base_url = ${JSON.stringify(baseUrl)}
-model_catalog_url = ${JSON.stringify(`${baseUrl}/models`)}
-wire_api = "responses"
-supports_websockets = ${websocketEnabled}
-requires_openai_auth = false
-experimental_bearer_token = ${JSON.stringify(input.apiKey)}
+base_url = ${JSON.stringify(baseUrl)}${websocketEnabled ? '\nsupports_websockets = true' : ''}
+requires_openai_auth = ${input.requiresOpenaiAuth}${token}
 
 [model_providers.${CODEX_PROVIDER_ID}.capabilities]
-remote_compaction = "v2"
+remote_compaction = "v2"`
+
+  // 仅在跳过 Codex 登录时声明由网关代管 Actor 身份。
+  if (input.requiresOpenaiAuth) return config
+  return `${config}
 
 [model_providers.${CODEX_PROVIDER_ID}.http_headers]
 X-OpenAI-Actor-Authorization = "proxy-managed"`

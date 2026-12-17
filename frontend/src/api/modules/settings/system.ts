@@ -64,6 +64,7 @@ export interface SystemUpdateAccepted {
 
 export interface SystemUpdateStatus {
   previousVersion: string | null
+  rollbackBlockedReason: string | null
   currentVersion: string | null
   needRestart: boolean
   operation: {
@@ -124,10 +125,11 @@ export function performSystemUpdate(data: SystemUpdateTarget, options: RequestOp
   })
 }
 
-export function restartSystem(options: RequestOptions = {}) {
+export function restartSystem(data: { targetVersion: string }, options: RequestOptions = {}) {
   return request<SystemRestartAccepted>({
     url: '/api/admin/system/restart',
     method: 'POST',
+    data,
     ...options,
   })
 }
@@ -140,8 +142,8 @@ export function getSystemUpdateStatus(options: RequestOptions = {}) {
   })
 }
 
-export function rollbackSystem(options: RequestOptions = {}) {
+export function rollbackSystem(data: { targetVersion: string }, options: RequestOptions = {}) {
   return request<{ message: string, needRestart: boolean, operationId: string }>({
-    url: '/api/admin/system/rollback', method: 'POST', ...options,
+    url: '/api/admin/system/rollback', method: 'POST', data, ...options,
   })
 }

@@ -287,7 +287,7 @@ async fn prompt_guard_filters_summaries_profiles_and_key_names_share_root_facts(
 }
 
 #[tokio::test]
-async fn resolve_can_complete_an_unflagged_original_once_without_reopening() {
+async fn resolve_rejects_an_unflagged_original_without_creating_history() {
     use gateway_admin::{
         model::{AdminErrorKind, MutationActor, MutationContext},
         ports::prompt_guard::{GuardDisposition, GuardDispositionTarget},
@@ -317,7 +317,7 @@ async fn resolve_can_complete_an_unflagged_original_once_without_reopening() {
         actor: MutationActor::System,
         request_id: "guard-direct-resolve".into(),
     };
-    let resolve = || GuardDisposition {
+    let resolve = GuardDisposition {
         targets: vec![GuardDispositionTarget {
             request_id: request.id.as_str().to_owned(),
             revision: 0,
@@ -327,16 +327,13 @@ async fn resolve_can_complete_an_unflagged_original_once_without_reopening() {
         action: "resolve".into(),
         reason: "已核查".into(),
     };
-    guard.dispose(&context, resolve()).await.unwrap();
-    let stale = guard.dispose(&context, resolve()).await.unwrap_err();
-    assert_eq!(stale.kind(), AdminErrorKind::Conflict);
+    let error = guard.dispose(&context, resolve).await.unwrap_err();
+    assert_eq!(error.kind(), AdminErrorKind::Conflict);
     let history = guard
         .disposition_history(request.id.as_str())
         .await
         .unwrap();
-    assert_eq!(history.as_array().unwrap().len(), 1);
-    assert_eq!(history[0]["revision"], 1);
-    assert_eq!(history[0]["conclusion"], "resolve");
+    assert!(history.as_array().unwrap().is_empty());
     db.close().await;
 }
 

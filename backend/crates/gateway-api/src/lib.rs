@@ -169,7 +169,7 @@ impl ApiBundle {
         );
         self
     }
-    /// Provider、复审及原生缓存目录使用同一运行时，未装配时 Claude 入口关闭。
+    /// Provider 与原生缓存目录使用同一隐私运行时，未装配时 Claude 入口关闭。
     #[must_use]
     pub fn with_claude_privacy(self, runtime: Arc<gateway_veil::Runtime>) -> Self {
         assert!(

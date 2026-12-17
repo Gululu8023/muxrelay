@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { ChartSeries } from './types'
 import { formatNumber, t } from '@/i18n'
 import { fmtCompact } from '@/utils/format'
@@ -116,6 +116,8 @@ const shapes = computed(() => props.series.filter(s => s.type !== 'bar').flatMap
 const ticks = computed(() => [0, 0.25, 0.5, 0.75, 1].map(t => ({ v: min.value + (max.value - min.value) * t, r: minR.value + (maxR.value - minR.value) * t, top: y(min.value + (max.value - min.value) * t) })))
 
 const hover = ref<number | null>(null)
+// 周期变化后，旧索引不再对应当前鼠标位置，也可能超出新序列范围。
+watch(n, () => { hover.value = null })
 const box = ref<HTMLElement | null>(null)
 function onMove(e: MouseEvent) {
   const r = box.value?.getBoundingClientRect()

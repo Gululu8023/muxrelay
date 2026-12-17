@@ -13,20 +13,28 @@ import { formatDate, t } from '@/i18n'
 const props = defineProps<{ open: boolean, focusId?: string | null }>()
 const emit = defineEmits<{ close: [], retry: [] }>()
 let controller = new AbortController()
-watch(() => props.open, () => { controller.abort(); controller = new AbortController() })
 const selected = ref(''), stopping = ref(false), stopError = ref('')
+watch([() => props.open, selected], () => {
+  controller.abort(); controller = new AbortController()
+  stopError.value = ''; stopping.value = false
+})
 const taskState = useTaskState(), error = taskState.importError, refreshList = taskState.refresh
 const tasks = computed(() => ({ items: taskState.imports.value }))
-const { data: task, loading, pending: detailPending, error: detailError, refresh } = useRemoteData(signal => props.open && selected.value ? getAccountImportTask({ taskId: selected.value }, { signal, silent: true }) : Promise.resolve(null))
-watch(() => props.open, open => { if (open) { selected.value = props.focusId ?? ''; stopError.value = ''; stopping.value = false; void refreshList() } }, { immediate: true })
+const { data: task, loading, pending: detailPending, error: detailError, refresh } = useRemoteData(signal => {
+  if (!props.open || !selected.value) return Promise.resolve(null)
+  return getAccountImportTask({ taskId: selected.value }, { signal, silent: true })
+}, { key: () => props.open && !!selected.value })
+// 切换期间展示上次成功读取的任务，停止和重新导入只允许作用于已切换完成的任务。
+const selectedTask = computed(() => task.value?.taskId === selected.value)
+watch(() => props.open, open => { if (open) { selected.value = props.focusId ?? ''; void refreshList() } }, { immediate: true })
 watch(() => props.focusId, id => { if (props.open && id) selected.value = id })
 watch([tasks, () => props.open], ([value, open]) => { if (open && !selected.value) selected.value = value.items[0]?.taskId ?? '' }, { immediate: true })
 const options = computed(() => (tasks.value?.items ?? []).map(item => ({ value: item.taskId, label: formatDate(item.createdAt) + ' · ' + item.total })))
 // 详情跟随共享任务时钟，不另启一套列表轮询。
-watch(taskState.revision, () => { if (props.open && !detailPending.value && task.value && !task.value.finishedAt) refresh() })
+watch(taskState.revision, () => { if (props.open && !detailPending.value && selectedTask.value && !task.value?.finishedAt) refresh() })
 onScopeDispose(() => controller.abort())
 async function stop() {
-  if (!task.value || stopping.value) return
+  if (!task.value || !selectedTask.value || stopping.value) return
   stopping.value = true; stopError.value = ''
   const signal = controller.signal
   try { await stopAccountImportTask({ taskId: task.value.taskId }, { signal, silent: true }); if (!signal.aborted) { refresh(); refreshList() } }
@@ -57,11 +65,11 @@ const TASK_LABEL = computed(() => ({ running: t('console.account.v3eda56709c'), 
     <UEmpty v-if="!task && !loading" :title="t('console.account.v44da28716e')" :hint="t('console.account.vc598de6150')" />
     <template v-if="task">
       <div class="it__top">
-        <USelect v-if="(tasks?.items.length ?? 0) > 1" :model-value="selected" :options="options" :aria-label="t('console.account.v8ca62b571e')" @update:model-value="v => (selected = v)" />
+        <USelect v-if="(tasks?.items.length ?? 0) > 1" :model-value="task.taskId" :options="options" :disabled="stopping" :aria-label="t('console.account.v8ca62b571e')" @update:model-value="v => (selected = v)" />
         <StatusText :tone="state === 'running' ? 'info' : needs ? 'warn' : 'ok'">{{ TASK_LABEL[state] }}</StatusText>
         <div class="it__act">
-          <UButton v-if="state === 'running'" size="sm" :disabled="stopping" @click="stop">{{ t('console.account.v9d978c86d1') }}</UButton>
-          <UButton v-else-if="retryable && state !== 'stopping'" size="sm" variant="primary" @click="emit('retry')">{{ t('console.account.import.openForm') }}</UButton>
+          <UButton v-if="state === 'running'" size="sm" :disabled="stopping || !selectedTask" @click="stop">{{ t('console.account.v9d978c86d1') }}</UButton>
+          <UButton v-else-if="retryable && state !== 'stopping'" size="sm" variant="primary" :disabled="!selectedTask" @click="emit('retry')">{{ t('console.account.import.openForm') }}</UButton>
         </div>
       </div>
 

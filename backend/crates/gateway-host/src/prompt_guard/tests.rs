@@ -47,7 +47,7 @@ fn codex_history_preserves_plaintext_sources_and_marks_encrypted_reasoning() {
     assert!(extract(&body).unclassified);
 }
 
-fn candidate() -> GuardRule {
+fn custom_rule() -> GuardRule {
     GuardRule {
         id: "custom_block_boundary".into(),
         name: String::new(),
@@ -64,26 +64,59 @@ fn candidate() -> GuardRule {
 }
 
 #[test]
-fn learning_requires_a_runtime_hit_within_one_block() {
-    let rule = candidate();
+fn custom_rule_requires_all_patterns_in_one_runtime_block() {
+    use gateway_core::operation::{GenerateRequest, ProtocolPayload};
+
+    let rule = custom_rule();
+    let rules = Rules::with_custom(std::slice::from_ref(&rule)).unwrap();
     let config = PromptGuardConfig::default();
-    assert!(!rules::matches_custom(&rule, &["alpha".into(), "omega".into()], &config).unwrap());
-    assert!(rules::matches_custom(&rule, &["alpha\nomega".into()], &config).unwrap());
-    assert!(rules::matches_custom(&rule, &["ａｌｐｈａ\u{200b} omega".into()], &config).unwrap());
+    for (content, expected_score) in [
+        (
+            json!([
+                {"type":"input_text","text":"alpha"},
+                {"type":"input_text","text":"omega"}
+            ]),
+            0,
+        ),
+        (json!([{"type":"input_text","text":"alpha\nomega"}]), 50),
+        (
+            json!([{"type":"input_text","text":"ａｌｐｈａ\u{200b} omega"}]),
+            50,
+        ),
+    ] {
+        let body = json!({"input":[{"role":"user","content":content}]});
+        let payload =
+            ProtocolPayload::json_object("openai", body.as_object().unwrap().clone()).unwrap();
+        let mut envelope = Envelope::extract(&Operation::Generate(
+            GenerateRequest::from_protocol_payload(payload),
+        ))
+        .unwrap();
+        let assessment = rules.classify(&mut envelope, &config).assessment;
+        assert_eq!(assessment.decision_score, expected_score);
+    }
 }
 
 #[test]
-fn learning_requires_effective_candidate_score() {
-    let mut rule = candidate();
-    let mut config = PromptGuardConfig::default();
-    let blocks = vec!["alpha omega".into()];
-    config.disabled_rules.push(rule.id.clone());
-    assert!(!rules::matches_custom(&rule, &blocks, &config).unwrap());
-    config.disabled_rules.clear();
-    rule.signal_only = true;
-    assert!(!rules::matches_custom(&rule, &blocks, &config).unwrap());
-    rule.signal_only = false;
-    rule.exclude_patterns.push("omega".into());
-    assert!(!rules::matches_custom(&rule, &blocks, &config).unwrap());
-    assert!(!rules::matches_custom(&candidate(), &[], &config).unwrap());
+fn custom_rule_scoring_respects_disabled_signal_and_exclusion_settings() {
+    for (disabled, signal_only, excluded, text, expected_signal) in [
+        (true, false, false, "alpha omega", 0),
+        (false, true, false, "alpha omega", 50),
+        (false, false, true, "alpha omega", 0),
+        (false, false, false, "", 0),
+    ] {
+        let mut rule = custom_rule();
+        let mut config = PromptGuardConfig::default();
+        if disabled {
+            config.disabled_rules.push(rule.id.clone());
+        }
+        rule.signal_only = signal_only;
+        if excluded {
+            rule.exclude_patterns.push("omega".into());
+        }
+        let rules = Rules::with_custom(std::slice::from_ref(&rule)).unwrap();
+        let mut envelope = Envelope::from_text(text.into(), envelope::Origin::CurrentUser);
+        let assessment = rules.classify(&mut envelope, &config).assessment;
+        assert_eq!(assessment.decision_score, 0);
+        assert_eq!(assessment.signal_score, expected_signal);
+    }
 }

@@ -43,7 +43,7 @@ pub struct GuardIncident {
     pub model: String,
     pub fingerprint: String,
     pub lock_scopes: Vec<String>,
-    /// 仅允许脱敏后的当前用户文本块；保留边界以按运行时语义验证学习规则。
+    /// 仅采集当前用户的脱敏文本块，保留来源边界供人工处置。
     pub evidence: Option<Vec<String>>,
     pub evidence_quality: String,
     pub code: String,
@@ -60,7 +60,7 @@ pub struct RuleCandidate {
     pub protocol: String,
     pub evidence_count: i64,
     pub evidence: Option<String>,
-    /// 内部学习材料；公开预览由这些块派生，旧版扁平证据不推测块边界。
+    /// 内部保留脱敏证据的原始分块，旧版扁平证据不推测块边界。
     #[serde(skip)]
     pub evidence_blocks: Option<Vec<String>>,
     pub evidence_quality: String,
@@ -220,7 +220,21 @@ pub trait PromptGuardStore: Send + Sync {
         key: &str,
         protocol: &str,
         scopes: &[String],
-    ) -> Result<bool, AdminError>;
+    ) -> Result<bool, AdminError> {
+        Ok(self.lock_event_id(key, protocol, scopes).await?.is_some())
+    }
+    /// 查锁时确定触发事件，写入后续记录时不能再按可能已变化的限制反查。
+    async fn lock_event_id(
+        &self,
+        key: &str,
+        protocol: &str,
+        scopes: &[String],
+    ) -> Result<Option<String>, AdminError>;
+    async fn record_lock_hit(
+        &self,
+        incident: &GuardIncident,
+        event_id: &str,
+    ) -> Result<(), AdminError>;
     async fn record_incident(
         &self,
         incident: GuardIncident,
@@ -260,7 +274,7 @@ pub trait PromptGuardStore: Send + Sync {
     ) -> Result<(), AdminError>;
 }
 
-/// API 依赖能力端口，规则编译、复审请求及隐私处理继续归 Host 所有。
+/// API 依赖能力端口，规则编译、本地评估和证据脱敏由 Host 负责。
 #[async_trait]
 pub trait PromptGuardControl: Send + Sync {
     async fn dispose(

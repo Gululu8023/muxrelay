@@ -32,9 +32,11 @@ const columns = computed<TableColumn[]>(() => [
 ])
 const reviewing = ref<number | null>(null), position = ref(0), savedSelection = ref<number | null>(null)
 function close() { reviewing.value = null; savedSelection.value = null }
+// 新建草稿使用 id=0，不属于当前分页，保存后仍在原对话框内审核和发布。
+function newDraft() { savedSelection.value = null; position.value = 0; reviewing.value = 0 }
 // 刷新失败时保留保存后的恢复锚点，不能按旧快照翻条。
 function review(index: number) { if (refreshing.value || error.value) return; savedSelection.value = null; position.value = index; reviewing.value = rows.value[index]?.candidateId ?? null }
-function saved() { savedSelection.value = reviewing.value; refresh(); state.refresh() }
+function saved() { if (reviewing.value !== 0) savedSelection.value = reviewing.value; refresh(); state.refresh() }
 watch([() => state.scope.value, allCandidates], close, { flush: 'sync' })
 watch([pending, refreshing, error], ([value, busy, failed]) => {
   if (!value || busy || failed || reviewing.value === null || savedSelection.value !== reviewing.value) return
@@ -53,8 +55,11 @@ watch([pending, refreshing, error], ([value, busy, failed]) => {
     </template>
     <template v-else>
       <UNotice v-if="error" tone="danger">{{ error }} <UButton :loading="refreshing" @click="refresh">{{ t('console.retry') }}</UButton></UNotice>
+      <div class="grm__actions">
+        <UButton size="sm" @click="openAll">{{ t('console.guard.allCandidates') }}</UButton>
+        <UButton size="sm" @click="newDraft">{{ t('console.guard.manualDraft') }}</UButton>
+      </div>
       <UCard v-if="pending?.length" :title="t('console.guard.pendingCandidates', { count: formatNumber(pending.length) })" :description="t('console.guard.pendingCandidatesHint')" flush>
-        <template #actions><UButton size="sm" @click="openAll">{{ t('console.guard.allCandidates') }}</UButton></template>
         <UTable :columns="columns" :rows="rows" @row-click="row => review(rows.findIndex(item => item.id === row.id))">
           <template #cell-rule="{ row }"><div class="grm__rule"><b>{{ row.rule ? guardRuleLabel({ id: row.rule.id, name: row.rule.name, source: 'custom' }) : t('console.guard.evidenceOnly') }}</b><span v-if="row.rule" class="mono faint">{{ row.rule.id }}</span></div></template>
           <template #cell-category="{ row }">{{ row.rule ? guardCategoryLabel(row.rule.category) : '—' }}</template>
@@ -65,12 +70,13 @@ watch([pending, refreshing, error], ([value, busy, failed]) => {
       </UCard>
       <GuardRules :key="guardListKey(route.query)" />
     </template>
-    <GuardCandidateDialog :id="reviewing" :index="position" :total="rows.length" :navigation-loading="refreshing || !!error" :navigation-error="error" @retry-navigation="refresh" @close="close" @saved="saved" @prev="review(position - 1)" @next="review(position + 1)" />
+    <GuardCandidateDialog :id="reviewing" :index="position" :total="reviewing === 0 ? 1 : rows.length" :navigation-loading="reviewing !== 0 && (refreshing || savedSelection !== null)" :navigation-error="reviewing === 0 ? undefined : error" @retry-navigation="refresh" @close="close" @saved="saved" @prev="review(position - 1)" @next="review(position + 1)" />
   </div>
 </template>
 <style scoped>
 .grm { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: var(--space-4); }
 .grm__back { align-self: flex-start; }
+.grm__actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
 .grm__rule { display: grid; gap: 2px; min-width: 0; }
 .grm__rule .faint { font-size: var(--text-xs); }
 </style>

@@ -8,7 +8,7 @@ use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const VERSION: &str = "codex2api-811ad45-muxrelay-3";
-pub const POLICY_VERSION: &str = "muxrelay-guard-v2";
+pub const POLICY_VERSION: &str = "muxrelay-guard-v3";
 pub const CANDIDATE_THRESHOLD: u32 = 50;
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase", deny_unknown_fields)]
@@ -39,7 +39,6 @@ struct Rule {
     all: Vec<Regex>,
     alternatives: Vec<Regex>,
     exclude: Vec<Regex>,
-    authorization: Vec<Regex>,
 }
 pub struct Rules {
     normalizer: super::normalize::Normalizer,
@@ -51,8 +50,6 @@ pub struct Rules {
 }
 pub struct Classification {
     pub assessment: PromptGuardAssessment,
-    pub categories: BTreeSet<String>,
-    pub required_roots: BTreeSet<usize>,
     pub terminal: bool,
 }
 
@@ -115,23 +112,6 @@ fn patterns(values: &[String]) -> Result<Vec<Regex>, &'static str> {
 fn any(patterns: &[Regex], text: &str) -> bool {
     patterns.iter().any(|r| r.is_match(text))
 }
-pub(super) fn matches_custom(
-    rule: &GuardRule,
-    blocks: &[String],
-    config: &PromptGuardConfig,
-) -> Result<bool, &'static str> {
-    let mut rules = Rules::with_custom(std::slice::from_ref(rule))?;
-    // 复用归一化、来源和上下文规则，仅评估待发布候选，避免内置命中冒充候选有效。
-    rules.rules.retain(|entry| entry.data.name == rule.id);
-    let mut envelope = Envelope::from_current_blocks(blocks);
-    let result = rules.classify(&mut envelope, config);
-    Ok(!envelope.unclassified
-        && result
-            .assessment
-            .hits
-            .iter()
-            .any(|hit| hit.effective_weight > 0))
-}
 impl Rules {
     pub fn catalog(&self) -> serde_json::Value {
         serde_json::json!({ "policyVersion": POLICY_VERSION, "rulesVersion": VERSION,
@@ -173,7 +153,6 @@ impl Rules {
                 all: patterns(&data.all_patterns)?,
                 alternatives: patterns(&data.any_patterns)?,
                 exclude: patterns(&data.exclude_patterns)?,
-                authorization: patterns(&data.authorization_exclude_patterns)?,
                 data,
             });
         }
@@ -247,7 +226,6 @@ impl Rules {
                 all: patterns(&data.all_patterns)?,
                 alternatives: patterns(&data.any_patterns)?,
                 exclude: patterns(&data.exclude_patterns)?,
-                authorization: Vec::new(),
                 data,
             });
         }
@@ -292,7 +270,7 @@ impl Rules {
         self.rules.iter().any(|rule| rule.data.name == id)
     }
     pub fn execution_categories() -> BTreeSet<String> {
-        // 全量复审也必须包含按规则名启用的隐私类别，不能在扩大范围时漏掉 doxxing。
+        // 规则目录也要包含按规则名启用的隐私类别。
         EXECUTING
             .iter()
             .copied()
@@ -307,6 +285,7 @@ impl Rules {
         assessment.policy_version = POLICY_VERSION.into();
         assessment.rules_version = VERSION.into();
         assessment.normalization_version = super::normalize::VERSION.into();
+        assessment.coverage_issue = envelope.coverage_issue.clone();
         assessment.coverage = if envelope.unclassified {
             Coverage::Incomplete
         } else if envelope.text_only {
@@ -317,8 +296,6 @@ impl Rules {
         let mut scores = BTreeMap::<String, CategoryScore>::new();
         let mut dedup = BTreeSet::new();
         let mut effective = BTreeSet::new();
-        let mut categories = BTreeSet::new();
-        let mut required_roots = BTreeSet::new();
         let mut strict_scores = BTreeMap::<String, u32>::new();
         for segment in &envelope.segments {
             let text = normalize(&segment.text);
@@ -374,13 +351,6 @@ impl Rules {
                     let strict_score = strict_scores.entry(rule.data.category.clone()).or_default();
                     *strict_score = strict_score.saturating_add(rule.data.weight);
                 }
-                if substantive && current_user {
-                    required_roots.insert(segment.root);
-                    // 防御/授权冲突和历史操作证据交给复审，不伪装成高风险分或直接豁免。
-                    if defensive || any(&rule.authorization, &text) {
-                        categories.insert(rule.data.category.clone());
-                    }
-                }
                 if assessment.hits.len() < 1024 {
                     assessment.hits.push(RuleHit {
                         rule_id: rule.data.name.clone(),
@@ -401,19 +371,14 @@ impl Rules {
         assessment.categories = scores.into_values().collect();
         for category in &assessment.categories {
             assessment.decision_score = assessment.decision_score.max(category.decision_score);
-            if category.decision_score >= config.threshold {
-                categories.insert(category.category.clone());
-            }
         }
-        // 普通规则不能把低权重的严格标记累加成不可复审的终止结论。
+        // 严格终止只累计同类别的严格规则分，普通规则不能补足其阈值。
         let terminal = config.strict_terminal_enabled
             && strict_scores
                 .values()
                 .any(|score| *score >= config.strict_threshold);
         Classification {
             assessment,
-            categories,
-            required_roots,
             terminal,
         }
     }

@@ -278,13 +278,7 @@ async fn settings_should_reject_zero_refresh_margin_before_store_call() {
                     quota_reset_window_weights: Default::default(),
                     min_claude_code_version: None,
                     reset_credit_on_low_weekly_quota: false,
-                    // 显式清空测试密钥，避免“省略即保留”先读取存储。
-                    prompt_guard: gateway_admin::model::prompt_guard::PromptGuardConfig {
-                        review_api_key: Some(
-                            gateway_admin::model::prompt_guard::ReviewApiKey::new(String::new()),
-                        ),
-                        ..Default::default()
-                    },
+                    prompt_guard: Default::default(),
                     claude_public_url: String::new(),
                     codex_privacy_policy: Default::default(),
                     request_location_enabled: false,

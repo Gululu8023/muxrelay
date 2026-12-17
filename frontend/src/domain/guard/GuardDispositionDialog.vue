@@ -5,23 +5,22 @@ import type { GuardDispositionAction, GuardDispositionTarget } from '@/api/modul
 import { formatNumber, t } from '@/i18n'
 import { actionLabel } from './state'
 import BatchSummary from '@/patterns/BatchSummary.vue'
-import { conclusionOptions, dispositionReason, reasonRequired, reasonTooLong, useGuardDisposition } from './useGuardDisposition'
+import { conclusionOptions, dispositionLabel, dispositionReason, reasonRequired, reasonTooLong, useGuardDisposition } from './useGuardDisposition'
 import type { GuardConclusion } from './useGuardDisposition'
 
 /**
- * 批量核查与画像页解除限制使用的弹窗；单条记录在详情底栏直接处置。
+ * 事件页批量完成处置和单独解除限制的弹窗。
  * 正文顺序固定：风险警告（仅解除限制）→ 所选事件摘要 → 表单。一般说明并入标题下的描述，不在正文中间插提示条。
- * followup：对无需核查的记录首次入队（reopen），标题与说明按“稍后跟进”展示，而非“退回待核查”。
- * outcomes：所选记录的审查处置，用于摘要按处置分组计数；事件 ID 默认折叠。
+ * outcomes 为包含上游拒绝的最终结果，摘要按结果分组计数，事件 ID 默认折叠。
  */
-const props = defineProps<{ targets: GuardDispositionTarget[], action: GuardDispositionAction, context?: string, followup?: boolean, outcomes?: (string | null)[], snapshot: object | undefined, pending: boolean, checkError: string }>()
+const props = defineProps<{ targets: GuardDispositionTarget[], action: GuardDispositionAction, context?: string, pendingReview?: boolean, outcomes?: string[], snapshot: object | undefined, pending: boolean, checkError: string }>()
 const emit = defineEmits<{ close: [], saved: [], check: [], busy: [value: boolean] }>()
 const { busy, error, needsCheck, submit, reset } = useGuardDisposition()
 const opened = shallowRef(props.snapshot), checking = ref(false)
 const stale = computed(() => needsCheck.value || !!props.checkError || opened.value !== props.snapshot)
 const note = ref(''), conclusion = ref<GuardConclusion>('noAction'), missing = ref(false)
-const title = computed(() => t(props.followup ? 'guardWorkflow.joinQueue' : 'guardWorkflow.actions.' + props.action))
-const description = computed(() => [t('guardWorkflow.selectedEvents', { count: props.targets.length }), props.followup ? t('guardWorkflow.followupBrief') : ''].filter(Boolean).join(' · '))
+const title = computed(() => dispositionLabel(props.action, !!props.pendingReview))
+const description = computed(() => t('guardWorkflow.selectedEvents', { count: props.targets.length }))
 const groups = computed(() => {
   const counts = new Map<string, number>()
   for (const value of props.outcomes ?? []) { const label = actionLabel(value); counts.set(label, (counts.get(label) ?? 0) + 1) }
@@ -29,8 +28,8 @@ const groups = computed(() => {
 })
 const items = computed(() => props.targets.map((target, index) => ({ id: target.requestId, label: target.requestId, outcome: props.outcomes?.[index] })))
 const options = computed(() => conclusionOptions.map(value => ({ value, label: t('guardWorkflow.' + value), title: t('guardWorkflow.conclusionHints.' + value) })))
-const required = computed(() => reasonRequired(props.action))
-const reason = computed(() => dispositionReason(props.action, conclusion.value, note.value))
+const required = computed(() => reasonRequired(props.action, !!props.pendingReview))
+const reason = computed(() => dispositionReason(props.action, conclusion.value, note.value, !!props.pendingReview))
 const tooLong = computed(() => reasonTooLong(reason.value))
 // 与详情底栏一致：按钮始终可点，提交时才校验，缺少必填说明时标红并提示。
 const fieldError = computed(() => missing.value ? t('guardWorkflow.reasonRequired') : tooLong.value ? t('guardWorkflow.reasonTooLong') : undefined)

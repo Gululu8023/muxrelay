@@ -8,6 +8,9 @@ use gateway_admin::model::prompt_guard_records::{
 // 复审失败包括故障放行和准备阶段失败；汇总与日志下钻必须使用同一口径。
 const REVIEW_FAILURE: &str = "(prompt_guard_review_result not in ('judged', 'pending') or prompt_guard_summary->>'reasonCode' in ('prompt_guard_not_configured', 'prompt_guard_review_input_too_large', 'prompt_guard_veil_unavailable'))";
 
+// 仅统计本地检查未完成的放行。历史解析拒绝、外部复审和限制查询故障保留各自的结果。
+const SCAN_FAILURE: &str = "(prompt_guard_action = 'allow' and prompt_guard_summary->>'wouldAction' = 'unavailable' and prompt_guard_summary->>'reasonCode' in ('prompt_guard_settings_unavailable', 'prompt_guard_rules_unavailable', 'prompt_guard_scan_busy', 'prompt_guard_scan_unavailable', 'prompt_guard_unsupported_content'))";
+
 /// 分页排序：处置队列可让仍在生效的限制优先，其余场景按时间倒序。
 fn order_by(input: &PromptGuardQuery) -> &'static str {
     if input.sort.as_deref() == Some("restricted_first") {
@@ -61,6 +64,8 @@ fn filter(query: &mut QueryBuilder<Postgres>, input: &PromptGuardQuery) {
                 query.push(" and (prompt_guard_action not in ('allow', 'disabled') or prompt_guard_summary->>'wouldAction' in ('warn', 'block') or prompt_guard_summary->'upstreamPolicy'->>'code' is not null)");
             } else if column == "prompt_guard_action" && value == "review_failure" {
                 query.push(" and ").push(REVIEW_FAILURE);
+            } else if column == "prompt_guard_action" && value == "scan_failure" {
+                query.push(" and ").push(SCAN_FAILURE);
             } else {
                 query
                     .push(" and ")
@@ -176,6 +181,8 @@ pub(crate) async fn prompt_guard_records(
         QueryBuilder::<Postgres>::new("with chart_window as (select date_trunc('hour', ");
     query.push_bind(input.end).push("::timestamptz, ").push_bind(timezone.name())
         .push(") - interval '23 hours' as start), filtered as materialized (select id, started_at, guard_needs_review, guard_processing_status, guard_event_id, guard_restricted, (prompt_guard_summary is not null) as recorded, prompt_guard_action, prompt_guard_mode, ")
+        .push(SCAN_FAILURE)
+        .push(" as scan_failed, ")
         .push(REVIEW_FAILURE)
         .push(" as review_failed, prompt_guard_summary->>'wouldAction' as would_action, (prompt_guard_summary->'upstreamPolicy' is not null and prompt_guard_summary->'upstreamPolicy' <> 'null'::jsonb) as upstream_rejected, prompt_guard_summary->'upstreamPolicy'->>'code' as upstream_policy_code, (prompt_guard_summary->>'localMs')::bigint as local_ms, prompt_guard_summary->'categories' as categories, case when prompt_guard_review_result is not null then greatest(0, (prompt_guard_summary->>'totalMs')::bigint - (prompt_guard_summary->>'localMs')::bigint) end as review_ms");
     filter(&mut query, &input);
@@ -203,6 +210,7 @@ pub(crate) async fn prompt_guard_records(
             avg(local_ms)::double precision as average_local_ms,
             count(*) filter(where prompt_guard_action = 'unavailable')::bigint as unavailable,
             count(*) filter(where prompt_guard_action = 'coverage_error')::bigint as coverage_error,
+            count(*) filter(where scan_failed)::bigint as scan_failures,
             count(*) filter(where review_failed)::bigint as review_failures,
             count(*) filter(where prompt_guard_mode = 'observe')::bigint as observed,
             count(*) filter(where prompt_guard_mode = 'observe' and would_action in ('block', 'warn'))::bigint as observed_hits,
@@ -234,6 +242,7 @@ pub(crate) async fn prompt_guard_records(
         average_local_ms: get(&row, "average_local_ms")?,
         unavailable: count("unavailable")?,
         coverage_error: count("coverage_error")?,
+        scan_failures: count("scan_failures")?,
         review_failures: count("review_failures")?,
         observed: count("observed")?,
         observed_hits: count("observed_hits")?,

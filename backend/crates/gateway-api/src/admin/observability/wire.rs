@@ -191,6 +191,7 @@ pub struct UsageRecordView {
     pub status_code: Option<i64>,
     pub client_transport: String,
     pub upstream_transport: Option<String>,
+    pub upstream_send_state: String,
     pub protocol: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub http_version: Option<String>,

@@ -1,11 +1,12 @@
 //! 提取原生协议文本及来源，不改写 thinking、签名、图片或请求本身
 
-use gateway_core::operation::Operation;
-use serde::Serialize;
+use gateway_core::{
+    engine::prompt_guard::{CoverageIssue, CoverageIssueKind},
+    operation::Operation,
+};
 use serde_json::Value;
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Origin {
     CurrentUser,
     History,
@@ -29,37 +30,38 @@ impl Origin {
             Self::ToolOutput => "tool_output",
         }
     }
-    pub fn controls_request(self) -> bool {
-        matches!(
-            self,
-            Self::CurrentUser
-                | Self::System
-                | Self::Instructions
-                | Self::Developer
-                | Self::Extension
-        )
-    }
 }
-#[derive(Clone, Serialize)]
+#[derive(Clone)]
 pub struct Segment {
     pub origin: Origin,
     pub text: String,
     pub source: String,
-    pub turn: Option<usize>,
     pub representation: &'static str,
-    pub root: usize,
 }
-#[derive(Default, Serialize)]
+#[derive(Default)]
 pub struct Envelope {
     pub segments: Vec<Segment>,
     pub unclassified: bool,
     pub text_only: bool,
-    #[serde(skip)]
+    pub(super) coverage_issue: Option<CoverageIssue>,
     source: String,
-    #[serde(skip)]
-    turn: Option<usize>,
 }
 impl Envelope {
+    // 提取时使用当前协议路径，归一化时须沿用原始文本段的路径。
+    pub(super) fn mark_unclassified(
+        &mut self,
+        kind: CoverageIssueKind,
+        origin: Origin,
+        segment_source: Option<&str>,
+    ) {
+        self.unclassified = true;
+        self.coverage_issue.get_or_insert_with(|| CoverageIssue {
+            kind,
+            origin: origin.label().into(),
+            source: segment_source.unwrap_or(&self.source).into(),
+        });
+    }
+
     pub fn from_text(text: String, origin: Origin) -> Self {
         let mut envelope = Self {
             source: "evaluation".into(),
@@ -69,16 +71,6 @@ impl Envelope {
         envelope
     }
 
-    pub fn from_current_blocks(blocks: &[String]) -> Self {
-        let mut envelope = Self {
-            source: "evidence".into(),
-            ..Self::default()
-        };
-        for text in blocks {
-            envelope.push(text, Origin::CurrentUser);
-        }
-        envelope
-    }
     pub fn extract(operation: &Operation) -> Result<Self, ()> {
         let body = operation.wire_body().map_err(|_| ())?;
         let value: Value = serde_json::from_slice(&body).map_err(|_| ())?;
@@ -115,7 +107,6 @@ impl Envelope {
                 });
                 for (index, item) in items.iter().enumerate() {
                     envelope.source = format!("{field}[{index}]");
-                    envelope.turn = Some(index);
                     let origin = match item["role"].as_str() {
                         Some("user") if Some(index) == current => Origin::CurrentUser,
                         Some("system") => Origin::System,
@@ -126,12 +117,10 @@ impl Envelope {
                 }
             } else if let Some(value) = value.get(field) {
                 envelope.source = field.into();
-                envelope.turn = None;
                 envelope.content(value, Origin::CurrentUser, 0);
             }
         }
         // 未知扩展字段仍完整提取文本，不能因字段未列入协议白名单而漏审
-        envelope.turn = None;
         envelope.source = "extensions".into();
         for (field, content) in value.as_object().expect("object") {
             // Codex 的缓存、流式选项、访问控制及客户端元数据是控制字段，不是扩展提示词。
@@ -176,7 +165,11 @@ impl Envelope {
                 let before = envelope.segments.len();
                 envelope.strings(content, Origin::Extension, 0);
                 if envelope.segments.len() != before {
-                    envelope.unclassified = true;
+                    envelope.mark_unclassified(
+                        CoverageIssueKind::UnknownExtension,
+                        Origin::Extension,
+                        None,
+                    );
                 }
             }
         }
@@ -191,15 +184,13 @@ impl Envelope {
             origin,
             text: text.into(),
             source: format!("{}.text[{root}]", self.source),
-            turn: self.turn,
             representation: "original",
-            root,
         });
     }
     // 普通递归沿用文本来源；已识别的工具块才显式切换来源。
     fn strings(&mut self, value: &Value, origin: Origin, depth: usize) {
         if depth > 64 {
-            self.unclassified = true;
+            self.mark_unclassified(CoverageIssueKind::NestingLimit, origin, None);
             return;
         }
         match value {
@@ -219,7 +210,7 @@ impl Envelope {
     }
     fn content(&mut self, value: &Value, origin: Origin, depth: usize) {
         if depth > 64 {
-            self.unclassified = true;
+            self.mark_unclassified(CoverageIssueKind::NestingLimit, origin, None);
             return;
         }
         match value {
@@ -268,7 +259,11 @@ impl Envelope {
                                 Some("base64" | "url") => {
                                     self.text_only = true;
                                 }
-                                _ => self.unclassified = true,
+                                _ => self.mark_unclassified(
+                                    CoverageIssueKind::InvalidContent,
+                                    origin,
+                                    None,
+                                ),
                             }
                         }
                         &["source"]
@@ -379,7 +374,7 @@ impl Envelope {
                         ]
                     }
                     _ => {
-                        self.unclassified = true;
+                        self.mark_unclassified(CoverageIssueKind::UnknownBlock, origin, None);
                         self.strings(value, origin, depth + 1);
                         return;
                     }
@@ -403,7 +398,7 @@ impl Envelope {
                     }
                 }
             }
-            _ => self.unclassified = true,
+            _ => self.mark_unclassified(CoverageIssueKind::InvalidContent, origin, None),
         }
     }
 }
