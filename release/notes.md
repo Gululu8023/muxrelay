@@ -1,17 +1,14 @@
-# v1.5.0-beta.2
+# v1.5.0-beta.3
 
-本版本优化了「使用密钥」弹窗的布局与交互，改进客户端配置预览及密钥安全提示。
+本版本修复了通过 HTTP 访问 MuxRelay 时，启用 MuxSense 后无法预览和复制客户端配置的问题。
 
-### 界面与交互
+## 客户端配置
 
-- 优化客户端与操作系统选项的布局，减少配置操作占用的空间。
-- 调整弹窗高度和配置预览区域，支持预览内容独立滚动，减少切换配置时的界面跳动。
-- 将 Codex 中的 MuxSense 配置集中展示，明确各项设置的作用范围。
+- 管理端和密钥用量页的「使用密钥」弹窗均支持 HTTP 和 HTTPS 网关地址，适用于公网、内网和本机部署。
+- 单独配置 MuxSense 或在 Codex 中同时配置 MuxSense 时，生成的启动命令均使用 [MuxSense MCP v0.1.0-beta.2](https://github.com/Gululu8023/muxsense-mcp/releases/tag/v0.1.0-beta.2)。无需新增配置项。
 
-### 配置与安全提示
+## 升级说明
 
-- 在配置预览标题栏集中展示文件路径及密钥状态，便于复制前确认配置内容是否包含明文密钥。
-- 为 MuxSense 的 TOML 配置补充功能说明及环境变量设置注释。
-- 优化中英文提示文案，精简重复说明。
+已接入旧版 MuxSense 的用户如需连接 HTTP 网关，可重新复制 MuxSense 配置，或将现有启动命令中的包版本更新为 `muxsense-mcp@0.1.0-beta.2`。原有网关接口、鉴权和计费逻辑保持不变。视频文件仍通过 HTTPS 直传至签名存储。
 
-本次更新仅涉及前端及相关文档，网关接口、鉴权与计费逻辑保持不变。MuxSense MCP 继续使用 `0.1.0-beta.1`。
+详见[接入指南](https://github.com/Gululu8023/muxrelay/blob/v1.5.0-beta.3/deploy/README.md#muxsense-mcp)。

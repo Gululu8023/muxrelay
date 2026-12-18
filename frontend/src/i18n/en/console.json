@@ -527,7 +527,7 @@
       "mcpModel": "Video model (optional)",
       "mcpModelHint": "Leave empty for the MuxSense default gpt-6.3-astra",
       "mcpInvalidModel": "Use 1–200 ASCII letters, digits or . _ : / - for the model, or leave empty for the default",
-      "mcpInvalidBaseUrl": "MuxSense requires HTTPS, with HTTP allowed only for localhost, 127.0.0.1 or ::1, and the URL cannot contain credentials, a query or a fragment",
+      "mcpInvalidBaseUrl": "MuxSense requires an HTTP or HTTPS gateway URL without credentials, a query or a fragment",
       "mcpInlineWarning": "Copied MuxSense config contains the current gateway Client Key in plaintext, even with Codex sign-in enabled, so keep the file private and out of source control",
       "keyStatusPlain": "Contains plaintext key, keep it private and out of source control",
       "keyStatusEnv": "References environment variable GATEWAY_API_KEY",

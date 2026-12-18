@@ -62,13 +62,13 @@ test('all client, OS, auth, websocket and MCP combinations preserve secret and p
                 }
                 if (client === 'claude') assert.deepEqual(JSON.parse(config), JSON.parse(clients.buildClaudeConfig({ apiKey: syntheticKey, baseUrl: base.claudeBaseUrl })))
                 if (hasMcp) {
-                  assert.ok(config.includes('muxsense-mcp@0.1.0-beta.1'))
+                  assert.ok(config.includes('muxsense-mcp@0.1.0-beta.2'))
                   assert.ok(config.includes(base.baseUrl))
                   assert.ok(config.includes('GATEWAY_MODEL'))
                   if (client === 'muxsense' && muxSenseFormat === 'json') {
                     const server = JSON.parse(config).mcpServers.muxsense
                     assert.equal(server.command, windows ? 'cmd' : 'npx')
-                    assert.deepEqual(server.args, [...(windows ? ['/d', '/c', 'npx'] : []), '-y', 'muxsense-mcp@0.1.0-beta.1'])
+                    assert.deepEqual(server.args, [...(windows ? ['/d', '/c', 'npx'] : []), '-y', 'muxsense-mcp@0.1.0-beta.2'])
                     assert.equal(server.env.GATEWAY_API_KEY, muxSenseKeyMode === 'inline' ? syntheticKey : '${GATEWAY_API_KEY}')
                     assert.equal(server.env.GATEWAY_MODEL, 'gpt-6.3-astra')
                   } else {
@@ -107,10 +107,10 @@ test('MCP model and URL validation matches startup requirements in both credenti
     for (const muxSenseKeyMode of ['inline', 'environment'])
       assert.throws(() => buildKeyUseConfig({ ...base, client: 'muxsense', muxSenseKeyMode, muxSenseModel: model }, syntheticKey), /Invalid MuxSense model/)
   }
-  for (const baseUrl of ['https://gateway.example.test/v1', 'https://10.0.0.1/v1', 'http://localhost:8080/v1', 'http://127.0.0.1:8080/v1', 'http://[::1]:8080/v1']) {
+  for (const baseUrl of ['https://gateway.example.test/v1', 'https://10.0.0.1/v1', 'http://localhost:8080/v1', 'http://127.0.0.1:8080/v1', 'http://[::1]:8080/v1', 'http://gateway.example.test/v1', 'http://10.0.0.1/v1', 'http://127.0.0.2/v1', 'http://localhost.example.test/v1', 'http://localhost./v1']) {
     assert.equal(muxSenseConfigIssue(baseUrl, ''), null)
   }
-  for (const baseUrl of ['http://gateway.example.test/v1', 'http://10.0.0.1/v1', 'http://127.0.0.2/v1', 'http://localhost.example.test/v1', 'http://localhost./v1', 'ftp://localhost/v1', 'not a URL', 'https://user:password@example.test/v1', 'https://example.test/v1?x=1', 'https://example.test/v1#fragment']) {
+  for (const baseUrl of ['ftp://localhost/v1', 'not a URL', 'https://user:password@example.test/v1', 'https://example.test/v1?x=1', 'https://example.test/v1#fragment']) {
     assert.equal(muxSenseConfigIssue(baseUrl, ''), 'baseUrl')
     for (const client of ['codex', 'muxsense']) for (const muxSenseKeyMode of ['inline', 'environment'])
       assert.throws(() => buildKeyUseConfig({ ...base, client, withMuxSense: true, baseUrl, muxSenseKeyMode }, syntheticKey), /Invalid MuxSense baseUrl/)
@@ -148,7 +148,7 @@ test('actual dialog copy actions reject invalid MCP config before reading keys o
   const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
   try {
     globalThis.window = { location: { href: '' } }
-    for (const rootUrl of ['https://gateway.example.test', 'http://gateway.example.test'])
+    for (const rootUrl of ['https://gateway.example.test', 'ftp://gateway.example.test'])
       for (const client of ['codex', 'muxsense']) for (const format of ['codex', 'json']) for (const mode of ['inline', 'environment']) {
         const { component: ui, state } = await loadDialogActions(rootUrl)
         ui.client.value = client
@@ -169,15 +169,17 @@ test('actual dialog copy actions reject invalid MCP config before reading keys o
           assert.ok(!Buffer.from(imported.searchParams.get('config'), 'base64').toString('utf8').includes('muxsense'))
         }
       }
-    const { component: ui, state } = await loadDialogActions('http://127.0.0.1:8080')
-    ui.client.value = 'codex'
-    ui.withMuxSense.value = true
-    ui.muxSenseModel.value = 'vendor/model:alias'
-    await ui.useSecret('config')
-    assert.equal(state.reveals, 1)
-    assert.equal(state.copies.length, 1)
-    assert.ok(state.copies[0].includes('GATEWAY_MODEL = "vendor/model:alias"'))
-    assert.ok(!ui.preview.value.includes(JSON.stringify(syntheticKey)))
+    for (const rootUrl of ['http://gateway.example.test', 'http://10.0.0.1', 'http://localhost:8080', 'http://127.0.0.1:8080', 'http://[::1]:8080']) {
+      const { component: ui, state } = await loadDialogActions(rootUrl)
+      ui.client.value = 'codex'
+      ui.withMuxSense.value = true
+      ui.muxSenseModel.value = 'vendor/model:alias'
+      await ui.useSecret('config')
+      assert.equal(state.reveals, 1)
+      assert.equal(state.copies.length, 1)
+      assert.ok(state.copies[0].includes('GATEWAY_MODEL = "vendor/model:alias"'))
+      assert.ok(!ui.preview.value.includes(JSON.stringify(syntheticKey)))
+    }
   } finally {
     if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow)
     else delete globalThis.window

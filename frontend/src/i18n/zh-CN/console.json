@@ -527,7 +527,7 @@
       "mcpModel": "视频模型（可选）",
       "mcpModelHint": "留空使用 MuxSense 默认模型 gpt-6.3-astra",
       "mcpInvalidModel": "模型限 1–200 个英文字母、数字或 . _ : / -，留空使用默认模型",
-      "mcpInvalidBaseUrl": "MuxSense 网关地址必须使用 HTTPS，HTTP 仅支持 localhost、127.0.0.1 或 ::1，地址不能包含用户名、密码、查询或片段",
+      "mcpInvalidBaseUrl": "MuxSense 网关地址必须使用 HTTP 或 HTTPS，且不能包含用户名、密码、查询或片段",
       "mcpInlineWarning": "复制的 MuxSense 配置会写入当前网关 Client Key 明文，即使开启 Codex 登录也会写入，请勿分享或提交配置文件",
       "keyStatusPlain": "含明文密钥，请勿分享或提交",
       "keyStatusEnv": "引用环境变量 GATEWAY_API_KEY",

@@ -7,9 +7,8 @@ export const MUXSENSE_DEFAULT_MODEL = 'gpt-6.3-astra'
 export function muxSenseConfigIssue(baseUrl: string, model: string): MuxSenseConfigIssue | null {
   let gateway: URL
   try { gateway = new URL(baseUrl) } catch { return 'baseUrl' }
-  const loopback = ['localhost', '127.0.0.1', '[::1]', '::1'].includes(gateway.hostname.toLowerCase())
   if (gateway.username || gateway.password || gateway.search || gateway.hash
-    || gateway.protocol !== 'https:' && !(gateway.protocol === 'http:' && loopback)) return 'baseUrl'
+    || !['https:', 'http:'].includes(gateway.protocol)) return 'baseUrl'
   if (!/^[A-Za-z0-9._:/-]{1,200}$/.test(model.trim() || MUXSENSE_DEFAULT_MODEL)) return 'model'
   return null
 }
@@ -35,7 +34,7 @@ export function buildMuxSenseConfig(input: MuxSenseConfigInput): string {
   if (issue) throw new Error(`Invalid MuxSense ${issue}`)
   if (input.keyMode === 'inline' && !input.apiKey) throw new Error('Missing gateway key')
   const command = input.windows ? 'cmd' : 'npx'
-  const args = [...(input.windows ? ['/d', '/c', 'npx'] : []), '-y', 'muxsense-mcp@0.1.0-beta.1']
+  const args = [...(input.windows ? ['/d', '/c', 'npx'] : []), '-y', 'muxsense-mcp@0.1.0-beta.2']
   const env: Record<string, string> = { GATEWAY_BASE_URL: input.baseUrl.replace(/\/+$/, '') }
   if (input.keyMode === 'inline') env.GATEWAY_API_KEY = input.apiKey
   else if (input.format === 'json') env.GATEWAY_API_KEY = '${GATEWAY_API_KEY}'
