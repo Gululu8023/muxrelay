@@ -86,7 +86,9 @@ fn request_line_for_endpoint(endpoint: &str) -> String {
 }
 
 fn audit_header_value(name: &str, value: &str) -> String {
-    if is_sensitive_opening_header(name) {
+    if is_sensitive_opening_header(name)
+        || !gateway_core::diagnostics::request_dump_header_value_is_safe(value.as_bytes())
+    {
         REDACTED_HEADER_VALUE.to_string()
     } else {
         value.to_string()

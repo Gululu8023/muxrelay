@@ -21,6 +21,7 @@ mod selection_retry;
 mod session_binding;
 mod timing;
 mod turn_state;
+mod video;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};

@@ -198,6 +198,7 @@ async fn native_catalog_preserves_complete_objects_and_only_rewrites_alias_slug(
         "model_messages": {"token_budget": "upstream template", "future_section": [null, {"a": true}]},
         "service_tiers": [{"id": "priority", "name": "Fast", "description": "Official speed tier"}],
         "tool_mode": "code_mode_only", "use_responses_lite": true,
+        "input_modalities": ["text", "image", "audio", "future_modality"],
         "supports_reasoning_summary_parameter": true, "default_reasoning_summary": "detailed",
         "future_field": {"nested": [1, null, "value"]}, "explicit_null": null
     });
@@ -237,6 +238,28 @@ async fn native_catalog_preserves_complete_objects_and_only_rewrites_alias_slug(
         *execution.requested_versions.lock().expect("versions"),
         ["0.154.0-alpha.3"]
     );
+}
+
+#[tokio::test]
+async fn adapted_catalog_only_advertises_audio_when_explicitly_supported() {
+    for (evidence, expected) in [
+        (None, serde_json::json!(["text", "image"])),
+        (Some(false), serde_json::json!(["text", "image"])),
+        (Some(true), serde_json::json!(["text", "image", "audio"])),
+    ] {
+        let presentation = ModelPresentation::default()
+            .with_image_input(true)
+            .with_audio_input(evidence);
+        let response = api_router(ModelsExecution::with_presentation(presentation))
+            .await
+            .oneshot(authorized_request("/v1/models?client_version=0.154.0"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["models"][0]["input_modalities"], expected);
+    }
 }
 
 #[tokio::test]

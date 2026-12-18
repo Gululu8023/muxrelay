@@ -113,6 +113,52 @@ impl<'a> ProviderAccountAdmission<'a> {
 
 /// 客户端作用域内的会话账号绑定，原始会话身份由 Provider 哈希后传入
 pub trait ProviderSessionAffinityPort: Send + Sync {
+    /// Provider-owned resource snapshot. Implementations without persistence fail closed.
+    fn load_resource<'a>(
+        &'a self,
+        _provider: &'a ProviderKind,
+        _key: &'a ProviderSessionAffinityKey,
+    ) -> BoxFuture<'a, Result<Option<super::ProviderEphemeralResource>, ProviderStoreError>> {
+        Box::pin(async {
+            Err(ProviderStoreError::new(
+                ProviderStoreErrorKind::Unavailable,
+                "load provider resource",
+            ))
+        })
+    }
+
+    /// Atomic create-if-absent with a fixed expiry; an existing resource is never renewed.
+    fn create_resource<'a>(
+        &'a self,
+        _provider: &'a ProviderKind,
+        _key: &'a ProviderSessionAffinityKey,
+        _payload: &'a str,
+        _ttl: Duration,
+    ) -> BoxFuture<'a, Result<Option<super::ProviderEphemeralResource>, ProviderStoreError>> {
+        Box::pin(async {
+            Err(ProviderStoreError::new(
+                ProviderStoreErrorKind::Unavailable,
+                "create provider resource",
+            ))
+        })
+    }
+
+    /// Atomic revision update preserving the original expiry. Expired resources stay absent.
+    fn compare_exchange_resource<'a>(
+        &'a self,
+        _provider: &'a ProviderKind,
+        _key: &'a ProviderSessionAffinityKey,
+        _expected: &'a super::ProviderEphemeralResource,
+        _payload: &'a str,
+    ) -> BoxFuture<'a, Result<Option<super::ProviderEphemeralResource>, ProviderStoreError>> {
+        Box::pin(async {
+            Err(ProviderStoreError::new(
+                ProviderStoreErrorKind::Unavailable,
+                "update provider resource",
+            ))
+        })
+    }
+
     fn load<'a>(
         &'a self,
         provider_kind: &'a ProviderKind,

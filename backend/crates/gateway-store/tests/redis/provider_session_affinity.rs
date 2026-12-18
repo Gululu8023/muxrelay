@@ -12,6 +12,133 @@ use gateway_store::redis::RedisProviderSessionAffinityRepository;
 use redis::aio::ConnectionManager;
 use uuid::Uuid;
 
+#[tokio::test]
+async fn ephemeral_resources_preserve_fixed_expiry_and_compare_versions_atomically() {
+    let Some((repo, mut connection, namespace)) = affinity_repository().await else {
+        return;
+    };
+    let provider = ProviderKind::new("openai").unwrap();
+    let key = ProviderSessionAffinityKey::try_new("ephemeral-owner-a").unwrap();
+    let other = ProviderSessionAffinityKey::try_new("ephemeral-owner-b").unwrap();
+    let (first, second) = tokio::join!(
+        repo.create_resource(&provider, &key, "first", Duration::from_secs(60)),
+        repo.create_resource(&provider, &key, "second", Duration::from_secs(60)),
+    );
+    let winners = [first.unwrap(), second.unwrap()]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+    assert_eq!(winners.len(), 1);
+    let original = &winners[0];
+    assert!(
+        repo.load_resource(&provider, &other)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        repo.load_resource(&ProviderKind::new("anthropic").unwrap(), &key)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // 用 Redis 的过期时刻比较，无需依赖测试进程的 sleep 调度精度。
+    let keys: Vec<String> = redis::cmd("KEYS")
+        .arg(format!("{namespace}:*:resource"))
+        .query_async(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(keys.len(), 1);
+    assert!(!keys[0].contains("ephemeral-owner-a"));
+    let before: i64 = redis::cmd("PEXPIRETIME")
+        .arg(&keys[0])
+        .query_async(&mut connection)
+        .await
+        .unwrap();
+    let updated = repo
+        .compare_exchange_resource(&provider, &key, original, "confirmed")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(original.revision(), updated.revision());
+    let after: i64 = redis::cmd("PEXPIRETIME")
+        .arg(&keys[0])
+        .query_async(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(before, after);
+    assert!(
+        repo.compare_exchange_resource(&provider, &key, original, "stale")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        repo.create_resource(&provider, &key, "replacement", Duration::from_secs(600))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        repo.load_resource(&provider, &key).await.unwrap(),
+        Some(updated.clone())
+    );
+    let _: bool = redis::cmd("PEXPIRE")
+        .arg(&keys[0])
+        .arg(0)
+        .query_async(&mut connection)
+        .await
+        .unwrap();
+    assert!(
+        repo.compare_exchange_resource(&provider, &key, &updated, "resurrection")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(repo.load_resource(&provider, &key).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn ephemeral_resources_reject_invalid_ttl_and_corrupt_snapshots() {
+    let Some((repo, mut connection, namespace)) = affinity_repository().await else {
+        return;
+    };
+    let provider = ProviderKind::new("openai").unwrap();
+    let key = ProviderSessionAffinityKey::try_new("ephemeral-corrupt").unwrap();
+    assert!(
+        repo.create_resource(&provider, &key, "payload", Duration::ZERO)
+            .await
+            .is_err()
+    );
+    assert!(
+        repo.create_resource(&provider, &key, "", Duration::from_secs(60))
+            .await
+            .is_err()
+    );
+    repo.create_resource(&provider, &key, "payload", Duration::from_secs(60))
+        .await
+        .unwrap()
+        .unwrap();
+    let keys: Vec<String> = redis::cmd("KEYS")
+        .arg(format!("{namespace}:*:resource"))
+        .query_async(&mut connection)
+        .await
+        .unwrap();
+    let _: () = redis::cmd("SET")
+        .arg(&keys[0])
+        .arg("corrupt")
+        .query_async(&mut connection)
+        .await
+        .unwrap();
+    assert!(repo.load_resource(&provider, &key).await.is_err());
+    assert!(
+        repo.create_resource(&provider, &key, "overwrite", Duration::from_secs(60))
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
 async fn bind(
     repo: &RedisProviderSessionAffinityRepository,
     provider: &ProviderKind,

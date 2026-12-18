@@ -7,6 +7,8 @@ use provider_openai::transport::diagnostics::{
 };
 use reqwest::header::{HeaderMap, HeaderValue};
 
+mod media;
+
 fn classify(status: u16, body: &str) -> CodexFailureCategory {
     let status = reqwest::StatusCode::from_u16(status).expect("status code");
     CodexUpstreamFailure::from_response(

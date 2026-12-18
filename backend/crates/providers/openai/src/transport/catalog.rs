@@ -5,9 +5,9 @@ use std::num::NonZeroU64;
 
 use bytes::Bytes;
 use gateway_core::operation::RawJsonPayload;
-use gateway_core::routing::{ModelServiceTier, UpstreamModelId};
+use gateway_core::routing::{ModelPresentation, ModelServiceTier, UpstreamModelId};
 use reqwest::header::{ETAG, HeaderMap};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::client::OpenAiUpstreamProtocol;
 
@@ -47,6 +47,7 @@ pub struct CodexCatalogCapabilities {
     parallel_tool_calls: CodexCatalogCapabilityEvidence,
     text_input: CodexCatalogCapabilityEvidence,
     image_input: CodexCatalogCapabilityEvidence,
+    audio_input: CodexCatalogCapabilityEvidence,
     image_detail_original: CodexCatalogCapabilityEvidence,
     web_search: CodexCatalogCapabilityEvidence,
     verbosity: CodexCatalogCapabilityEvidence,
@@ -54,6 +55,20 @@ pub struct CodexCatalogCapabilities {
 }
 
 impl CodexCatalogCapabilities {
+    /// 原生与通用目录共用输入能力投影，未知音频证据保持 None
+    pub(crate) fn apply_input_modalities(
+        &self,
+        presentation: ModelPresentation,
+    ) -> ModelPresentation {
+        presentation
+            .with_image_input(self.image_input == CodexCatalogCapabilityEvidence::DeclaredNative)
+            .with_audio_input(match self.audio_input {
+                CodexCatalogCapabilityEvidence::DeclaredNative => Some(true),
+                CodexCatalogCapabilityEvidence::DeclaredUnsupported => Some(false),
+                CodexCatalogCapabilityEvidence::Unknown => None,
+            })
+    }
+
     /// 返回 Responses API 支持证据
     #[must_use]
     pub const fn responses_api(&self) -> CodexCatalogCapabilityEvidence {
@@ -82,6 +97,12 @@ impl CodexCatalogCapabilities {
     #[must_use]
     pub const fn image_input(&self) -> CodexCatalogCapabilityEvidence {
         self.image_input
+    }
+
+    /// 返回音频输入支持证据，不根据模型名称推断
+    #[must_use]
+    pub const fn audio_input(&self) -> CodexCatalogCapabilityEvidence {
+        self.audio_input
     }
 
     /// 返回原图 detail 支持证据
@@ -341,11 +362,12 @@ struct CodexReasoningEffortWire {
     effort: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum CodexInputModalityWire {
     Text,
     Image,
+    Audio,
     #[serde(other)]
     Unknown,
 }
@@ -454,7 +476,7 @@ fn normalize_model(
     }
 
     let (reasoning, reasoning_efforts) = reasoning_evidence(wire.supported_reasoning_levels)?;
-    let (text_input, image_input) = modality_evidence(wire.input_modalities)?;
+    let (text_input, image_input, audio_input) = modality_evidence(wire.input_modalities)?;
     let image_detail_original =
         CodexCatalogCapabilityEvidence::from_wire(wire.supports_image_detail_original);
     if image_input == CodexCatalogCapabilityEvidence::DeclaredUnsupported
@@ -475,6 +497,7 @@ fn normalize_model(
             ),
             text_input,
             image_input,
+            audio_input,
             image_detail_original,
             web_search: CodexCatalogCapabilityEvidence::from_wire(wire.supports_search_tool),
             verbosity: CodexCatalogCapabilityEvidence::from_wire(wire.support_verbosity),
@@ -532,6 +555,7 @@ fn modality_evidence(
     (
         CodexCatalogCapabilityEvidence,
         CodexCatalogCapabilityEvidence,
+        CodexCatalogCapabilityEvidence,
     ),
     CodexModelCatalogError,
 > {
@@ -539,10 +563,12 @@ fn modality_evidence(
         return Ok((
             CodexCatalogCapabilityEvidence::Unknown,
             CodexCatalogCapabilityEvidence::Unknown,
+            CodexCatalogCapabilityEvidence::Unknown,
         ));
     };
     let mut has_text = false;
     let mut has_image = false;
+    let mut has_audio = false;
     let mut has_unknown = false;
     for value in values {
         match value {
@@ -552,14 +578,19 @@ fn modality_evidence(
             CodexInputModalityWire::Image if has_image => {
                 return Err(CodexModelCatalogError::InvalidCapabilities);
             }
+            CodexInputModalityWire::Audio if has_audio => {
+                return Err(CodexModelCatalogError::InvalidCapabilities);
+            }
             CodexInputModalityWire::Text => has_text = true,
             CodexInputModalityWire::Image => has_image = true,
+            CodexInputModalityWire::Audio => has_audio = true,
             CodexInputModalityWire::Unknown => has_unknown = true,
         }
     }
     Ok((
         modality_presence(has_text, has_unknown),
         modality_presence(has_image, has_unknown),
+        modality_presence(has_audio, has_unknown),
     ))
 }
 
@@ -632,24 +663,33 @@ pub(crate) fn parse_api_model_catalog(
     struct ApiModel {
         id: String,
         display_name: Option<String>,
+        input_modalities: Option<Vec<CodexInputModalityWire>>,
     }
     let mut value: serde_json::Value =
         serde_json::from_slice(body).map_err(|_| CodexModelCatalogError::InvalidWire)?;
+    let top = value
+        .as_object_mut()
+        .ok_or(CodexModelCatalogError::InvalidWire)?;
     // 部分 Responses 上游按客户端版本返回完整 Codex 目录；不能降格为只有 ID 的画像
-    if value.get("models").is_some() {
+    if top.contains_key("models") {
         return parse_native_model_catalog(body, etag, OpenAiUpstreamProtocol::ResponsesApi);
     }
-    if let Some(top) = value.as_object_mut() {
-        top.retain(|key, _| key == "data");
-    }
-    if let Some(items) = value
+    top.retain(|key, _| key == "data");
+    let items = top
         .get_mut("data")
         .and_then(serde_json::Value::as_array_mut)
-    {
-        for item in items {
-            if let Some(fields) = item.as_object_mut() {
-                fields.retain(|key, _| matches!(key.as_str(), "id" | "display_name"));
-            }
+        .ok_or(CodexModelCatalogError::InvalidWire)?;
+    for item in items {
+        // serde 也接受结构体的数组位置形式，必须先固定对象形状再净化和归档
+        let fields = item
+            .as_object_mut()
+            .ok_or(CodexModelCatalogError::InvalidWire)?;
+        let input_modalities = fields
+            .get("input_modalities")
+            .and_then(safe_api_input_modalities);
+        fields.retain(|key, _| matches!(key.as_str(), "id" | "display_name"));
+        if let Some(input_modalities) = input_modalities {
+            fields.insert("input_modalities".to_owned(), input_modalities);
         }
     }
     let document = archive(OpenAiUpstreamProtocol::ResponsesApi, &value)?;
@@ -673,10 +713,16 @@ pub(crate) fn parse_api_model_catalog(
             .display_name
             .unwrap_or_else(|| request_model.as_str().to_owned());
         validate_public_text(&display_name, MAX_DISPLAY_NAME_BYTES, false)?;
+        let (text_input, image_input, audio_input) =
+            modality_evidence(item.input_modalities.clone())?;
+        let mut model_document = serde_json::json!({"id": request_model.as_str()});
+        if let Some(input_modalities) = item.input_modalities {
+            model_document["input_modalities"] = serde_json::json!(input_modalities);
+        }
         let document = RawJsonPayload::new(
             "openai",
             Bytes::from(
-                serde_json::to_vec(&serde_json::json!({"id": request_model.as_str()}))
+                serde_json::to_vec(&model_document)
                     .map_err(|_| CodexModelCatalogError::InvalidWire)?,
             ),
         )
@@ -688,7 +734,12 @@ pub(crate) fn parse_api_model_catalog(
             document,
             request_model,
             display_name,
-            capabilities: CodexCatalogCapabilities::default(),
+            capabilities: CodexCatalogCapabilities {
+                text_input,
+                image_input,
+                audio_input,
+                ..CodexCatalogCapabilities::default()
+            },
             limits: CodexCatalogLimits::default(),
             metadata: CodexCatalogMetadata::default(),
         });
@@ -698,6 +749,29 @@ pub(crate) fn parse_api_model_catalog(
         models,
         etag: etag.map(validate_etag).transpose()?,
     })
+}
+
+/// 通用 ID 目录的扩展不能阻断模型准入，也不能把任意上游值写入缓存
+/// 仅保留三种已知模态和固定 unknown 标记，后者阻止把未声明能力误判为不支持
+fn safe_api_input_modalities(value: &serde_json::Value) -> Option<serde_json::Value> {
+    let values = value.as_array()?;
+    let mut present = [false; 4];
+    for value in values {
+        let index = match value.as_str() {
+            Some("text") => 0,
+            Some("image") => 1,
+            Some("audio") => 2,
+            _ => 3,
+        };
+        present[index] = true;
+    }
+    Some(serde_json::json!(
+        ["text", "image", "audio", "unknown"]
+            .into_iter()
+            .zip(present)
+            .filter_map(|(modality, declared)| declared.then_some(modality))
+            .collect::<Vec<_>>()
+    ))
 }
 
 fn archive(

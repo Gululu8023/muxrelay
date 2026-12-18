@@ -670,6 +670,113 @@ fn provider_http_endpoint_should_carry_the_model_into_account_permissions() {
 }
 
 #[test]
+fn declared_model_http_endpoint_preserves_model_and_group_permissions() {
+    use gateway_core::account::{AccountModelAccess, AccountModelAccessMode};
+    use gateway_core::error::RoutingError;
+    let provider = ProviderKind::new("openai").unwrap();
+    let model = UpstreamModelId::new("gpt-6.3-astra").unwrap();
+    let snapshot = RuntimeSnapshot::new(
+        ConfigRevision::new(1).unwrap(),
+        settings(),
+        vec![provider.clone()],
+        vec![ProviderModel::new(
+            provider.clone(),
+            model.clone(),
+            capabilities().with_provider_http_endpoint("media_video_create"),
+        )],
+        Vec::new(),
+    )
+    .unwrap()
+    .with_account_directory(account_directory());
+    let http = |endpoint| {
+        Operation::ProviderHttp(
+            ProviderHttpRequest::new(
+                endpoint,
+                ProviderHttpMethod::Post,
+                None,
+                Vec::new(),
+                RawHttpPayload::new("openai", Bytes::from_static(b"{}")).unwrap(),
+            )
+            .unwrap(),
+        )
+    };
+    let operation = http("media_video_create");
+    assert!(
+        snapshot
+            .plan_provider_endpoint(
+                &provider,
+                Some(&model),
+                &operation,
+                snapshot.all_account_scope(),
+                &RoutingContext::default()
+            )
+            .is_ok()
+    );
+    assert!(matches!(
+        snapshot.plan_provider_endpoint(
+            &provider,
+            Some(&model),
+            &http("unknown_http_endpoint"),
+            snapshot.all_account_scope(),
+            &RoutingContext::default()
+        ),
+        Err(RoutingError::UnsupportedProviderEndpoint { .. })
+    ));
+    let denied = AccountModelAccess::new(
+        AccountModelAccessMode::Denylist,
+        vec![model.as_str().to_owned()],
+    )
+    .unwrap();
+    let denied_account = Arc::new(FrozenAccountScope::new(
+        Arc::new(RuntimeAccountDirectory::new(BTreeMap::from([(
+            ProviderAccountId::new("acct_openai").unwrap(),
+            RuntimeAccount::new(provider.clone(), BTreeSet::new())
+                .with_model_access(denied.clone()),
+        )]))),
+        ClientRoutingScope::all_accounts(),
+    ));
+    assert!(matches!(
+        snapshot.plan_provider_endpoint(
+            &provider,
+            Some(&model),
+            &operation,
+            denied_account,
+            &RoutingContext::default()
+        ),
+        Err(RoutingError::NoCapableProviderEndpoint { .. })
+    ));
+    let group = AccountGroupId::new("grp_11111111111111111111111111111111").unwrap();
+    let denied_group = Arc::new(FrozenAccountScope::new(
+        Arc::new(
+            RuntimeAccountDirectory::new(BTreeMap::from([(
+                ProviderAccountId::new("acct_openai").unwrap(),
+                RuntimeAccount::new(provider.clone(), BTreeSet::from([group.clone()])),
+            )]))
+            .with_group_model_access(BTreeMap::from([(group.clone(), denied)])),
+        ),
+        ClientRoutingScope::restricted(
+            vec![RoutingGroupSnapshot::new(
+                group.clone(),
+                "Denied video model".to_owned(),
+            )],
+            BTreeSet::from([group]),
+            BTreeSet::from([provider.clone()]),
+        )
+        .unwrap(),
+    ));
+    assert!(matches!(
+        snapshot.plan_provider_endpoint(
+            &provider,
+            Some(&model),
+            &operation,
+            denied_group,
+            &RoutingContext::default()
+        ),
+        Err(RoutingError::GroupModelDenied)
+    ));
+}
+
+#[test]
 fn unmapped_model_should_pass_through_unchanged() {
     let snapshot = RuntimeSnapshot::new(
         ConfigRevision::new(1).expect("revision"),

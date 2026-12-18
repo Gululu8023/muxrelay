@@ -7,7 +7,7 @@
 | 想做什么 | 看这里 |
 | --- | --- |
 | 安装 | [手动安装](#手动安装) · [Linux 二进制部署](#linux-二进制部署) · [启动与健康检查](#启动与健康检查) · [公网访问](#公网访问) |
-| 接入客户端 | [Claude Code](#claude-code) · [Codex](#codex-cli--桌面端) · [生图与语音](#生图和-websocket) · [客户端排查](#登录与生图排查) |
+| 接入客户端 | [Claude Code](#claude-code) · [Codex](#codex-cli--桌面端) · [MuxSense MCP](#muxsense-mcp) · [生图与语音](#生图和-websocket) · [客户端排查](#登录与生图排查) |
 | 调整设置 | [运行设置](#启动后的运行设置) · [部署时区](#部署时区) · [内容审查](#内容审查) · [隐私脱敏](#隐私脱敏) · [代理管理](#代理管理) · [小内存优化](#小内存优化) · [配置参考](#配置参考) |
 | 维护 | [数据与日志](#持久化与备份) · [请求排查](#请求错误排查) · [密码轮换](#密码与轮换) · [停止与重启](#停止与重启) |
 | 升级与恢复 | [镜像升级](#镜像升级与源码构建) · [在线更新](#管理端在线更新) · [备份与恢复](#备份与恢复) |
@@ -225,7 +225,7 @@ Base URL **不要加 `/v1`**，客户端会自己拼 `/v1/messages`。Claude Cod
 
 | 登录时输入密钥 | 配置文件 | 使用方式 |
 | --- | --- | --- |
-| 开启（默认） | `requires_openai_auth = true`，不写入密钥 | 在 Codex 登录页选择 API Key，输入 MuxRelay 密钥 |
+| 开启（默认） | `requires_openai_auth = true`，模型 Provider 不写入密钥。若同时配置 MuxSense，其配置默认包含密钥 | 在 Codex 登录页选择 API Key，输入 MuxRelay 密钥 |
 | 关闭 | `requires_openai_auth = false`，完整密钥写入 `experimental_bearer_token` | 直接使用，无需登录。不要分享配置文件或将它提交到 Git |
 
 从直写密钥切回登录模式时，删除该 Provider 的旧 `experimental_bearer_token` 和 `env_key`，两者均优先于登录凭据。已有登录可能被复用，连接网关前请确认当前凭据是该网关的密钥，避免将其他账号的凭据发往网关。
@@ -257,7 +257,7 @@ remote_compaction = "v2"
 
 如需固定使用网关的动态目录，`model_catalog_url` 要指向可信的完整目录地址。Codex 会附加 `client_version` 并携带凭据。MuxRelay 对带该参数的 `GET /v1/models` 返回 Codex 格式的 `models` 数组，普通请求返回 OpenAI 格式的 `data` 数组。显式指定目录会停用内置列表兜底。若列表为空，请检查反向代理是否保留查询参数、请求状态码和密钥可见的模型。
 
-**CC Switch 一键导入**沿用相同的登录和 WebSocket 设置。两种模式的导入链接都会单独传递完整密钥，供客户端管理器保存凭据和每 30 分钟查询额度。请勿分享导入链接。如果只想手动输入密钥，请开启「登录时输入密钥」并选择「复制配置」。
+**CC Switch 一键导入**沿用相同的登录和 WebSocket 设置。两种模式的导入链接都会单独传递完整密钥，供客户端管理器保存凭据和每 30 分钟查询额度。请勿分享导入链接。如果只想手动输入密钥，请开启「登录时输入密钥」并选择「复制配置」。同时配置 MuxSense 时，请为它选择环境变量模式。
 
 - CC Switch 4.0.10 及以上保留 Codex 的远程压缩、请求头和显式开启的 WebSocket 字段，Provider ID 统一为 `custom`。更早版本只保留连接地址和模型
 - 语音地址等顶层设置不会写入，需要手动合并到用户配置
@@ -266,6 +266,18 @@ remote_compaction = "v2"
 - 在 CC Switch 中修改地址或密钥后，需要重新导入才能同步额度查询
 
 **固定模型目录**：在「账号管理」打开 Codex OAuth 账号的详情，点「下载模型目录」，然后在 `config.toml` 顶层设置 `model_catalog_json = "/absolute/path/to/muxrelay-model-catalog.json"`。这是一次性快照，模型变化后要重新下载。
+
+### MuxSense MCP
+
+[MuxSense MCP](https://github.com/Gululu8023/muxsense-mcp) 是独立的本地工具。首版需要 Node.js 22.16 或更高版本和 npm。网关地址使用 HTTPS，本机回环地址允许 HTTP。在「使用密钥」或密钥用量页打开客户端配置。
+
+配置固定使用 `muxsense-mcp@0.1.0-beta.1`，由客户端通过 `npx` 启动。也可使用 `pnpm dlx muxsense-mcp@0.1.0-beta.1` 或[从源码运行](https://github.com/Gululu8023/muxsense-mcp/blob/main/README.zh-CN.md#从源码运行)。Codex 默认启动超时 30 秒，工具调用超时 300 秒。其他客户端按各自的配置方式设置超时。
+
+1. 新接入 Codex 时，勾选「同时配置 MuxSense」后复制组合配置。已有 Codex 配置时，选「MuxSense MCP」并仅合并 TOML 的 `mcp_servers.muxsense` 部分。其他客户端可选择 JSON，按其 MCP 配置要求合并 `mcpServers`。CC Switch 只导入原有模型服务配置。
+2. **默认复制的 MCP 配置含有完整 Client Key，即使开启了 Codex 的「登录时输入密钥」。** 请只写入个人配置。选择环境变量模式时，在启动客户端的环境中单独设置 `GATEWAY_API_KEY`。JSON 客户端需支持 `${GATEWAY_API_KEY}` 展开。切换网关时同步检查 MCP 的地址和密钥，避免误用原网关的凭据。
+3. 重启客户端，选择支持所需媒体输入的模型，提供本机可访问的文件路径并确认文件及目的地。只修改模型服务地址不会启用本地文件读取。客户端必须支持 MCP 表单确认，无法确认时不会读取文件。
+
+独立录音可在 MuxSense 没有网关凭据时读取，模型请求仍使用客户端自身的凭据。视频需要网关有可用的 OpenAI OAuth 视频权限。原始视频直接上传到签名存储，网关按段交付画面和音轨。具体的 [HTTP 接口和限制](../docs/api.md#video-media-api) 由 MuxRelay 维护。
 
 ### 生图和 WebSocket
 

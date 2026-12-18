@@ -191,6 +191,7 @@ docker compose -f deploy/compose.yaml up -d
 | 客户端 | 地址 | 配置文件 |
 | --- | --- | --- |
 | Codex CLI / 桌面端 | `http://127.0.0.1:8080/v1` | `~/.codex/config.toml` |
+| [MuxSense MCP](https://github.com/Gululu8023/muxsense-mcp) | `http://127.0.0.1:8080/v1` | [本地音视频工具配置](deploy/README.md#muxsense-mcp) |
 | Claude Code CLI / VS Code | `http://127.0.0.1:8080/claude`（**不要加 `/v1`**） | `~/.claude/settings.json` |
 | 其他 Responses / Chat Completions 客户端 | `http://127.0.0.1:8080/v1` | 按客户端填写 |
 
@@ -202,6 +203,8 @@ docker compose -f deploy/compose.yaml up -d
 curl http://127.0.0.1:8080/v1/models -H 'Authorization: Bearer <client-api-key>'
 curl http://127.0.0.1:8080/v1/usage  -H 'Authorization: Bearer <client-api-key>'
 ```
+
+要分析本地录音或视频，可在「使用密钥」中单独复制 MuxSense 配置，或在 Codex 下勾选「同时配置 MuxSense」。视频需要网关具备相应权限的 OpenAI OAuth 账号。第三方客户端也可直接实现[视频上传与读取接口](docs/api.md#video-media-api)。
 
 具体配置、CC Switch 导入、生图、语音和排障见[客户端配置](deploy/README.md#客户端配置)。
 
@@ -253,7 +256,7 @@ Veil 在请求离开网关前把敏感文本换成占位符，减少发给 Anthr
 <details>
 <summary><b>Codex 一直提示要登录，或者没有生图工具？</b></summary>
 
-「登录时输入密钥」默认开启，请在 Codex 登录页选择 API Key 并输入网关密钥。关闭开关后，复制的配置会包含完整密钥，可直接使用。登录与生图问题见[登录与生图排查](deploy/README.md#登录与生图排查)。
+「登录时输入密钥」默认开启，请在 Codex 登录页选择 API Key 并输入网关密钥。关闭开关后，复制的配置会包含完整密钥，可直接使用。若同时配置 [MuxSense](deploy/README.md#muxsense-mcp)，其默认配置在两种登录模式下都会写入完整密钥，可单独切换至环境变量模式。登录与生图问题见[登录与生图排查](deploy/README.md#登录与生图排查)。
 </details>
 
 ## 使用须知

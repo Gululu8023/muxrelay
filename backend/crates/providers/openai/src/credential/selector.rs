@@ -124,6 +124,8 @@ struct CredentialSelectionInput<'a> {
     session_affinity_observation: Option<&'a CodexSessionAffinity>,
     /// Codex Guardian 自动审批请求；仅在配置独立额度时使用审批容量池
     guardian: bool,
+    /// 资源归属账号独立于可关闭的会话亲和策略，不能通过重试迁移。
+    resource_account: Option<&'a ProviderAccountId>,
 }
 
 #[derive(Clone)]
@@ -316,6 +318,7 @@ impl CodexCredentialSelector {
             session_affinity_key: request.session_affinity_key,
             session_affinity_observation: None,
             guardian: false,
+            resource_account: None,
         };
         self.select_inner(
             &input,
@@ -340,6 +343,7 @@ impl CodexCredentialSelector {
             session_affinity_key: request.session_affinity_key,
             session_affinity_observation,
             guardian,
+            resource_account: None,
         };
         self.select_inner(
             &input,
@@ -413,8 +417,30 @@ impl CodexCredentialSelector {
             session_affinity_key: request.session_affinity.map(CodexSessionAffinity::key),
             session_affinity_observation: request.session_affinity,
             guardian: false,
+            resource_account: None,
         };
         self.select_inner(&input, None, request.model).await
+    }
+
+    pub(crate) async fn select_for_video_endpoint(
+        &self,
+        request: &SelectCodexProviderEndpointCredential<'_>,
+        account: Option<&ProviderAccountId>,
+    ) -> Result<CodexCredentialLease, CredentialSelectionError> {
+        let input = CredentialSelectionInput {
+            requires_websocket: false,
+            request_url: request.request_url,
+            attempt: request.attempt,
+            session_affinity_key: None,
+            session_affinity_observation: None,
+            guardian: false,
+            resource_account: account,
+        };
+        self.select_inner(&input, None, request.model).await
+    }
+
+    pub(crate) fn resource_store(&self) -> &dyn ProviderSessionAffinityPort {
+        self.session_affinity.as_ref()
     }
 
     async fn select_inner(
@@ -555,7 +581,17 @@ impl CodexCredentialSelector {
             | ContinuationAttempt::ReplayAny
             | ContinuationAttempt::RotateForClientReplay => None,
         };
-        let required_account = request.attempt.required_account().cloned();
+        if request
+            .resource_account
+            .zip(request.attempt.required_account())
+            .is_some_and(|(owner, required)| owner != required)
+        {
+            return Err(CredentialSelectionError::NoEligibleCredential);
+        }
+        let required_account = request
+            .resource_account
+            .or(request.attempt.required_account())
+            .cloned();
         if required_account
             .as_ref()
             .zip(continuation_account.as_ref())
@@ -1453,6 +1489,10 @@ impl CodexCredentialSelector {
                             );
                         }
                         return Ok(CodexCredentialLease {
+                            resource_identity: super::types::oauth_resource_identity_key(
+                                &account,
+                                runtime.principal.as_ref(),
+                            ),
                             installation_id: runtime.installation_id,
                             transport: runtime.transport,
                             account,
@@ -2070,6 +2110,7 @@ impl fmt::Debug for CodexCredentialSelector {
 }
 
 pub struct CodexCredentialLease {
+    resource_identity: String,
     transport: super::ResponsesTransport,
     account: ProviderAccount,
     authentication: CodexRuntimeAuthentication,
@@ -2086,6 +2127,9 @@ pub struct CodexCredentialLease {
 }
 
 impl CodexCredentialLease {
+    pub(crate) fn resource_identity(&self) -> &str {
+        &self.resource_identity
+    }
     pub(crate) const fn transport(&self) -> super::ResponsesTransport {
         self.transport
     }

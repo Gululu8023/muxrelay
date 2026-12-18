@@ -16,6 +16,344 @@ use tracing::{
 };
 
 #[test]
+fn model_dump_safety_preserves_plain_json_but_excludes_media_and_signed_addresses() {
+    use gateway_core::diagnostics::{request_dump_body_is_safe, request_dump_value_is_safe};
+    for value in [
+        json!({"model":"model-a","input":"A normal image and audio discussion."}),
+        json!({"model":"model-a","input":"audio"}),
+        json!({"model":"model-a","input":[{"role":"user","content":[{"type":"input_text","text":"normal"}]}]}),
+        json!({"model":"model-a","input":"https://example.test/ordinary"}),
+    ] {
+        assert!(request_dump_value_is_safe(&value));
+        assert!(request_dump_body_is_safe(
+            &serde_json::to_vec(&value).unwrap()
+        ));
+    }
+    for value in [
+        json!({"input":[{"type":"input_image","image_url":"https://example.test/image"}]}),
+        json!({"messages":[{"content":[{"type":"input_audio","input_audio":{"data":"PRIVATE_AUDIO","format":"wav"}}]}]}),
+        json!({"content":[{"type":"image","mimeType":"image/jpeg","data":"PRIVATE_IMAGE"}]}),
+        json!({"content":[{"mimeType":"audio/wav","data":"PRIVATE_AUDIO"}]}),
+        json!({"input":"data:image/png;base64,PRIVATE_IMAGE"}),
+        json!({"input":"Upload here (https://example.test/upload?X-Amz-Signature=PRIVATE_SIGNATURE)"}),
+        json!({"input":"https://example.test/upload?sig=PRIVATE_SIGNATURE"}),
+        json!({"input":"视频链接：https://storage.example/o?sig=PRIVATE_SIGNATURE"}),
+        json!({"input":"[视频](https://storage.example/o?sig=PRIVATE_SIGNATURE)"}),
+        json!({"input":"[视频](HTTPS://storage.example/o?SiG=PRIVATE_SIGNATURE)"}),
+        json!({"tools":[{"type":"image_generation"}]}),
+        json!({"modalities":["text","audio"]}),
+    ] {
+        assert!(!request_dump_value_is_safe(&value), "{value}");
+        assert!(
+            !request_dump_body_is_safe(&serde_json::to_vec(&value).unwrap()),
+            "{value}"
+        );
+    }
+    assert!(request_dump_body_is_safe(
+        br#"{"secret":"ordinary malformed JSON","#
+    ));
+    assert!(!request_dump_body_is_safe(
+        br#"{"type":"input_\u0069mage","data":"PRIVATE_IMAGE","#
+    ));
+    assert!(!request_dump_body_is_safe(
+        br#"{"mimeType":"audio/wav","data":"PRIVATE_AUDIO","#
+    ));
+    assert!(!request_dump_body_is_safe(
+        br#"{"input":[{"type":"input_image","image_url":"PRIVATE_IMAGE"}],"input":"ordinary"}"#
+    ));
+    assert!(!request_dump_body_is_safe(br#"{"input":"unfinished"#));
+    assert!(!request_dump_body_is_safe(&[0xff, 0xfe]));
+}
+
+#[test]
+fn signed_links_with_legal_path_delimiters_are_suppressed_in_bodies_and_headers() {
+    use gateway_core::diagnostics::{request_dump_body_is_safe, request_dump_header_value_is_safe};
+    for (value, safe) in [
+        (
+            "https://storage.example/videos/clip(1).mp4?sig=PRIVATE",
+            false,
+        ),
+        (
+            "https://storage.example/videos/owner's.mp4?sv=1&sig=PRIVATE",
+            false,
+        ),
+        (
+            "https://storage.example/videos/clip[1].mp4?sig=PRIVATE",
+            false,
+        ),
+        (
+            "https://[2001:db8::1]/videos/clip(1).mp4?sig=PRIVATE",
+            false,
+        ),
+        (
+            "[视频](https://storage.example/videos/clip(1).mp4?sig=PRIVATE)",
+            false,
+        ),
+        (
+            "https://storage.example/videos/clip(1).mp4?download=1",
+            true,
+        ),
+        (
+            "https://storage.example/videos/owner's.mp4?download=1",
+            true,
+        ),
+        ("https://[2001:db8::1]/videos/clip[1].mp4?download=1", true),
+        (
+            "[视频](https://storage.example/videos/clip(1).mp4?download=1)",
+            true,
+        ),
+    ] {
+        let body = serde_json::to_vec(&json!({"input":value})).unwrap();
+        assert_eq!(request_dump_body_is_safe(&body), safe, "body: {value}");
+        assert_eq!(
+            request_dump_header_value_is_safe(value.as_bytes()),
+            safe,
+            "header: {value}"
+        );
+    }
+}
+
+#[test]
+fn controlled_header_summaries_fingerprint_signed_links_and_media_uris() {
+    let signed = "https://storage.example/videos/clip(1).mp4?sig=PRIVATE_SIGNATURE";
+    let media = "data:audio/wav;base64,PRIVATE_AUDIO";
+    let trace = TraceContext::new("req_safe_header_values");
+    trace.headers(
+        "upstream.response.headers",
+        json!({}),
+        [
+            ("x-request-id", signed.as_bytes()),
+            ("tracestate", media.as_bytes()),
+            ("x-oai-request-id", b"ordinary-request-id".as_slice()),
+        ],
+    );
+    trace.capture_event(
+        "upstream.event",
+        &serde_json::to_vec(&json!({
+            "type":"response.metadata",
+            "headers":{
+                "x-request-id":signed,
+                "tracestate":media,
+                "cf-ray":["ordinary-ray", signed, media],
+                "x-oai-request-id":"ordinary-request-id",
+            },
+        }))
+        .unwrap(),
+    );
+    let snapshot = trace.snapshot().unwrap();
+    let actual = &snapshot["events"][0]["data"]["headers"];
+    assert_eq!(
+        actual["x-request-id"][0],
+        body_fingerprint(signed.as_bytes())
+    );
+    assert_eq!(actual["tracestate"][0], body_fingerprint(media.as_bytes()));
+    assert_eq!(actual["x-oai-request-id"][0], "ordinary-request-id");
+    let metadata = &snapshot["events"][1]["data"]["metadata"]["headers"];
+    assert_eq!(
+        metadata["x-request-id"],
+        body_fingerprint(signed.as_bytes())
+    );
+    assert_eq!(metadata["tracestate"], body_fingerprint(media.as_bytes()));
+    assert_eq!(metadata["cf-ray"]["sample"][0], "ordinary-ray");
+    assert_eq!(
+        metadata["cf-ray"]["sample"][1],
+        body_fingerprint(signed.as_bytes())
+    );
+    assert_eq!(
+        metadata["cf-ray"]["sample"][2],
+        body_fingerprint(media.as_bytes())
+    );
+    assert_eq!(metadata["x-oai-request-id"], "ordinary-request-id");
+    assert!(!snapshot.to_string().contains("PRIVATE_"));
+}
+
+#[test]
+fn media_markers_ignore_ascii_case_in_bodies_and_header_summaries() {
+    use gateway_core::diagnostics::{
+        request_dump_body_is_safe, request_dump_header_value_is_safe, request_dump_value_is_safe,
+    };
+    for (value, safe) in [
+        ("DATA:Audio/Wav;base64,YXVkaW8=", false),
+        ("Data:Image/PNG;base64,aW1hZ2U=", false),
+        ("dAtA:Video/MP4;base64,dmlkZW8=", false),
+        ("音频：DATA:Audio/Wav;base64,YXVkaW8=", false),
+        ("[图片](DaTa:IMAGE/png;base64,aW1hZ2U=)", false),
+        ("视频：DATA:VIDEO/mp4;base64,dmlkZW8=", false),
+        ("SeDiMeNt://PRIVATE_FILE", false),
+        ("视频：[附件](SEDIMENT://PRIVATE_FILE)", false),
+        ("ordinary-request-id", true),
+        ("Data science and Audio/Wav discussion", true),
+        ("metadata: ordinary value", true),
+        ("sedimentary rocks", true),
+    ] {
+        let body = serde_json::to_vec(&json!({"input":value})).unwrap();
+        assert_eq!(request_dump_body_is_safe(&body), safe, "body: {value}");
+        assert_eq!(
+            request_dump_header_value_is_safe(value.as_bytes()),
+            safe,
+            "header: {value}"
+        );
+        let trace = TraceContext::new("req_ascii_media");
+        trace.headers(
+            "upstream.response.headers",
+            json!({}),
+            [("x-request-id", value.as_bytes())],
+        );
+        trace.capture_event(
+            "upstream.event",
+            &serde_json::to_vec(&json!({
+                "type":"response.metadata", "headers":{"x-request-id":value},
+            }))
+            .unwrap(),
+        );
+        let snapshot = trace.snapshot().unwrap();
+        let expected = if safe {
+            json!(value)
+        } else {
+            body_fingerprint(value.as_bytes())
+        };
+        assert_eq!(
+            snapshot["events"][0]["data"]["headers"]["x-request-id"][0],
+            expected
+        );
+        assert_eq!(
+            snapshot["events"][1]["data"]["metadata"]["headers"]["x-request-id"],
+            expected
+        );
+    }
+    for (mime, safe) in [
+        ("Audio/Wav", false),
+        ("IMAGE/PNG", false),
+        ("ViDeO/Mp4", false),
+        ("Text/Plain", true),
+    ] {
+        let value = json!({"mimeType":mime,"data":"YXVkaW8="});
+        assert_eq!(request_dump_value_is_safe(&value), safe, "{mime}");
+        assert_eq!(
+            request_dump_body_is_safe(&serde_json::to_vec(&value).unwrap()),
+            safe,
+            "{mime}"
+        );
+    }
+}
+
+#[test]
+fn model_dump_safety_has_a_bound_and_filters_case_insensitive_credential_headers() {
+    use gateway_core::diagnostics::{
+        MAX_REQUEST_DUMP_INSPECTION_BYTES, request_dump_body_is_safe, request_dump_header_is_safe,
+    };
+    assert!(!request_dump_body_is_safe(&vec![
+        b' ';
+        MAX_REQUEST_DUMP_INSPECTION_BYTES
+            + 1
+    ]));
+    let repeated_schemes = format!("{}?ordinary=value", "https://".repeat(10_000));
+    assert!(!gateway_core::diagnostics::request_dump_value_is_safe(
+        &json!(repeated_schemes)
+    ));
+    let separate_urls = ["https://example.test/?ordinary=value"; 20].join(" ");
+    assert!(gateway_core::diagnostics::request_dump_value_is_safe(
+        &json!(separate_urls)
+    ));
+    for name in [
+        "Authorization",
+        "Proxy-Authorization",
+        "x-api-key",
+        "Cookie",
+        "SET-COOKIE",
+        "X-OpenAI-Actor-Authorization",
+        "chatgpt-account-id",
+        "x-access-token",
+        "x-upload-url",
+        "sec-websocket-protocol",
+        "x-password",
+        "x-attestation",
+        "x-oai-is",
+        "x-oai-is-update",
+    ] {
+        assert!(!request_dump_header_is_safe(name), "{name}");
+    }
+    for name in [
+        "content-type",
+        "user-agent",
+        "x-request-id",
+        "x-future-business",
+        "x-ratelimit-remaining-tokens",
+    ] {
+        assert!(request_dump_header_is_safe(name), "{name}");
+    }
+}
+
+#[test]
+fn media_model_capture_disables_raw_dumps_in_shared_attempts_and_response_exchanges() {
+    // 其他并行测试会注册不同的 callsite 兴趣；隔离显式 dump 开关的真实日志断言。
+    const CHILD: &str = "GATEWAY_CORE_MEDIA_DUMP_LOG_TEST";
+    if std::env::var_os(CHILD).is_none() {
+        let thread = std::thread::current();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", thread.name().unwrap()])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "isolated media dump regression failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let logs = Arc::new(Mutex::new(Vec::new()));
+    tracing::subscriber::with_default(TraceLog(Arc::clone(&logs), true), || {
+        let plain = TraceContext::new("req_plain");
+        plain.capture_model_request("client.request.body", br#"{"input":"ordinary"}"#);
+        assert_eq!(plain.snapshot().unwrap()["wireFrames"], 1);
+        plain.headers(
+            "upstream.response.headers",
+            json!({}),
+            [
+                (
+                    "x-custom-link",
+                    b"https://storage.example/o?sig=PRIVATE_SIGNATURE".as_slice(),
+                ),
+                ("x-future-business", b"ordinary-header".as_slice()),
+            ],
+        );
+        let media = TraceContext::new("req_media");
+        let exchange = media.attempt(1).exchange("http");
+        media.capture_model_request(
+            "client.request.body",
+            br#"{"input":[{"type":"input_audio","data":"PRIVATE_AUDIO"}]}"#,
+        );
+        exchange.dump("upstream.error.body", b"PRIVATE_ECHO");
+        exchange.headers(
+            "upstream.response.headers",
+            json!({"status":400}),
+            [("authorization", b"PRIVATE_TOKEN".as_slice())],
+        );
+        let snapshot = media.snapshot().unwrap();
+        assert_eq!(snapshot["mediaDumpsSuppressed"], true);
+        assert_eq!(snapshot["wireFrames"], 0);
+        assert!(!snapshot.to_string().contains("PRIVATE_"));
+    });
+    let logs = logs.lock().unwrap().join("\n");
+    assert!(logs.contains("body_base64="));
+    assert!(!logs.contains("PRIVATE_"));
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let header_dumps: Vec<serde_json::Value> = logs
+        .split_whitespace()
+        .filter_map(|part| part.strip_prefix("body_base64="))
+        .filter_map(|encoded| STANDARD.decode(encoded.trim_matches('"')).ok())
+        .filter_map(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .filter(|value| value.get("headers").is_some())
+        .collect();
+    assert_eq!(header_dumps.len(), 1);
+    let headers = header_dumps[0]["headers"].as_array().unwrap();
+    assert_eq!(headers.len(), 1);
+    assert_eq!(headers[0]["name"], "x-future-business");
+}
+
+#[test]
 fn critical_evidence_survives_stream_pressure_and_preserves_stage_coverage() {
     let trace = TraceContext::new("req_evidence").attempt(2);
     trace.record(
@@ -447,7 +785,7 @@ fn ordinary_trace_logs_and_serialized_snapshots_share_the_sanitized_capture_boun
     }
     // 仅捕获本线程的普通 trace 事件，不打开 request_dump，也不读写真实日志文件
     let logs = Arc::new(Mutex::new(Vec::new()));
-    let snapshot = tracing::subscriber::with_default(TraceLog(Arc::clone(&logs)), || {
+    let snapshot = tracing::subscriber::with_default(TraceLog(Arc::clone(&logs), false), || {
         let trace = TraceContext::new("req_feedback");
         let exchange = trace.attempt(2).exchange("websocket");
         exchange.capture(
@@ -502,11 +840,15 @@ fn ordinary_trace_logs_and_serialized_snapshots_share_the_sanitized_capture_boun
     assert!(output.contains("request.trace.closed"));
 }
 
-struct TraceLog(Arc<Mutex<Vec<String>>>);
+struct TraceLog(Arc<Mutex<Vec<String>>>, bool);
 
 impl Subscriber for TraceLog {
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-        metadata.target() == "request_trace"
+        metadata.target() == "request_trace" || self.1 && metadata.target() == "request_dump"
+    }
+
+    fn register_callsite(&self, _: &'static Metadata<'static>) -> tracing::subscriber::Interest {
+        tracing::subscriber::Interest::sometimes()
     }
 
     fn new_span(&self, _span: &Attributes<'_>) -> Id {

@@ -12,11 +12,229 @@ use serde_json::{Value, json};
 
 use crate::error::ProviderError;
 
-use super::capture::{bounded, diagnostic_event_json, diagnostic_event_type};
+use super::capture::{bounded, diagnostic_event_json, diagnostic_event_type, secret_key};
 use super::{body_fingerprint, diagnostic_headers};
 
 /// 完整诊断快照的编码上限，生产者与持久化适配器共用
 pub const MAX_TRACE_SNAPSHOT_BYTES: usize = 128 * 1024;
+
+/// 完整请求正文的原文检查上限；超过此范围时保留摘要而不保存原文。
+pub const MAX_REQUEST_DUMP_INSPECTION_BYTES: usize = 1024 * 1024;
+
+/// 模型请求的完整 JSON 原文是否可以进入显式 request_dump。
+/// 畸形普通 JSON 仍可用于解析排障；无法完成分类的字符串、媒体或签名地址不保存。
+#[must_use]
+pub fn request_dump_body_is_safe(bytes: &[u8]) -> bool {
+    if bytes.len() > MAX_REQUEST_DUMP_INSPECTION_BYTES || std::str::from_utf8(bytes).is_err() {
+        return false;
+    }
+    if let Ok(value) = serde_json::from_slice::<Value>(bytes)
+        && !request_dump_value_is_safe(&value)
+    {
+        return false;
+    }
+    // 原文还可能含被重复字段覆盖的媒体；无论解析是否成功，都检查完整字符串 token。
+    let mut index = 0;
+    let mut last_key = None;
+    while index < bytes.len() {
+        if bytes[index] != b'"' {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        index += 1;
+        while index < bytes.len() && bytes[index] != b'"' {
+            if bytes[index] == b'\\' {
+                index += 1;
+            }
+            index += 1;
+        }
+        if index >= bytes.len() {
+            return false;
+        }
+        index += 1;
+        let Ok(token) = serde_json::from_slice::<String>(&bytes[start..index]) else {
+            return false;
+        };
+        let key = bytes[index..]
+            .iter()
+            .find(|byte| !byte.is_ascii_whitespace())
+            == Some(&b':');
+        let marked = media_token(&token)
+            && (key
+                || !matches!(token.as_str(), "image" | "audio" | "video")
+                || matches!(last_key.as_deref(), Some("type" | "modalities")));
+        if marked || media_mime(&token) || sensitive_media_string(&token) {
+            return false;
+        }
+        if key {
+            last_key = Some(token);
+        }
+    }
+    true
+}
+
+/// 与传输层压缩前的 JSON 判定共用，避免对压缩后字节误判为普通请求。
+#[must_use]
+pub fn request_dump_value_is_safe(value: &Value) -> bool {
+    fn inspect(value: &Value, depth: usize, inspected: &mut usize) -> bool {
+        if depth > 128 || *inspected > MAX_REQUEST_DUMP_INSPECTION_BYTES {
+            return false;
+        }
+        match value {
+            Value::Object(fields) => fields.iter().all(|(key, value)| {
+                *inspected = inspected.saturating_add(key.len());
+                if matches!(key.as_str(), "type" | "modalities") {
+                    let marked = match value {
+                        Value::String(kind) => media_token(kind),
+                        Value::Array(kinds) => kinds
+                            .iter()
+                            .any(|kind| kind.as_str().is_some_and(media_token)),
+                        _ => false,
+                    };
+                    if marked {
+                        return false;
+                    }
+                }
+                if media_token(key)
+                    || matches!(key.as_str(), "mimeType" | "mime_type")
+                        && value.as_str().is_some_and(media_mime)
+                {
+                    return false;
+                }
+                inspect(value, depth + 1, inspected)
+            }),
+            Value::Array(values) => values
+                .iter()
+                .all(|value| inspect(value, depth + 1, inspected)),
+            Value::String(text) => {
+                *inspected = inspected.saturating_add(text.len());
+                *inspected <= MAX_REQUEST_DUMP_INSPECTION_BYTES && !sensitive_media_string(text)
+            }
+            _ => true,
+        }
+    }
+    inspect(value, 0, &mut 0)
+}
+
+/// 模型 HTTP / WebSocket 的原文头不能保存账号或客户端凭据。
+/// 其他非模型显式诊断仍由原有 headers API 决定，不扩大其行为变化。
+#[must_use]
+pub fn request_dump_header_is_safe(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    !secret_key(&name)
+        && !name.contains("credential")
+        && !name.contains("signature")
+        && !matches!(
+            name.as_str(),
+            "openai-organization"
+                | "openai-project"
+                | "openai-account-id"
+                | "chatgpt-account-id"
+                | "sec-websocket-protocol"
+        )
+        && !name.ends_with("-url")
+}
+
+/// 原文头可能由未知字段携带签名或媒体 URI；检查值而不输出其内容。
+#[must_use]
+pub fn request_dump_header_value_is_safe(value: &[u8]) -> bool {
+    !sensitive_media_string(&String::from_utf8_lossy(value))
+}
+
+fn media_token(token: &str) -> bool {
+    matches!(
+        token,
+        "input_image"
+            | "output_image"
+            | "image"
+            | "image_url"
+            | "image_generation"
+            | "image_generation_call"
+            | "input_audio"
+            | "output_audio"
+            | "audio"
+            | "audio_url"
+            | "input_video"
+            | "video"
+            | "video_url"
+            | "input_file"
+            | "file_data"
+            | "file_url"
+            | "b64_json"
+    ) || token.starts_with("response.audio.")
+        || token.starts_with("response.output_audio.")
+}
+
+fn media_mime(value: &str) -> bool {
+    ["image/", "audio/", "video/"].iter().any(|prefix| {
+        value
+            .as_bytes()
+            .get(..prefix.len())
+            .is_some_and(|value| value.eq_ignore_ascii_case(prefix.as_bytes()))
+    })
+}
+
+fn sensitive_media_string(value: &str) -> bool {
+    // URI scheme 和 MIME 类型不区分 ASCII 大小写；按冒号定位，避免复制长文本。
+    if value.match_indices(':').any(|(separator, _)| {
+        let before = &value.as_bytes()[..separator];
+        let after = &value[separator + 1..];
+        let scheme = |name: &[u8]| {
+            before
+                .get(before.len().saturating_sub(name.len())..)
+                .is_some_and(|value| value.eq_ignore_ascii_case(name))
+        };
+        scheme(b"data") && (separator == 4 || media_mime(after))
+            || scheme(b"sediment") && after.starts_with("//")
+    }) {
+        return true;
+    }
+    if !value.contains("://") || !value.contains('?') {
+        return false;
+    }
+    // 文本可能有中文前缀或 Markdown；从 scheme 开始检查，不要求整个词是 URL。
+    value.split_whitespace().any(|token| {
+        let mut candidates = 0;
+        token.match_indices("://").any(|(separator, _)| {
+            candidates += 1;
+            // 每个词最多检查八个后缀，避免连续 scheme 造成平方级 URL 解析。
+            if candidates > 8 {
+                return true;
+            }
+            let prefix = &token[..separator];
+            let start = if prefix
+                .get(separator.saturating_sub(5)..)
+                .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https"))
+            {
+                separator - 5
+            } else if prefix
+                .get(separator.saturating_sub(4)..)
+                .is_some_and(|scheme| scheme.eq_ignore_ascii_case("http"))
+            {
+                separator - 4
+            } else {
+                return false;
+            };
+            // 括号、引号及 IPv6 方括号可能属于合法 URL；不能在 query 前截断。
+            let candidate = &token[start..];
+            url::Url::parse(candidate).ok().is_some_and(|url| {
+                url.query_pairs().any(|(key, _)| {
+                    matches!(
+                        key.to_ascii_lowercase().as_str(),
+                        "sig"
+                            | "signature"
+                            | "token"
+                            | "x-amz-signature"
+                            | "x-goog-signature"
+                            | "se"
+                            | "sv"
+                    )
+                })
+            })
+        })
+    })
+}
 
 const MAX_EVENTS: usize = 128;
 const HEAD_EVENTS: usize = 8;
@@ -51,6 +269,7 @@ struct TraceState {
     exchanges: u64,
     wire_frames: u64,
     wire_bytes: u64,
+    media_dumps_suppressed: bool,
     dropped_events: u64,
     dropped_evidence_events: u64,
     bytes: usize,
@@ -101,6 +320,7 @@ impl TraceContext {
                 exchanges: 0,
                 wire_frames: 0,
                 wire_bytes: 0,
+                media_dumps_suppressed: false,
                 dropped_events: 0,
                 dropped_evidence_events: 0,
                 bytes: 0,
@@ -199,6 +419,7 @@ impl TraceContext {
         if tracing::enabled!(target: "request_dump", tracing::Level::INFO) {
             let values: Vec<_> = headers
                 .iter()
+                .filter(|(_, value)| request_dump_header_value_is_safe(value))
                 .map(|(name, value)| json!({"name": name, "valueBase64": STANDARD.encode(value)}))
                 .collect();
             if let Ok(bytes) = serde_json::to_vec(&json!({"headers": values})) {
@@ -212,6 +433,32 @@ impl TraceContext {
     pub fn capture(&self, stage: &'static str, bytes: &[u8]) {
         self.dump(stage, bytes);
         self.capture_event(stage, bytes);
+    }
+
+    /// 模型媒体仅保留既有安全摘要，不把内联音视频或签名地址送入原文日志。
+    pub fn capture_model_request(&self, stage: &'static str, bytes: &[u8]) {
+        if self.state.is_none() || !tracing::enabled!(target: "request_dump", tracing::Level::INFO)
+        {
+            self.capture_event(stage, bytes);
+            return;
+        }
+        if request_dump_body_is_safe(bytes) {
+            self.dump(stage, bytes);
+        } else {
+            self.suppress_media_dumps();
+        }
+        self.capture_event(stage, bytes);
+    }
+
+    /// 一旦模型输入含媒体，所有 attempt / exchange 共享禁录状态，防上游响应回显。
+    /// 安全摘要仍保留；普通文本及其他显式原文诊断不受影响。
+    pub fn suppress_media_dumps(&self) {
+        if let Some(state) = &self.state {
+            state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .media_dumps_suppressed = true;
+        }
     }
 
     /// StreamCapture 已转储原始 chunk 时，只提取完整事件的安全摘要
@@ -268,6 +515,9 @@ impl TraceContext {
             let mut state = state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if state.media_dumps_suppressed {
+                return;
+            }
             state.wire_frames += 1;
             state.wire_bytes = state.wire_bytes.saturating_add(bytes.len() as u64);
             let wire_sequence = state.wire_frames;
@@ -464,6 +714,7 @@ impl TraceState {
             "captureMode": "sanitized", "events": self.events,
             "wireDumpEnabled": tracing::enabled!(target: "request_dump", tracing::Level::INFO),
             "wireFrames": self.wire_frames, "wireBytes": self.wire_bytes,
+            "mediaDumpsSuppressed": self.media_dumps_suppressed,
             "maxBufferBytes": MAX_BUFFER_BYTES + MAX_EVIDENCE_BUFFER_BYTES, "headEvents": HEAD_EVENTS,
             "maxEvidenceEvents": MAX_EVIDENCE_EVENTS,
             "maxEvidenceDataBytes": MAX_EVIDENCE_DATA_BYTES,

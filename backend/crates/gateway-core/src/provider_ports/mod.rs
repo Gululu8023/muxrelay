@@ -9,11 +9,13 @@ pub use lease::{
     ProviderRefreshLeaseRequest, ProviderSchedulingLeaseRequest, ProviderSchedulingState,
 };
 mod affinity;
+mod ephemeral;
 pub use affinity::{
     ProviderAccountAdmission, ProviderSessionAffinityKey, ProviderSessionAffinityPort,
     ProviderSessionAlias, ProviderSessionBinding, ProviderSessionClaim,
     ProviderSessionExclusionPort, ProviderSessionExclusions,
 };
+pub use ephemeral::ProviderEphemeralResource;
 mod catalog;
 pub use catalog::{
     ProviderArtifactProfile, ProviderArtifactProfileCachePort, ProviderCatalogCacheKey,

@@ -7,6 +7,8 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
+use super::trace::request_dump_header_value_is_safe;
+
 /// 原始字节的长度与 SHA-256，不复制或保留正文
 #[must_use]
 pub fn body_fingerprint(bytes: &[u8]) -> Value {
@@ -136,7 +138,9 @@ fn capture(value: &Value, key: &str, context: Context, depth: usize, budget: &mu
                 .collect::<Vec<_>>()
         }),
         Value::String(text)
-            if matches!(context, Context::HeaderValue) && safe_header(&key)
+            if matches!(context, Context::HeaderValue)
+                && safe_header(&key)
+                && request_dump_header_value_is_safe(text.as_bytes())
                 || matches!(context, Context::Protocol | Context::UpstreamEvent)
                     && protocol_value(&key, text) =>
         {
@@ -215,7 +219,7 @@ pub fn diagnostic_headers<'a>(headers: impl IntoIterator<Item = (&'a str, &'a st
         let name = bounded(&name.to_ascii_lowercase(), 96);
         let value = if secret_key(&name) {
             Value::String("<redacted>".to_owned())
-        } else if safe_header(&name) {
+        } else if safe_header(&name) && request_dump_header_value_is_safe(value.as_bytes()) {
             Value::String(bounded(value, 256))
         } else {
             body_fingerprint(value.as_bytes())
@@ -230,7 +234,7 @@ pub fn diagnostic_headers<'a>(headers: impl IntoIterator<Item = (&'a str, &'a st
     Value::Object(result)
 }
 
-fn secret_key(key: &str) -> bool {
+pub(super) fn secret_key(key: &str) -> bool {
     key.contains("authorization")
         || key.contains("cookie")
         || key.contains("api_key")

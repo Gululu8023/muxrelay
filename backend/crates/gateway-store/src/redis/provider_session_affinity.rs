@@ -5,8 +5,9 @@ use std::time::Duration;
 use gateway_core::account::ProviderAccountId;
 use gateway_core::policy::ClientApiKeyId;
 use gateway_core::provider_ports::{
-    ProviderAccountAdmission, ProviderSessionAffinityKey, ProviderSessionAffinityPort,
-    ProviderSessionBinding, ProviderStoreError, ProviderStoreErrorKind,
+    ProviderAccountAdmission, ProviderEphemeralResource, ProviderSessionAffinityKey,
+    ProviderSessionAffinityPort, ProviderSessionBinding, ProviderStoreError,
+    ProviderStoreErrorKind,
 };
 use gateway_core::routing::ProviderKind;
 use redis::aio::ConnectionManager;
@@ -19,6 +20,38 @@ const MAX_SESSION_AFFINITY_TTL: Duration =
     Duration::from_secs(gateway_core::account::MAX_SESSION_AFFINITY_TTL_HOURS as u64 * 3600);
 
 const CURSOR_TTL_MILLIS: u64 = 24 * 60 * 60 * 1000;
+
+// 原子读取剩余寿命后更新；任何状态转换都不延长创建时的固定 TTL。
+const UPDATE_RESOURCE_SCRIPT: &str = r#"
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+local ttl = redis.call('PTTL', KEYS[1])
+if ttl <= 0 then return 0 end
+redis.call('PSETEX', KEYS[1], ttl, ARGV[2])
+return 1
+"#;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResourceRecord {
+    revision: String,
+    payload: String,
+}
+
+impl ResourceRecord {
+    fn encode(resource: &ProviderEphemeralResource) -> Result<String, ProviderStoreError> {
+        serde_json::to_string(&Self {
+            revision: resource.revision().to_owned(),
+            payload: resource.payload().to_owned(),
+        })
+        .map_err(|_| provider_invalid("encode provider resource"))
+    }
+
+    fn decode(raw: &str) -> Result<ProviderEphemeralResource, ProviderStoreError> {
+        let record: Self =
+            serde_json::from_str(raw).map_err(|_| provider_invalid("decode provider resource"))?;
+        ProviderEphemeralResource::new(record.revision, record.payload)
+    }
+}
 
 // 先比较全部快照再写入；失去首绑或轮询位置的请求不能续期或消耗名额
 const ADMIT_ACCOUNT_SCRIPT: &str = r#"
@@ -106,6 +139,76 @@ impl RedisProviderSessionAffinityRepository {
 }
 
 impl ProviderSessionAffinityPort for RedisProviderSessionAffinityRepository {
+    fn load_resource<'a>(
+        &'a self,
+        provider: &'a ProviderKind,
+        key: &'a ProviderSessionAffinityKey,
+    ) -> futures::future::BoxFuture<'a, Result<Option<ProviderEphemeralResource>, ProviderStoreError>>
+    {
+        Box::pin(async move {
+            let raw = redis::cmd("GET")
+                .arg(format!("{}:resource", self.key(provider, key)?))
+                .query_async::<Option<String>>(&mut self.connection.clone())
+                .await
+                .map_err(|source| crate::provider_unavailable("load provider resource", source))?;
+            raw.as_deref().map(ResourceRecord::decode).transpose()
+        })
+    }
+
+    fn create_resource<'a>(
+        &'a self,
+        provider: &'a ProviderKind,
+        key: &'a ProviderSessionAffinityKey,
+        payload: &'a str,
+        ttl: Duration,
+    ) -> futures::future::BoxFuture<'a, Result<Option<ProviderEphemeralResource>, ProviderStoreError>>
+    {
+        Box::pin(async move {
+            let resource = ProviderEphemeralResource::new(
+                uuid::Uuid::new_v4().simple().to_string(),
+                payload.to_owned(),
+            )?;
+            let created = redis::cmd("SET")
+                .arg(format!("{}:resource", self.key(provider, key)?))
+                .arg(ResourceRecord::encode(&resource)?)
+                .arg("PX")
+                .arg(session_affinity_ttl_millis(ttl)?)
+                .arg("NX")
+                .query_async::<Option<String>>(&mut self.connection.clone())
+                .await
+                .map_err(|source| {
+                    crate::provider_unavailable("create provider resource", source)
+                })?;
+            Ok(created.map(|_| resource))
+        })
+    }
+
+    fn compare_exchange_resource<'a>(
+        &'a self,
+        provider: &'a ProviderKind,
+        key: &'a ProviderSessionAffinityKey,
+        expected: &'a ProviderEphemeralResource,
+        payload: &'a str,
+    ) -> futures::future::BoxFuture<'a, Result<Option<ProviderEphemeralResource>, ProviderStoreError>>
+    {
+        Box::pin(async move {
+            let resource = ProviderEphemeralResource::new(
+                uuid::Uuid::new_v4().simple().to_string(),
+                payload.to_owned(),
+            )?;
+            let updated = redis::Script::new(UPDATE_RESOURCE_SCRIPT)
+                .key(format!("{}:resource", self.key(provider, key)?))
+                .arg(ResourceRecord::encode(expected)?)
+                .arg(ResourceRecord::encode(&resource)?)
+                .invoke_async::<bool>(&mut self.connection.clone())
+                .await
+                .map_err(|source| {
+                    crate::provider_unavailable("update provider resource", source)
+                })?;
+            Ok(updated.then_some(resource))
+        })
+    }
+
     fn load<'a>(
         &'a self,
         provider_kind: &'a ProviderKind,

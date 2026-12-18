@@ -12,25 +12,26 @@ pub(crate) enum CodexSelectionModel<'a> {
     Requested(&'a str),
     Image(Option<&'a str>),
     Live(&'a str),
+    Video(&'a str),
 }
 
 impl<'a> CodexSelectionModel<'a> {
     pub(crate) const fn model(self) -> Option<&'a str> {
         match self {
-            Self::Requested(model) | Self::Live(model) => Some(model),
+            Self::Requested(model) | Self::Live(model) | Self::Video(model) => Some(model),
             Self::Image(model) | Self::Search(model) => model,
         }
     }
 
     pub(crate) fn allows_account(self, account: &ProviderAccount) -> bool {
         if account.authentication_kind() != CODEX_AUTHENTICATION_KIND_OAUTH {
-            // Live 绑定 ChatGPT OAuth 身份；API Key 不套用 ChatGPT 套餐资格
-            return !matches!(self, Self::Live(_));
+            // Live 和视频绑定 ChatGPT OAuth 身份；API Key 不套用 ChatGPT 套餐资格
+            return !matches!(self, Self::Live(_) | Self::Video(_));
         }
-        // Images 与 Live 只排除明确的 Free，不把未知套餐推断为 Free
+        // 媒体端点只排除明确的 Free，不把未知套餐推断为 Free
         // Images 对齐官方 Codex 的 image_generation_available
         // https://github.com/openai/codex/commit/0a0a9b6c8f
-        !(matches!(self, Self::Image(_) | Self::Live(_))
+        !(matches!(self, Self::Image(_) | Self::Live(_) | Self::Video(_))
             && account
                 .plan_type()
                 .is_some_and(|plan| plan.trim().eq_ignore_ascii_case("free")))
@@ -40,6 +41,7 @@ impl<'a> CodexSelectionModel<'a> {
         match self {
             Self::Requested(model)
             | Self::Live(model)
+            | Self::Video(model)
             | Self::Image(Some(model))
             | Self::Search(Some(model)) => scope.allows_model(account, model),
             // 缺失、重复或不可解析的模型不能绕过黑白名单；不猜上游默认值

@@ -2,7 +2,10 @@
 
 use std::{
     pin::Pin,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     task::{Context, Poll},
 };
 
@@ -13,7 +16,10 @@ use axum::{
     middleware::Next,
     response::Response,
 };
-use gateway_core::diagnostics::{OperationalDiagnostics, OperationalFailure, TraceContext};
+use gateway_core::diagnostics::{
+    MAX_REQUEST_DUMP_INSPECTION_BYTES, OperationalDiagnostics, OperationalFailure, TraceContext,
+    request_dump_body_is_safe, request_dump_header_is_safe, request_dump_header_value_is_safe,
+};
 use http_body::{Body as _, Frame, SizeHint};
 use serde_json::json;
 use tower_http::request_id::RequestId;
@@ -38,12 +44,39 @@ pub(crate) async fn record_ingress(
         .get::<MatchedPath>()
         .map(|path| path.as_str().to_owned());
     let method = request.method().clone();
-    let dump = if tracing::enabled!(target: "request_dump", tracing::Level::INFO) {
+    let model_json = matches!(
+        request.uri().path(),
+        "/v1/responses" | "/v1/chat/completions" | "/v1/alpha/search"
+    );
+    // 媒体响应包含签名上传地址或原始音视频，显式开启正文诊断也不能转储这些路径。
+    let sensitive_media = request.uri().path() == "/v1/media/videos"
+        || request.uri().path().starts_with("/v1/media/videos/")
+        || request.uri().path().starts_with("/v1/images/")
+        || request.uri().path().starts_with("/v1/providers/")
+            && request.uri().path().split('/').nth(4) == Some("http")
+            && request
+                .uri()
+                .path()
+                .split('/')
+                .nth(5)
+                .is_some_and(|segment| {
+                    [
+                        "media_video_create",
+                        "media_video_complete",
+                        "media_video_read",
+                    ]
+                    .iter()
+                    .any(|endpoint| path_segment_matches(segment, endpoint))
+                });
+    let dump = if !sensitive_media
+        && tracing::enabled!(target: "request_dump", tracing::Level::INFO)
+    {
         let trace = TraceContext::new(correlation_id.as_deref().unwrap_or("ingress"));
         trace.dump(
             "ingress.request",
             &serde_json::to_vec(&json!({
-                "method":method.as_str(), "uri":request.uri().to_string(),
+                "method":method.as_str(),
+                "uri": if model_json { request.uri().path().to_owned() } else { request.uri().to_string() },
             }))
             .unwrap_or_default(),
         );
@@ -53,11 +86,27 @@ pub(crate) async fn record_ingress(
             request
                 .headers()
                 .iter()
+                .filter(|(name, value)| {
+                    !model_json || model_header_is_safe(name.as_str(), value.as_bytes())
+                })
                 .map(|(name, value)| (name.as_str(), value.as_bytes())),
         );
+        let allowed = model_json.then(|| Arc::new(AtomicBool::new(false)));
+        let encoded = request
+            .headers()
+            .get_all(axum::http::header::CONTENT_ENCODING)
+            .iter()
+            .any(|encoding| !encoding.as_bytes().eq_ignore_ascii_case(b"identity"));
         let body = std::mem::replace(request.body_mut(), Body::empty());
-        *request.body_mut() = Body::new(DumpBody::new(body, trace.clone(), "ingress.request.body"));
-        Some(trace)
+        let mut body = DumpBody::new(body, trace.clone(), "ingress.request.body");
+        if let Some(allowed) = &allowed {
+            body.deferred = Some(DeferredDump {
+                bytes: (!encoded).then(Vec::new),
+                allowed: Arc::clone(allowed),
+            });
+        }
+        *request.body_mut() = Body::new(body);
+        Some((trace, allowed))
     } else {
         None
     };
@@ -136,7 +185,7 @@ pub(crate) async fn record_ingress(
             }
         }
     }
-    if let Some(trace) = dump {
+    if let Some((trace, allowed)) = dump {
         trace.dump(
             "ingress.response",
             &serde_json::to_vec(&json!({"status":status.as_u16()})).unwrap_or_default(),
@@ -147,12 +196,47 @@ pub(crate) async fn record_ingress(
             response
                 .headers()
                 .iter()
+                .filter(|(name, value)| {
+                    !model_json || model_header_is_safe(name.as_str(), value.as_bytes())
+                })
                 .map(|(name, value)| (name.as_str(), value.as_bytes())),
         );
-        let body = std::mem::replace(response.body_mut(), Body::empty());
-        *response.body_mut() = Body::new(DumpBody::new(body, trace, "ingress.response.body"));
+        if allowed
+            .as_ref()
+            .is_none_or(|allowed| allowed.load(Ordering::Acquire))
+        {
+            let body = std::mem::replace(response.body_mut(), Body::empty());
+            *response.body_mut() = Body::new(DumpBody::new(body, trace, "ingress.response.body"));
+        }
     }
     response
+}
+
+pub(crate) fn model_header_is_safe(name: &str, value: &[u8]) -> bool {
+    request_dump_header_is_safe(name)
+        && (!tracing::enabled!(target: "request_dump", tracing::Level::INFO)
+            || request_dump_header_value_is_safe(value))
+}
+
+// Axum 解码动态 path 参数；诊断排除必须识别同一端点的百分号编码写法。
+fn path_segment_matches(segment: &str, expected: &str) -> bool {
+    let mut bytes = segment.bytes();
+    expected.bytes().all(|expected| {
+        let Some(mut byte) = bytes.next() else {
+            return false;
+        };
+        if byte == b'%' {
+            let hex = |byte: u8| char::from(byte).to_digit(16).map(|value| value as u8);
+            let Some(high) = bytes.next().and_then(hex) else {
+                return false;
+            };
+            let Some(low) = bytes.next().and_then(hex) else {
+                return false;
+            };
+            byte = high * 16 + low;
+        }
+        byte == expected
+    }) && bytes.next().is_none()
 }
 
 struct DumpBody {
@@ -160,6 +244,12 @@ struct DumpBody {
     trace: TraceContext,
     stage: &'static str,
     complete: bool,
+    deferred: Option<DeferredDump>,
+}
+
+struct DeferredDump {
+    bytes: Option<Vec<u8>>,
+    allowed: Arc<AtomicBool>,
 }
 
 impl DumpBody {
@@ -170,6 +260,7 @@ impl DumpBody {
             trace,
             stage,
             complete,
+            deferred: None,
         }
     }
 }
@@ -186,7 +277,18 @@ impl http_body::Body for DumpBody {
         if let Poll::Ready(Some(Ok(frame))) = &result
             && let Some(bytes) = frame.data_ref()
         {
-            self.trace.dump(self.stage, bytes);
+            if let Some(deferred) = &mut self.deferred {
+                if let Some(buffer) = &mut deferred.bytes {
+                    if buffer.len().saturating_add(bytes.len()) > MAX_REQUEST_DUMP_INSPECTION_BYTES
+                    {
+                        deferred.bytes = None;
+                    } else {
+                        buffer.extend_from_slice(bytes);
+                    }
+                }
+            } else {
+                self.trace.dump(self.stage, bytes);
+            }
         }
         if matches!(result, Poll::Ready(Some(Err(_)))) {
             self.complete = false;
@@ -206,6 +308,17 @@ impl http_body::Body for DumpBody {
 
 impl Drop for DumpBody {
     fn drop(&mut self) {
+        if let Some(deferred) = &self.deferred {
+            if self.complete
+                && let Some(bytes) = &deferred.bytes
+                && request_dump_body_is_safe(bytes)
+            {
+                self.trace.dump(self.stage, bytes);
+                deferred.allowed.store(true, Ordering::Release);
+            } else {
+                self.trace.suppress_media_dumps();
+            }
+        }
         // 不为诊断主动读取剩余正文；取消或未消费的请求必须明确标出转储不完整
         self.trace.dump(
             "ingress.body.finished",

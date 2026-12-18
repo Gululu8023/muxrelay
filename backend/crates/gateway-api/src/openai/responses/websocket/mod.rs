@@ -111,6 +111,7 @@ impl ResponsesWebSocketAdapter {
             serde_json::json!({"transport": "websocket", "method": "GET", "path": crate::openai::router::RESPONSES_PATH}),
             raw_headers
                 .iter()
+                .filter(|(name, value)| crate::diagnostics::model_header_is_safe(name.as_str(), value.as_bytes()))
                 .map(|(name, value)| (name.as_str(), value.as_bytes())),
         );
         let session = ResponsesWebSocketSession {
@@ -348,7 +349,7 @@ async fn serve_responses_websocket(socket: Socket, session: ResponsesWebSocketSe
                     started
                         .session
                         .trace()
-                        .capture("client.request.body", &body);
+                        .capture_model_request("client.request.body", &body);
                     execution_response(started, capture_for_terminal).await
                 })
             }),
@@ -415,7 +416,7 @@ fn trace_rejected_request(
         "client.connection",
         serde_json::json!({"connectionId": connection_id}),
     );
-    trace.capture("client.request.body", payload.as_bytes());
+    trace.capture_model_request("client.request.body", payload.as_bytes());
     trace.record(
         "client.request.rejected",
         serde_json::json!({

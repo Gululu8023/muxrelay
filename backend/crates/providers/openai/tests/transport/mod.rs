@@ -68,6 +68,7 @@ mod reset_credits;
 mod subscription;
 mod tls;
 mod usage;
+mod video;
 mod websocket;
 mod websocket_pool;
 

@@ -594,6 +594,8 @@ pub(super) fn compile_model_capabilities(model: &CodexCatalogModel) -> ProviderM
     // 模型进入目录即可发布 Generate 能力，`supported_in_api` 仅作提示
     // 普通请求和诊断请求均以上游响应为准
     let capabilities = ModelCapabilities::new(BTreeSet::from([OperationKind::Generate]), None)
+        // 上传创建需要真实模型参与账号权限校验，但不是任意 ProviderHttp 能力。
+        .with_provider_http_endpoint("media_video_create")
         .with_upstream_feature_validation();
     ProviderModelCapabilities::new(model.request_model().clone(), capabilities)
         .with_presentation(codex_model_presentation(model))
@@ -613,36 +615,38 @@ pub(super) fn codex_model_presentation(model: &CodexCatalogModel) -> ModelPresen
         Some(CodexCatalogVisibility::Hide | CodexCatalogVisibility::None)
     );
 
-    ModelPresentation::new(
-        Some(model.display_name().to_owned()),
-        model.metadata().description().map(str::to_owned),
-    )
-    .with_reasoning(default_reasoning, reasoning_efforts)
-    .with_context_window_tokens(
-        model
-            .limits()
-            .context_window_tokens()
-            .map(std::num::NonZeroU64::get),
-    )
-    .with_max_context_window_tokens(
-        model
-            .limits()
-            .max_context_window_tokens()
-            .map(std::num::NonZeroU64::get),
-    )
-    .with_image_input(capabilities.image_input() == CodexCatalogCapabilityEvidence::DeclaredNative)
-    // Codex Responses 工具协议随 API 支持一并可用；只有明确不支持才关闭
-    .with_agent_tools(
-        capabilities.responses_api() != CodexCatalogCapabilityEvidence::DeclaredUnsupported,
-        capabilities.parallel_tool_calls() == CodexCatalogCapabilityEvidence::DeclaredNative,
-    )
-    .with_search_tool(capabilities.web_search() == CodexCatalogCapabilityEvidence::DeclaredNative)
-    .with_image_detail_original(
-        capabilities.image_detail_original() == CodexCatalogCapabilityEvidence::DeclaredNative,
-    )
-    .with_verbosity(capabilities.verbosity() == CodexCatalogCapabilityEvidence::DeclaredNative)
-    .with_service_tiers(model.metadata().service_tiers().to_vec())
-    .with_hidden(hidden)
+    capabilities
+        .apply_input_modalities(ModelPresentation::new(
+            Some(model.display_name().to_owned()),
+            model.metadata().description().map(str::to_owned),
+        ))
+        .with_reasoning(default_reasoning, reasoning_efforts)
+        .with_context_window_tokens(
+            model
+                .limits()
+                .context_window_tokens()
+                .map(std::num::NonZeroU64::get),
+        )
+        .with_max_context_window_tokens(
+            model
+                .limits()
+                .max_context_window_tokens()
+                .map(std::num::NonZeroU64::get),
+        )
+        // Codex Responses 工具协议随 API 支持一并可用；只有明确不支持才关闭
+        .with_agent_tools(
+            capabilities.responses_api() != CodexCatalogCapabilityEvidence::DeclaredUnsupported,
+            capabilities.parallel_tool_calls() == CodexCatalogCapabilityEvidence::DeclaredNative,
+        )
+        .with_search_tool(
+            capabilities.web_search() == CodexCatalogCapabilityEvidence::DeclaredNative,
+        )
+        .with_image_detail_original(
+            capabilities.image_detail_original() == CodexCatalogCapabilityEvidence::DeclaredNative,
+        )
+        .with_verbosity(capabilities.verbosity() == CodexCatalogCapabilityEvidence::DeclaredNative)
+        .with_service_tiers(model.metadata().service_tiers().to_vec())
+        .with_hidden(hidden)
 }
 
 pub(super) fn selected_transport(request: &CodexResponsesRequest) -> CodexProviderTransport {
@@ -884,3 +888,6 @@ fn selection_failure(error: &CredentialSelectionError) -> ProviderError {
         None => mapped,
     }
 }
+
+#[cfg(test)]
+mod tests;

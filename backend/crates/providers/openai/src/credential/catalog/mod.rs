@@ -421,7 +421,12 @@ impl CodexCredentialCatalogService {
                         ProviderModelContent::Native(model.document().clone())
                     } else {
                         ProviderModelContent::Adapted(
-                            ModelPresentation::new(Some(id.to_owned()), None)
+                            model
+                                .capabilities()
+                                .apply_input_modalities(ModelPresentation::new(
+                                    Some(id.to_owned()),
+                                    None,
+                                ))
                                 .with_agent_tools(true, false)
                                 .with_hidden(is_specialized_api_model(id)),
                         )

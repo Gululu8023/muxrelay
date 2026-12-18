@@ -1,6 +1,9 @@
 //! Codex Responses 流式传输编排、HTTP SSE 解码与 WebSocket 连接复用
 
-use gateway_core::diagnostics::{StreamCapture, StreamFormat, TraceContext, diagnostic_json};
+use gateway_core::diagnostics::{
+    StreamCapture, StreamFormat, TraceContext, diagnostic_json, request_dump_header_is_safe,
+    request_dump_value_is_safe,
+};
 
 use std::{sync::Arc, time::Instant};
 
@@ -81,7 +84,13 @@ impl CodexBackendClient {
             &mut headers,
             context.installation_id,
         );
+        let inspect_request_dump = context.trace.is_some_and(TraceContext::is_enabled)
+            && tracing::enabled!(target: "request_dump", tracing::Level::INFO);
+        let allow_raw_request_dump =
+            !inspect_request_dump || request_dump_value_is_safe(&upstream_body);
         self.apply_privacy(&mut upstream_body, &mut headers)?;
+        let allow_raw_request_dump = allow_raw_request_dump
+            && (!inspect_request_dump || request_dump_value_is_safe(&upstream_body));
         self.check_prompt_guard(&upstream_body).await?;
         let body =
             serde_json::to_vec(&upstream_body).map_err(CodexClientError::RequestBodyEncode)?;
@@ -90,6 +99,10 @@ impl CodexBackendClient {
             .cloned()
             .unwrap_or_default()
             .exchange("http_sse");
+        if !allow_raw_request_dump {
+            // 与全部 attempt / response capture 共享，避免上游错误回显媒体再次落盘。
+            trace.suppress_media_dumps();
+        }
         if let Some(body) = upstream_body.as_object() {
             super::diagnostics::evidence::record_request(
                 &trace,
@@ -114,15 +127,21 @@ impl CodexBackendClient {
             outbound
                 .headers()
                 .iter()
+                .filter(|(name, _)| {
+                    allow_raw_request_dump || request_dump_header_is_safe(name.as_str())
+                })
                 .map(|(name, value)| (name.as_str(), value.as_bytes())),
         );
-        trace.capture(
-            "upstream.request.body",
-            outbound
-                .body()
-                .and_then(reqwest::Body::as_bytes)
-                .unwrap_or_default(),
-        );
+        let outbound_body = outbound
+            .body()
+            .and_then(reqwest::Body::as_bytes)
+            .unwrap_or_default();
+        // Codex wire 在这里已经 zstd 压缩；媒体判定必须来自压缩前的 JSON。
+        if allow_raw_request_dump {
+            trace.capture("upstream.request.body", outbound_body);
+        } else {
+            trace.capture_event("upstream.request.body", outbound_body);
+        }
         let client = self.http_opening_client()?;
         let headers_started_at = Instant::now();
         let response = client.execute(outbound).await?;
@@ -270,7 +289,21 @@ impl CodexBackendClient {
         profile.apply_context_versions(&mut body);
         super::correlation::scope_request(&mut body, &mut headers, context.installation_id);
         let original_headers = self.privacy.as_ref().map(|_| headers.clone());
+        // 默认关闭原文 dump 和 WS audit 时，不为日志再次遍历完整对话。
+        let inspect_request_dump = websocket_audit_dir().is_some()
+            || context.trace.is_some_and(TraceContext::is_enabled)
+                && tracing::enabled!(target: "request_dump", tracing::Level::INFO);
+        let allow_raw_request_dump = !inspect_request_dump || request_dump_value_is_safe(&body);
         self.apply_privacy(&mut body, &mut headers)?;
+        let allow_raw_request_dump =
+            allow_raw_request_dump && (!inspect_request_dump || request_dump_value_is_safe(&body));
+        if !allow_raw_request_dump {
+            context
+                .trace
+                .cloned()
+                .unwrap_or_default()
+                .suppress_media_dumps();
+        }
         self.check_prompt_guard(&body).await?;
         if let Some(body) = body.as_object() {
             super::diagnostics::evidence::record_request(
@@ -308,11 +341,14 @@ impl CodexBackendClient {
                 .connection()
                 .headers()
                 .iter()
+                .filter(|(name, _)| {
+                    allow_raw_request_dump || request_dump_header_is_safe(name.as_str())
+                })
                 .map(|(name, value)| (name.as_str(), value.as_bytes())),
         );
         // 审计未启用时跳过 artifact 构造：payload 快照会深拷贝整个请求 body，
         // 且位于首字节前的关键路径上
-        if websocket_audit_dir().is_some() {
+        if allow_raw_request_dump && websocket_audit_dir().is_some() {
             let artifact = websocket_audit_artifact_from_attempt(
                 &websocket_request,
                 websocket_create.connection().opening_audit_snapshot(),

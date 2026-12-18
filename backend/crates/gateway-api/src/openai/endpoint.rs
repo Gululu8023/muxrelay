@@ -21,6 +21,7 @@ use gateway_core::{
     },
     error::GatewayError,
     operation::Operation,
+    routing::UpstreamModelId,
 };
 
 use crate::client_error::{ProtocolError, ProtocolErrorBody};
@@ -49,6 +50,34 @@ where
     F: FnOnce(Bytes, HeaderMap) -> Fut + Send + 'static,
     Fut: Future<Output = Result<Operation, GatewayError>> + Send,
 {
+    provider_endpoint_response_with_model(
+        service,
+        client,
+        input,
+        client_ip,
+        user_agent,
+        async move |body, headers, _client| {
+            decode(body, headers)
+                .await
+                .map(|operation| (operation, None))
+        },
+    )
+    .await
+}
+
+/// 显式模型绑定与正文必须在同一次解码中产生，避免正文模型绕过账号模型政策。
+pub(super) async fn provider_endpoint_response_with_model<F, Fut>(
+    service: OpenAiService,
+    client: AuthenticatedClient,
+    input: RequestInput,
+    client_ip: Option<IpAddr>,
+    user_agent: Option<String>,
+    decode: F,
+) -> Response
+where
+    F: FnOnce(Bytes, HeaderMap, AuthenticatedClient) -> Fut + Send + 'static,
+    Fut: Future<Output = Result<(Operation, Option<UpstreamModelId>), GatewayError>> + Send,
+{
     let execution = service.execution();
     let prepared = match execution.prepare_execution(client).await {
         Ok(prepared) => prepared,
@@ -67,13 +96,17 @@ where
                 if protocol != "openai" {
                     return Err(MiddlewareError::Rejected);
                 }
-                let operation = decode(body, headers).await?;
+                let (operation, upstream_model) =
+                    decode(body, headers, prepared.client().clone()).await?;
                 terminal_entered.store(true, Ordering::Relaxed);
                 let started = match service
                     .start_prepared_provider_endpoint(
-                        prepared, operation,
-                        // 原生端点的模型语义由 Provider 从正文提取并检查账号政策
-                        None, client_ip, user_agent, endpoint,
+                        prepared,
+                        operation,
+                        upstream_model,
+                        client_ip,
+                        user_agent,
+                        endpoint,
                     )
                     .await
                 {

@@ -29,6 +29,23 @@ fn outbound_websocket_diagnostics_do_not_expose_target_credentials() {
     }
 }
 
+#[test]
+fn websocket_audit_redacts_signed_urls_in_custom_headers() {
+    let connection = CodexWebSocketConnection::new(
+        "wss://upstream.example/responses",
+        vec![
+            (
+                "x-custom".into(),
+                "https://storage.invalid/clip?sig=private".into(),
+            ),
+            ("x-note".into(), "ordinary diagnostic".into()),
+        ],
+    );
+    let snapshot = connection.opening_audit_snapshot();
+    assert_eq!(snapshot.headers[0].value, "<redacted>");
+    assert_eq!(snapshot.headers[1].value, "ordinary diagnostic");
+}
+
 fn rate_limit_event(used_percent: u64) -> String {
     json!({
         "type": "codex.rate_limits",

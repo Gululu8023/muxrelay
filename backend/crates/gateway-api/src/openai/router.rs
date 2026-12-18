@@ -9,7 +9,7 @@ use axum::{
 use super::{
     chat_completions::chat_completions,
     images::{image_edits, image_generations},
-    live,
+    live, media,
     models::{model_detail, models},
     responses::{responses, responses_websocket},
     search::standalone_search,
@@ -41,6 +41,7 @@ pub(crate) fn router() -> Router<ApiState> {
         .route(MODEL_DETAIL_PATH, get(model_detail))
         .merge(usage::router())
         .merge(live::router())
+        .merge(media::router())
         // OpenAI 数据面正文属于客户端/上游协议；代理不能用私有大小上限提前拒绝
         // 上游本可接受的未来 payload
         .layer(DefaultBodyLimit::disable())

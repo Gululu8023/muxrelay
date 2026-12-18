@@ -136,6 +136,13 @@ async fn provider_http(
         Ok(client) => client,
         Err(error) => return client_access_error_response(error),
     };
+    // 媒体操作只允许经过专用 adapter，不能通过通用入口绕过正文与模型绑定校验。
+    if matches!(
+        endpoint.as_str(),
+        "media_video_create" | "media_video_complete" | "media_video_read"
+    ) {
+        return invalid_request("Media operations require their dedicated API endpoints.");
+    }
     let provider = match ProviderKind::new(provider) {
         Ok(provider) => provider,
         Err(_) => return invalid_request("Provider identifier is invalid."),

@@ -24,6 +24,27 @@ pub(crate) fn oauth_identity_key(account: &gateway_core::account::ProviderAccoun
     hex::encode(hash.finalize())
 }
 
+pub(crate) fn oauth_resource_identity_key(
+    account: &gateway_core::account::ProviderAccount,
+    principal: Option<&CodexCredentialPrincipal>,
+) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for part in [
+        oauth_identity_key(account),
+        principal
+            .map(|value| value.oauth_subject.clone())
+            .unwrap_or_default(),
+        principal
+            .and_then(|value| value.poid.clone())
+            .unwrap_or_default(),
+    ] {
+        hash.update((part.len() as u64).to_le_bytes());
+        hash.update(part.as_bytes());
+    }
+    hex::encode(hash.finalize())
+}
+
 /// OAuth AT/RT/ID Token；`Debug` 永不输出明文
 #[derive(Clone)]
 pub struct CodexOAuthSecret {

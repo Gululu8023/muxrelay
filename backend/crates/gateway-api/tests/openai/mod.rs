@@ -8,6 +8,7 @@ mod error;
 mod image_policy;
 mod images;
 mod live;
+mod media;
 mod models;
 mod responses;
 mod router;

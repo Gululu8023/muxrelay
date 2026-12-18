@@ -274,18 +274,60 @@ fn unknown_top_level_pagination_fields_should_not_reject_the_snapshot() {
 #[test]
 fn unknown_input_modality_should_degrade_capability_evidence_to_unknown() {
     let snapshot = parse_codex_model_catalog(
-        br#"{"models":[{"slug":"gpt-future","display_name":"Future","input_modalities":["audio"]}]}"#,
+        br#"{"models":[{"slug":"gpt-future","display_name":"Future","input_modalities":["future_modality"]}]}"#,
         None,
     )
     .expect("future modality should not reject the snapshot");
     let capabilities = snapshot.models()[0].capabilities();
 
     assert_eq!(
-        (capabilities.text_input(), capabilities.image_input()),
         (
+            capabilities.text_input(),
+            capabilities.image_input(),
+            capabilities.audio_input()
+        ),
+        (
+            CodexCatalogCapabilityEvidence::Unknown,
             CodexCatalogCapabilityEvidence::Unknown,
             CodexCatalogCapabilityEvidence::Unknown
         )
+    );
+}
+
+#[test]
+fn audio_input_requires_explicit_modality_evidence_and_keeps_native_document() {
+    for (modalities, expected) in [
+        (None, CodexCatalogCapabilityEvidence::Unknown),
+        (
+            Some(json!(["text", "image"])),
+            CodexCatalogCapabilityEvidence::DeclaredUnsupported,
+        ),
+        (
+            Some(json!(["text", "future_modality"])),
+            CodexCatalogCapabilityEvidence::Unknown,
+        ),
+        (
+            Some(json!(["text", "audio", "future_modality"])),
+            CodexCatalogCapabilityEvidence::DeclaredNative,
+        ),
+    ] {
+        let mut original = json!({"slug":"gpt-audio", "display_name":"Audio"});
+        if let Some(modalities) = modalities {
+            original["input_modalities"] = modalities;
+        }
+        let snapshot = parse_codex_model_catalog(
+            &serde_json::to_vec(&json!({"models":[original]})).unwrap(),
+            None,
+        )
+        .unwrap();
+        let model = &snapshot.models()[0];
+        assert_eq!(model.capabilities().audio_input(), expected);
+        let native: Value = serde_json::from_slice(model.document().body()).unwrap();
+        assert_eq!(native, original);
+    }
+    assert_eq!(
+        parse_codex_model_catalog(br#"{"models":[{"slug":"gpt-audio","display_name":"Audio","input_modalities":["audio","audio"]}]}"#, None),
+        Err(CodexModelCatalogError::InvalidCapabilities)
     );
 }
 

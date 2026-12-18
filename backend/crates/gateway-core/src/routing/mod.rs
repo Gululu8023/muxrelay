@@ -147,6 +147,7 @@ pub enum SupportLevel {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelCapabilities {
     operations: BTreeSet<OperationKind>,
+    provider_http_endpoints: BTreeSet<&'static str>,
     features: BTreeMap<Feature, SupportLevel>,
     max_output_tokens: Option<u64>,
     upstream_validates_features: bool,
@@ -165,6 +166,7 @@ pub struct ModelPresentation {
     context_window_tokens: Option<u64>,
     max_context_window_tokens: Option<u64>,
     image_input: bool,
+    audio_input: Option<bool>,
     agent_tools: bool,
     parallel_tool_calls: bool,
     search_tool: bool,
@@ -274,6 +276,13 @@ impl ModelPresentation {
         self
     }
 
+    /// 仅传递目录的明确音频证据，None 保留未声明状态
+    #[must_use]
+    pub const fn with_audio_input(mut self, audio_input: Option<bool>) -> Self {
+        self.audio_input = audio_input;
+        self
+    }
+
     #[must_use]
     pub const fn with_agent_tools(mut self, agent_tools: bool, parallel_tool_calls: bool) -> Self {
         self.agent_tools = agent_tools;
@@ -352,6 +361,11 @@ impl ModelPresentation {
     }
 
     #[must_use]
+    pub const fn audio_input(&self) -> Option<bool> {
+        self.audio_input
+    }
+
+    #[must_use]
     pub const fn agent_tools(&self) -> bool {
         self.agent_tools
     }
@@ -419,10 +433,23 @@ impl ModelCapabilities {
     pub fn new(operations: BTreeSet<OperationKind>, max_output_tokens: Option<u64>) -> Self {
         Self {
             operations,
+            provider_http_endpoints: BTreeSet::new(),
             features: BTreeMap::new(),
             max_output_tokens,
             upstream_validates_features: false,
         }
+    }
+
+    /// Provider 自有的有模型 HTTP 操作按端点声明，不能扩大为任意 HTTP 能力。
+    #[must_use]
+    pub fn with_provider_http_endpoint(mut self, endpoint: &'static str) -> Self {
+        self.provider_http_endpoints.insert(endpoint);
+        self
+    }
+
+    #[must_use]
+    pub fn supports_provider_http_endpoint(&self, endpoint: &str) -> bool {
+        self.provider_http_endpoints.contains(endpoint)
     }
 
     #[must_use]

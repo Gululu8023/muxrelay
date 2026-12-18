@@ -27,6 +27,7 @@ pub mod subscription;
 pub(crate) use endpoints::parse_upstream_base_url;
 pub mod tls;
 pub mod usage;
+pub mod video;
 pub mod websocket;
 
 pub use self::{

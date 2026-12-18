@@ -1,5 +1,7 @@
 //! HTTP 入口拒绝可检索，诊断摘要不保存凭据和请求内容
 
+mod tests;
+
 use std::sync::Arc;
 
 use axum::{
@@ -256,4 +258,241 @@ async fn original_rejected_request_is_dumped_only_when_explicitly_enabled() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn media_paths_never_dump_ingress_or_egress_even_when_dumps_are_enabled() {
+    use tracing::instrument::WithSubscriber as _;
+
+    let recorder = Recorder {
+        dump_enabled: true,
+        events: Arc::default(),
+    };
+    let events = recorder.events.clone();
+    async {
+        let (router, _) = fixture().await;
+        for path in [
+            "/v1/media/videos",
+            "/v1/media/videos/video_0123456789abcdef0123456789abcdef/complete",
+            "/v1/media/videos/video_0123456789abcdef0123456789abcdef/read",
+            "/v1/providers/openai/http/media_video_create",
+            "/v1/providers/openai/http/media%5Fvideo%5Fcomplete",
+            "/v1/providers/openai/http/%6Dedia_video_read",
+        ] {
+            let response = router
+                .clone()
+                .oneshot(
+                    Request::post(path)
+                        .header("authorization", "Bearer SENSITIVE_OAUTH")
+                        .header(
+                            "x-upload-url",
+                            "https://uploads.example.test/?sig=SENSITIVE_SIGNED_URL",
+                        )
+                        .body(Body::from("SENSITIVE_RAW_MEDIA"))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            to_bytes(response.into_body(), 4096).await.unwrap();
+        }
+    }
+    .with_subscriber(recorder)
+    .await;
+    let events = events.lock().unwrap();
+    assert!(!events.is_empty());
+    assert!(events.iter().all(|event| {
+        event
+            .get("target")
+            .is_none_or(|target| target != "request_dump")
+    }));
+    assert!(
+        events
+            .iter()
+            .all(|event| event.values().all(|value| !value.contains("SENSITIVE_")))
+    );
+}
+
+fn dumped_bytes(events: &[std::collections::BTreeMap<String, String>], stage: &str) -> Vec<u8> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    events
+        .iter()
+        .filter(|event| {
+            event
+                .get("target")
+                .is_some_and(|target| target == "request_dump")
+                && event.get("stage").is_some_and(|value| value == stage)
+        })
+        .flat_map(|event| STANDARD.decode(event.get("body_base64").unwrap()).unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn model_ingress_classifies_complete_bodies_across_chunks_and_filters_credentials() {
+    use axum::body::Bytes;
+    use tracing::instrument::WithSubscriber as _;
+
+    for (path, chunks, safe) in [
+        (
+            "/v1/responses",
+            vec![r#"{"model":42,"input":"ordinary "#, r#"text"}"#],
+            true,
+        ),
+        (
+            "/v1/chat/completions",
+            vec![r#"{"secret":"ordinary malformed "#, r#"JSON","#],
+            true,
+        ),
+        (
+            "/v1/responses",
+            vec![
+                r#"{"model":42,"input":[{"type":"input_"#,
+                r#"image","image_url":"https://example.test/PRIVATE_IMAGE"}]}"#,
+            ],
+            false,
+        ),
+        (
+            "/v1/chat/completions",
+            vec![
+                r#"{"model":42,"messages":[{"content":[{"type":"input_"#,
+                r#"audio","input_audio":{"data":"PRIVATE_AUDIO","format":"wav"}}]}]}"#,
+            ],
+            false,
+        ),
+        (
+            "/v1/responses",
+            vec![
+                r#"{"model":42,"input":"https://uploads.example.test/?si"#,
+                r#"g=PRIVATE_SIGNATURE"}"#,
+            ],
+            false,
+        ),
+        (
+            "/v1/responses",
+            vec![
+                r#"{"model":42,"input":[{"type":"input_\u0069"#,
+                r#"mage","image_url":"PRIVATE_IMAGE"}],"#,
+            ],
+            false,
+        ),
+    ] {
+        let recorder = Recorder {
+            dump_enabled: true,
+            events: Arc::default(),
+        };
+        let events = recorder.events.clone();
+        let original = chunks.concat().into_bytes();
+        async {
+            let (router, _) = fixture().await;
+            let stream = futures::stream::iter(chunks.into_iter().map(|chunk| {
+                Ok::<_, std::convert::Infallible>(Bytes::from_static(chunk.as_bytes()))
+            }));
+            let response = router
+                .oneshot(
+                    Request::post(path)
+                        .header("authorization", "Bearer unused-client-route-key")
+                        .header("cookie", "PRIVATE_COOKIE")
+                        .header("x-api-key", "PRIVATE_API_KEY")
+                        .header("x-future-business", "ordinary-header")
+                        .header(
+                            "x-custom-link",
+                            "https://uploads.example.test/?sig=PRIVATE_SIGNATURE",
+                        )
+                        .body(Body::from_stream(stream))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            to_bytes(response.into_body(), 4096).await.unwrap();
+        }
+        .with_subscriber(recorder)
+        .await;
+        let events = events.lock().unwrap();
+        assert!(!events.is_empty());
+        assert_eq!(
+            dumped_bytes(&events, "ingress.request.body"),
+            if safe { original } else { Vec::new() }
+        );
+        assert_eq!(
+            dumped_bytes(&events, "ingress.response.body").is_empty(),
+            !safe
+        );
+        let headers = String::from_utf8(dumped_bytes(&events, "ingress.request.headers")).unwrap();
+        // 原文 headers 是二次 base64 包装，因此同时校验保留的名称和值。
+        let headers: Value = serde_json::from_str(&headers).unwrap();
+        let names: Vec<_> = headers["headers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|header| header["name"].as_str().unwrap())
+            .collect();
+        assert!(names.contains(&"x-future-business"));
+        assert!(!names.iter().any(|name| matches!(
+            *name,
+            "authorization" | "cookie" | "x-api-key" | "x-custom-link"
+        )));
+        assert!(!events.iter().any(|event| {
+            event.values().any(|value| {
+                value.contains("PRIVATE_") || value.contains("unused-client-route-key")
+            })
+        }));
+    }
+}
+
+#[tokio::test]
+async fn compressed_oversized_and_incomplete_model_bodies_never_dump_their_original_bytes() {
+    use axum::body::Bytes;
+    use std::io::Write as _;
+    use tracing::instrument::WithSubscriber as _;
+
+    let original = br#"{"model":42,"input":"PRIVATE_COMPRESSED_TEXT"}"#;
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gzip.write_all(original).unwrap();
+    let gzip = gzip.finish().unwrap();
+    let zstd = zstd::stream::encode_all(original.as_slice(), 1).unwrap();
+    let oversized = json!({"model":42,"input":"X".repeat(gateway_core::diagnostics::MAX_REQUEST_DUMP_INSPECTION_BYTES)}).to_string().into_bytes();
+    let recorder = Recorder {
+        dump_enabled: true,
+        events: Arc::default(),
+    };
+    let events = recorder.events.clone();
+    async {
+        let (router, _) = fixture().await;
+        for (encoding, body) in [("gzip", gzip), ("zstd", zstd), ("identity", oversized)] {
+            let response = router
+                .clone()
+                .oneshot(
+                    Request::post("/v1/responses")
+                        .header("authorization", "Bearer unused-client-route-key")
+                        .header("content-encoding", encoding)
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            to_bytes(response.into_body(), 4096).await.unwrap();
+        }
+        let stream = futures::stream::iter([
+            Ok(Bytes::from_static(br#"{"input":"PRIVATE_UNFINISHED"#)),
+            Err(std::io::Error::other("synthetic body failure")),
+        ]);
+        let response = router
+            .oneshot(
+                Request::post("/v1/responses")
+                    .header("authorization", "Bearer unused-client-route-key")
+                    .body(Body::from_stream(stream))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(response.status().is_client_error());
+        to_bytes(response.into_body(), 4096).await.unwrap();
+    }
+    .with_subscriber(recorder)
+    .await;
+    let events = events.lock().unwrap();
+    assert!(!events.is_empty());
+    assert!(dumped_bytes(&events, "ingress.request.body").is_empty());
 }

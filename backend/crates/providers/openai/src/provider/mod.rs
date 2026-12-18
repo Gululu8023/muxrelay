@@ -105,6 +105,7 @@ mod failure;
 mod guardian;
 mod live;
 mod observation;
+mod video;
 mod workers;
 pub(crate) use live::{CodexLiveGateway, CodexLiveRegistry};
 pub(crate) use workers::ClientReleaseServices;
@@ -602,6 +603,14 @@ impl Provider for CodexProvider {
             return self.execute_search(search, candidate, context).await;
         }
         if let Operation::ProviderHttp(request) = request.operation() {
+            if matches!(
+                request.endpoint(),
+                "media_video_create" | "media_video_complete" | "media_video_read"
+            ) {
+                return self
+                    .execute_video(request, candidate.upstream_model(), context)
+                    .await;
+            }
             return self
                 .execute_live_call(request.clone(), candidate.upstream_model(), context)
                 .await;

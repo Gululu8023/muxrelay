@@ -214,11 +214,15 @@ fn adapted_codex_model_json(profile: &PublicModelProfile, index: usize) -> Value
     let reasoning_summary = presentation.reasoning_summary();
     let context_window = presentation.context_window_tokens();
     let max_context_window = presentation.max_context_window_tokens();
-    let input_modalities = if presentation.image_input() {
+    let mut input_modalities = if presentation.image_input() {
         vec!["text", "image"]
     } else {
         vec!["text"]
     };
+    // 通用画像只传递上游明确声明的音频支持，不由其他模型能力推断
+    if presentation.audio_input() == Some(true) {
+        input_modalities.push("audio");
+    }
     let additional_speed_tiers = presentation
         .service_tiers()
         .iter()

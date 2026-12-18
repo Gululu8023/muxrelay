@@ -1288,9 +1288,16 @@ impl RuntimeSnapshot {
                 .get(provider)
                 .and_then(|models| models.get(model))
             {
-                Some(capabilities) => capabilities
-                    .match_requirements(&operation.capability_requirements())
-                    .is_some(),
+                Some(capabilities) => match operation {
+                    Operation::ProviderHttp(request)
+                        if capabilities.supports_provider_http_endpoint(request.endpoint()) =>
+                    {
+                        true
+                    }
+                    _ => capabilities
+                        .match_requirements(&operation.capability_requirements())
+                        .is_some(),
+                },
                 None => !self.exhaustive_provider_catalogs.contains(provider),
             }
         });

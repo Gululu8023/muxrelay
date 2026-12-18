@@ -1142,6 +1142,167 @@ async fn api_key_client_catalog_cache_is_invalidated_by_credential_revision() {
 }
 
 #[tokio::test]
+async fn api_key_astra_modalities_survive_refresh_client_projection_and_cache_restore() {
+    use gateway_core::routing::ProviderModelContent;
+    use provider_openai::credential::ResponsesTransport;
+    use provider_openai::transport::CodexCatalogCapabilityEvidence::{
+        DeclaredNative as Native, DeclaredUnsupported as Unsupported, Unknown,
+    };
+    use serde_json::{Value, json};
+
+    for (modalities, normalized, expected, image, audio) in [
+        (None, None, [Unknown; 3], false, None),
+        (
+            Some(json!(["text"])),
+            Some(json!(["text"])),
+            [Native, Unsupported, Unsupported],
+            false,
+            Some(false),
+        ),
+        (
+            Some(json!(["text", "image", "audio"])),
+            Some(json!(["text", "image", "audio"])),
+            [Native; 3],
+            true,
+            Some(true),
+        ),
+        (
+            Some(json!([])),
+            Some(json!([])),
+            [Unsupported; 3],
+            false,
+            Some(false),
+        ),
+        (
+            Some(json!(["text", "image"])),
+            Some(json!(["text", "image"])),
+            [Native, Native, Unsupported],
+            true,
+            Some(false),
+        ),
+        (
+            Some(json!(["text", "private-modality-that-must-not-be-cached"])),
+            Some(json!(["text", "unknown"])),
+            [Native, Unknown, Unknown],
+            false,
+            None,
+        ),
+        (
+            Some(json!(["text", "audio", {"private": "opaque-upstream-value"}, null, 23])),
+            Some(json!(["text", "audio", "unknown"])),
+            [Native, Unknown, Native],
+            false,
+            Some(true),
+        ),
+        (
+            Some(json!(["text", "text", "audio", "audio"])),
+            Some(json!(["text", "audio"])),
+            [Native, Unsupported, Native],
+            false,
+            Some(true),
+        ),
+        (Some(json!("audio")), None, [Unknown; 3], false, None),
+        (
+            Some(json!({"audio": true, "private": "opaque-upstream-value"})),
+            None,
+            [Unknown; 3],
+            false,
+            None,
+        ),
+        (Some(Value::Null), None, [Unknown; 3], false, None),
+        (
+            Some(json!([
+                "private-modality-that-must-not-be-cached".repeat(2048)
+            ])),
+            Some(json!(["unknown"])),
+            [Unknown; 3],
+            false,
+            None,
+        ),
+    ] {
+        let upstream = MockServer::start().await;
+        let store = Arc::new(MemoryAccountStore::default());
+        store
+            .seed_api_key("acct_astra", upstream.uri(), ResponsesTransport::Http)
+            .await;
+        let mut astra = json!({"id": "gpt-6.3-astra", "display_name": "Astra", "private": "opaque-upstream-value"});
+        if let Some(modalities) = modalities {
+            astra["input_modalities"] = modalities;
+        }
+        Mock::given(method("GET"))
+            .and(path("/models"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "data": [astra, {"id": "vendor/audio-model"}], "private": "opaque-upstream-value"
+            })))
+            .expect(1)
+            .mount(&upstream)
+            .await;
+        let service = service_with_catalog_cache(&store, upstream.uri(), catalog_cache());
+        let fresh = service
+            .refresh_catalogs()
+            .await
+            .expect("generic API directory");
+        let account = store.account("acct_astra").unwrap();
+        let stored = store
+            .load_account_catalogs(&ProviderKind::new("openai").unwrap())
+            .await
+            .unwrap();
+        assert_eq!(stored.len(), 1);
+        let persisted: Value = serde_json::from_slice(&stored[0].document[1..]).unwrap();
+        let mut safe_astra = json!({"id": "gpt-6.3-astra", "display_name": "Astra"});
+        if let Some(normalized) = &normalized {
+            safe_astra["input_modalities"] = normalized.clone();
+        }
+        assert_eq!(
+            persisted,
+            json!({"data": [safe_astra, {"id": "vendor/audio-model"}]})
+        );
+
+        let restarted = service_with_catalog_cache(&store, upstream.uri(), catalog_cache());
+        restarted
+            .restore()
+            .await
+            .expect("restore safe API directory");
+        for snapshot in [fresh, restarted.cached().unwrap().unwrap()] {
+            let capabilities = snapshot.models()[0].capabilities();
+            assert_eq!(
+                [
+                    capabilities.text_input(),
+                    capabilities.image_input(),
+                    capabilities.audio_input()
+                ],
+                expected
+            );
+            let raw: Value =
+                serde_json::from_slice(snapshot.models()[0].document().body()).unwrap();
+            let mut safe_model = json!({"id": "gpt-6.3-astra"});
+            if let Some(normalized) = &normalized {
+                safe_model["input_modalities"] = normalized.clone();
+            }
+            assert_eq!(raw, safe_model);
+        }
+        for catalog in [&service, &restarted] {
+            let models = catalog
+                .client_model_catalog(&client_scope(std::slice::from_ref(&account)))
+                .await
+                .unwrap();
+            assert_eq!(models.len(), 2);
+            let ProviderModelContent::Adapted(presentation) = &models[0].content else {
+                panic!("generic data[] must remain adapted")
+            };
+            assert_eq!(presentation.image_input(), image);
+            assert_eq!(presentation.audio_input(), audio);
+            let ProviderModelContent::Adapted(plain) = &models[1].content else {
+                panic!("ID-only model must remain adapted")
+            };
+            assert!(!plain.image_input());
+            assert_eq!(plain.audio_input(), None);
+        }
+        upstream.verify().await;
+    }
+}
+
+#[tokio::test]
 async fn api_key_catalog_hides_only_known_specialized_models_in_codex_picker() {
     use provider_openai::credential::ResponsesTransport;
     use provider_openai::transport::CodexCatalogCapabilityEvidence;
@@ -1238,6 +1399,27 @@ async fn api_key_catalog_rejects_invalid_ids_and_duplicates() {
             "invalid entry accepted: {invalid:?}"
         );
         assert!(service.cached().expect("cache").is_none());
+    }
+    // 数组位置形式不能绕过对象白名单而进入持久化目录
+    for malformed in [
+        serde_json::json!({"data": [["gpt-6.3-astra", "Astra", ["audio", "private-modality"]]]}),
+        serde_json::json!([[{"id": "gpt-6.3-astra", "private": "opaque-upstream-value", "input_modalities": ["audio"]}]]),
+    ] {
+        upstream.reset().await;
+        Mock::given(method("GET"))
+            .and(path("/models"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(malformed))
+            .mount(&upstream)
+            .await;
+        assert!(service.refresh_catalogs().await.is_err());
+        assert!(service.cached().expect("cache").is_none());
+        assert!(
+            store
+                .load_account_catalogs(&ProviderKind::new("openai").unwrap())
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 }
 

@@ -3,6 +3,7 @@
 use std::time::Instant;
 
 use bytes::Bytes;
+use gateway_core::diagnostics::{request_dump_body_is_safe, request_dump_header_is_safe};
 use reqwest::header::{CONTENT_TYPE, HeaderValue};
 
 use super::{
@@ -59,6 +60,9 @@ impl CodexBackendClient {
             context.turn_metadata,
         );
         super::correlation::scope_headers(&mut headers, context.installation_id);
+        let inspect_request_dump = context.trace.is_some_and(|trace| trace.is_enabled())
+            && tracing::enabled!(target: "request_dump", tracing::Level::INFO);
+        let allow_raw_request_dump = !inspect_request_dump || request_dump_body_is_safe(&body);
         let body = if self.privacy.is_some() {
             let mut value: serde_json::Value =
                 serde_json::from_slice(&body).map_err(CodexClientError::RequestBodyEncode)?;
@@ -74,12 +78,17 @@ impl CodexBackendClient {
         } else {
             body
         };
+        let allow_raw_request_dump =
+            allow_raw_request_dump && (!inspect_request_dump || request_dump_body_is_safe(&body));
 
         let trace = context
             .trace
             .cloned()
             .unwrap_or_default()
             .exchange("http_json");
+        if !allow_raw_request_dump {
+            trace.suppress_media_dumps();
+        }
         let outbound = self
             .prepare_http_request(endpoint_url(&self.base_url, endpoint_path), headers, body)
             .await?;
@@ -89,15 +98,20 @@ impl CodexBackendClient {
             outbound
                 .headers()
                 .iter()
+                .filter(|(name, _)| {
+                    allow_raw_request_dump || request_dump_header_is_safe(name.as_str())
+                })
                 .map(|(name, value)| (name.as_str(), value.as_bytes())),
         );
-        trace.capture(
-            "upstream.request.body",
-            outbound
-                .body()
-                .and_then(reqwest::Body::as_bytes)
-                .unwrap_or_default(),
-        );
+        let outbound_body = outbound
+            .body()
+            .and_then(reqwest::Body::as_bytes)
+            .unwrap_or_default();
+        if allow_raw_request_dump {
+            trace.capture("upstream.request.body", outbound_body);
+        } else {
+            trace.capture_event("upstream.request.body", outbound_body);
+        }
         let headers_started_at = Instant::now();
         let response = self
             .client

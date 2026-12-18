@@ -9,4 +9,8 @@ mod trace;
 pub use capture::{body_fingerprint, diagnostic_headers, diagnostic_json, json_fingerprint};
 pub use failure::{ObservationBufferHealth, OperationalDiagnostics, OperationalFailure};
 pub use stream::{StreamCapture, StreamFormat};
-pub use trace::{MAX_TRACE_SNAPSHOT_BYTES, TraceContext};
+pub use trace::{
+    MAX_REQUEST_DUMP_INSPECTION_BYTES, MAX_TRACE_SNAPSHOT_BYTES, TraceContext,
+    request_dump_body_is_safe, request_dump_header_is_safe, request_dump_header_value_is_safe,
+    request_dump_value_is_safe,
+};

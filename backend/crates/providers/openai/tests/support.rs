@@ -108,6 +108,22 @@ impl MemoryAccountStore {
         stored.credential = CodexCredentialCodec::encode_complete(data).unwrap();
     }
 
+    pub(crate) fn change_oauth_principal(&self, id: &str, subject: &str) {
+        use provider_openai::credential::CodexCredentialCodec;
+        let mut accounts = self.accounts.lock().unwrap();
+        let stored = accounts
+            .get_mut(&ProviderAccountId::new(id).unwrap())
+            .unwrap();
+        let mut data = CodexCredentialCodec::decode_complete(&stored.credential).unwrap();
+        data.oauth_mut()
+            .unwrap()
+            .principal
+            .as_mut()
+            .unwrap()
+            .oauth_subject = subject.to_owned();
+        stored.credential = CodexCredentialCodec::encode_complete(data).unwrap();
+    }
+
     pub(crate) async fn seed_api_key(
         &self,
         id: &str,
@@ -1012,6 +1028,15 @@ impl ProviderLeasePort for TestLeaseCoordinator {
 
 #[derive(Default)]
 pub(crate) struct MemorySessionAffinity {
+    resources: Mutex<
+        BTreeMap<
+            (String, String),
+            (
+                gateway_core::provider_ports::ProviderEphemeralResource,
+                SystemTime,
+            ),
+        >,
+    >,
     cursors: Mutex<BTreeMap<(ClientApiKeyId, ProviderKind), u64>>,
     operation_delay: Duration,
     initial_claim_barrier: Option<Arc<tokio::sync::Barrier>>,
@@ -1024,6 +1049,26 @@ pub(crate) struct MemorySessionAffinity {
 }
 
 impl MemorySessionAffinity {
+    pub(crate) fn resource_payloads(&self) -> Vec<String> {
+        self.resources
+            .lock()
+            .unwrap()
+            .values()
+            .map(|(resource, _)| resource.payload().to_owned())
+            .collect()
+    }
+
+    pub(crate) fn set_video_resource_expiration(&self, expires_at: u64) {
+        for (resource, _) in self.resources.lock().unwrap().values_mut() {
+            let mut payload: serde_json::Value = serde_json::from_str(resource.payload()).unwrap();
+            payload["expires_at"] = serde_json::json!(expires_at);
+            *resource = gateway_core::provider_ports::ProviderEphemeralResource::new(
+                uuid::Uuid::new_v4().simple().to_string(),
+                payload.to_string(),
+            )
+            .unwrap();
+        }
+    }
     pub(crate) fn with_operation_delay(operation_delay: Duration) -> Self {
         Self {
             operation_delay,
@@ -1098,6 +1143,85 @@ impl MemorySessionAffinity {
 }
 
 impl ProviderSessionAffinityPort for MemorySessionAffinity {
+    fn load_resource<'a>(
+        &'a self,
+        provider: &'a ProviderKind,
+        key: &'a ProviderSessionAffinityKey,
+    ) -> BoxFuture<
+        'a,
+        Result<Option<gateway_core::provider_ports::ProviderEphemeralResource>, ProviderStoreError>,
+    > {
+        Box::pin(async move {
+            let mut resources = self.resources.lock().unwrap();
+            resources.retain(|_, (_, expires)| *expires > SystemTime::now());
+            Ok(resources
+                .get(&(
+                    provider.as_str().to_owned(),
+                    key.expose_to_store().to_owned(),
+                ))
+                .map(|(resource, _)| resource.clone()))
+        })
+    }
+
+    fn create_resource<'a>(
+        &'a self,
+        provider: &'a ProviderKind,
+        key: &'a ProviderSessionAffinityKey,
+        payload: &'a str,
+        ttl: Duration,
+    ) -> BoxFuture<
+        'a,
+        Result<Option<gateway_core::provider_ports::ProviderEphemeralResource>, ProviderStoreError>,
+    > {
+        Box::pin(async move {
+            let mut resources = self.resources.lock().unwrap();
+            resources.retain(|_, (_, expires)| *expires > SystemTime::now());
+            let entry = resources.entry((
+                provider.as_str().to_owned(),
+                key.expose_to_store().to_owned(),
+            ));
+            if let std::collections::btree_map::Entry::Vacant(entry) = entry {
+                let resource = gateway_core::provider_ports::ProviderEphemeralResource::new(
+                    uuid::Uuid::new_v4().simple().to_string(),
+                    payload.to_owned(),
+                )?;
+                entry.insert((resource.clone(), SystemTime::now() + ttl));
+                Ok(Some(resource))
+            } else {
+                Ok(None)
+            }
+        })
+    }
+
+    fn compare_exchange_resource<'a>(
+        &'a self,
+        provider: &'a ProviderKind,
+        key: &'a ProviderSessionAffinityKey,
+        expected: &'a gateway_core::provider_ports::ProviderEphemeralResource,
+        payload: &'a str,
+    ) -> BoxFuture<
+        'a,
+        Result<Option<gateway_core::provider_ports::ProviderEphemeralResource>, ProviderStoreError>,
+    > {
+        Box::pin(async move {
+            let mut resources = self.resources.lock().unwrap();
+            resources.retain(|_, (_, expires)| *expires > SystemTime::now());
+            if let Some((resource, _)) = resources.get_mut(&(
+                provider.as_str().to_owned(),
+                key.expose_to_store().to_owned(),
+            )) && resource == expected
+            {
+                let next = gateway_core::provider_ports::ProviderEphemeralResource::new(
+                    uuid::Uuid::new_v4().simple().to_string(),
+                    payload.to_owned(),
+                )?;
+                *resource = next.clone();
+                return Ok(Some(next));
+            }
+            Ok(None)
+        })
+    }
+
     fn load<'a>(
         &'a self,
         provider: &'a ProviderKind,

@@ -206,12 +206,13 @@ pub(in crate::openai) async fn execute_prepared_response(
                     }),
                     request_headers
                         .iter()
+                        .filter(|(name, value)| crate::diagnostics::model_header_is_safe(name.as_str(), value.as_bytes()))
                         .map(|(name, value)| (name.as_str(), value.as_bytes())),
                 );
                 started
                     .session
                     .trace()
-                    .capture("client.request.body", &request_body);
+                    .capture_model_request("client.request.body", &request_body);
                 let _ = admitted.send(started.session.response_commit());
                 execution_middleware_response(started, connection_guard).await
             })

@@ -242,6 +242,9 @@ WebSocket message 和 frame 不设置网关私有长度上限；请求字段与�
 | `POST` | `/v1/alpha/search` | Codex standalone web search；JSON 请求与响应正文原样转发 |
 | `POST` | `/v1/images/generations` | 通过 OpenAI Provider 发起图像生成；JSON 请求与响应正文原样转发 |
 | `POST` | `/v1/images/edits` | 通过 OpenAI Provider 发起图像编辑；JSON 原样转发，multipart 上传转为原生 Images JSON |
+| `POST` | `/v1/media/videos` | [创建视频直传凭据](#video-media-api) |
+| `POST` | `/v1/media/videos/{video_id}/complete` | 确认上传，查询处理状态和元数据 |
+| `POST` | `/v1/media/videos/{video_id}/read` | 按时间段读取画面和音轨 |
 | `GET` | `/v1/models` | 返回当前 Client Key 账号范围内各 Provider 的可用公开模型并集；有两种响应形态，见下 |
 | `GET` | `/v1/models/{model_id}` | 返回 OpenAI 兼容的单模型详情 |
 | `POST` | `/v1/providers/{provider}/models/{model}/count_tokens` | 调用指定 Provider/model 声明的精确 Token 计数；请求和响应均为 JSON |
@@ -371,6 +374,61 @@ multipart 的 `image` 和 `image[]` 上传按出现顺序组成 `images` 数组�
 解释与校验交给上游。
 缺少图片、损坏的 multipart、无效的 UTF-8 或字段类型返回 `400`。
 需要为扩展字段指定其他 JSON 类型，或传入 `file_id` 等图片引用时，使用 JSON 请求
+
+<a id="video-media-api"></a>
+
+### 音视频理解
+
+独立音频通过 Responses 的 `input_audio` 或 [Chat 的音频内容块](#chat-completions-请求)提交。客户端与所选模型都要支持音频输入。[MuxSense MCP](https://github.com/Gululu8023/muxsense-mcp) 也能将用户确认的本地音频交给当前客户端。视频的音轨使用下方的读取接口。
+
+以下为 MuxRelay 的 HTTP 接口。客户端向网关发送 `Authorization: Bearer <client-api-key>` 和 `Content-Type: application/json`。每个控制请求的 JSON 正文最多 16 KiB。当前视频服务需要可用且有相应权限的 OpenAI OAuth 账号。调用方无需获取上游账号凭据。
+
+#### 1. 创建并直传
+
+`POST /v1/media/videos` 只传文件描述。文件名不含目录，最多 255 字节，大小为正整数字节数，类型为 `video/*`。省略 `model` 时使用 `gpt-6.3-astra`。
+
+```json
+{"filename":"clip.mp4","size_bytes":95737,"mime_type":"video/mp4","model":"gpt-6.3-astra"}
+```
+
+成功响应示例中的地址仅作示意。
+
+```json
+{"video_id":"video_0123456789abcdef0123456789abcdef","upload_url":"https://storage.example.com/signed-upload","upload_headers":{"Content-Type":"video/mp4"}}
+```
+
+客户端向 `upload_url` 单独发起一次 HTTPS `PUT`，正文为原始文件，按返回的 `upload_headers` 设置上传头。使用新的请求，禁止附带网关密钥、账号凭据、Cookie 或跟随重定向。签名地址只用于这次上传，不写日志，不传给模型。存储返回 2xx 后再确认。
+
+`video_id` 是不透明引用，从创建起有效一小时。确认、轮询及读取均须使用原 Client Key。网关会复核原 OAuth 身份、账号可用性和模型权限，不将文件转交其他账号。操作不会延长有效期。
+
+#### 2. 确认或查询
+
+`POST /v1/media/videos/{video_id}/complete` 的正文为 `{}`。同一 ID 可重复调用，处理中的视频应间隔轮询，避免重复创建及上传。
+
+```json
+{"video_id":"video_0123456789abcdef0123456789abcdef","status":"ready","metadata":{"duration_seconds":12.5,"width":1280,"height":720,"has_audio":true}}
+```
+
+| 状态 | 客户端处理 |
+| --- | --- |
+| `processing` | 保留 ID，稍后再次确认 |
+| `ready` | 按需读取，元数据仅包含可用字段，缺失不等于零或否 |
+| `failed` / `expired` | 停止轮询。需要重新上传时重新征得用户同意 |
+
+引用缺失、过期或不属于当前密钥时也可能返回 HTTP 错误 `video_expired`。此时无法通过轮询恢复。确认超时或连接中断时，先用原 ID 查询状态。网关只在上游明确要求重试时再次提交上传确认。若上次确认结果无法确定，网关会将资源标记为失败，避免重复提交。
+
+#### 3. 读取片段
+
+`POST /v1/media/videos/{video_id}/read`，仅接受就绪的视频。文件 ID 只放在路径中。
+
+```json
+{"start_seconds":0,"end_seconds":2,"fps":1,"modalities":["frames","audio"]}
+```
+
+- 起止秒数必填，起点非负，终点大于起点。单段最长 60 秒，`fps` 默认 1，取值大于 0 且不超过 30，每次最多请求 60 帧。
+- `modalities` 默认为画面和音轨，可单独指定 `["frames"]` 或 `["audio"]`。可选 `resolution` 为 1 至 4096 的整数或最多 32 个 ASCII 字母、数字、下划线、连字符组成的名称。实际支持的值取决于上游工具。
+- 返回 `video_id` 和有序的 `content` 数组。文字块含 `type: "text"`、`text`，媒体块含 `type: "image"` 或 `"audio"`、`mimeType` 和原始 Base64 字符串 `data`。保留工具返回的时间说明。客户端按顺序交给当前模型。
+- 收到 `video_not_ready` 时先用原 ID 查询状态。上游工具响应最多 32 MiB，过大时缩短时间段、降低帧率或分开读取。长视频按相邻时间段分次请求。模型接收媒体后的费用计入模型输入，不按读取次数重复收费。
 
 ### Provider 自有操作
 
@@ -586,11 +644,12 @@ HTML 或截断正文当作 message。
 `GET /v1/models` 默认返回 OpenAI 兼容列表 `{"object": "list", "data": [...]}`；请求携带非空
 `client_version` query 参数（Codex 客户端）时改为返回 Codex 专用目录合同 `{"models": [...]}`
 
-OpenAI Provider 按客户端传入的 `client_version` 请求上游目录，完整保留每个模型 JSON 对象，包括
+OpenAI Provider 从后台发现的账号目录选取模型，完整保留原生 Codex 模型 JSON 对象，包括
 `base_instructions`、`model_messages`、`service_tiers`、工具与能力字段，以及未知嵌套字段、显式 `null`
 和字段缺失的区别。
-API Key 上游返回完整 Codex `models` 目录时沿用该合同；仅返回普通 `data` 模型列表时使用通用画像，
-未提供的推理能力保持未知，不补充推理档位。已知的专用生图、Live／Realtime 和语音合成模型以 `visibility: "hide"`
+API Key 上游返回完整 Codex `models` 目录时沿用该合同。返回普通 `data` 模型列表时使用通用画像，
+只在上游 `input_modalities` 明确包含 `audio` 时为适配目录声明音频输入。仅有模型 ID 时不推断能力，
+即使 ID 是 `gpt-6.3-astra`。未提供的推理能力保持未知，不补充推理档位。已知的专用生图、Live／Realtime 和语音合成模型以 `visibility: "hide"`
 保留在 Codex 目录中，且不出现在默认选模列表。其他 ID 保持可见；此规则不影响普通模型列表或直接调用。
 模型别名仅替换 `slug`，不替换上游展示名、提示词、能力或 `priority`；保持原生模型顺序，新增别名附在后面。
 目录按当前路由快照的模型存在性及账号模型政策过滤，避免公布已知无法路由的模型；新模型需待后台目录对账后进入列表。
