@@ -273,7 +273,7 @@ remote_compaction = "v2"
 
 配置固定使用 `muxsense-mcp@0.1.0-beta.1`，由客户端通过 `npx` 启动。也可使用 `pnpm dlx muxsense-mcp@0.1.0-beta.1` 或[从源码运行](https://github.com/Gululu8023/muxsense-mcp/blob/main/README.zh-CN.md#从源码运行)。Codex 默认启动超时 30 秒，工具调用超时 300 秒。其他客户端按各自的配置方式设置超时。
 
-1. 新接入 Codex 时，勾选「同时配置 MuxSense」后复制组合配置。已有 Codex 配置时，选「MuxSense MCP」并仅合并 TOML 的 `mcp_servers.muxsense` 部分。其他客户端可选择 JSON，按其 MCP 配置要求合并 `mcpServers`。CC Switch 只导入原有模型服务配置。
+1. 新接入 Codex 时，打开「MuxSense MCP」开关后复制组合配置。已有 Codex 配置时，选择「MuxSense」并仅合并 TOML 的 `mcp_servers.muxsense` 部分。其他客户端可选择 JSON，按其 MCP 配置要求合并 `mcpServers`。复制前请核对预览栏中的配置文件路径及密钥状态。CC Switch 只导入原有模型服务配置。
 2. **默认复制的 MCP 配置含有完整 Client Key，即使开启了 Codex 的「登录时输入密钥」。** 请只写入个人配置。选择环境变量模式时，在启动客户端的环境中单独设置 `GATEWAY_API_KEY`。JSON 客户端需支持 `${GATEWAY_API_KEY}` 展开。切换网关时同步检查 MCP 的地址和密钥，避免误用原网关的凭据。
 3. 重启客户端，选择支持所需媒体输入的模型，提供本机可访问的文件路径并确认文件及目的地。只修改模型服务地址不会启用本地文件读取。客户端必须支持 MCP 表单确认，无法确认时不会读取文件。
 

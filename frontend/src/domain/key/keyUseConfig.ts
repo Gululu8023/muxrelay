@@ -14,6 +14,8 @@ export interface KeyUseConfigInput {
   muxSenseKeyMode: MuxSenseKeyMode
   windows: boolean
   muxSenseModel: string
+  muxSenseNote?: string
+  muxSenseEnvNote?: string
 }
 
 export function hasMuxSense(input: KeyUseConfigInput): boolean {
@@ -35,6 +37,7 @@ export function buildKeyUseConfig(input: KeyUseConfigInput, apiKey: string): str
   const mcp = () => buildMuxSenseConfig({
     apiKey, baseUrl: input.baseUrl, windows: input.windows, model: input.muxSenseModel,
     format: input.client === 'codex' ? 'codex' : input.muxSenseFormat, keyMode: input.muxSenseKeyMode,
+    note: input.muxSenseNote, envNote: input.muxSenseEnvNote,
   })
   if (input.client === 'muxsense') return mcp()
   const provider = buildCodexConfig({ apiKey, baseUrl: input.baseUrl, websocketEnabled: input.websocketEnabled, requiresOpenaiAuth: input.requiresOpenaiAuth })

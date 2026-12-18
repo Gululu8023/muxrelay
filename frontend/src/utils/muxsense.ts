@@ -21,7 +21,13 @@ export interface MuxSenseConfigInput {
   keyMode: MuxSenseKeyMode
   windows: boolean
   model: string
+  /** 说明文字仅 TOML 写为单行注释；JSON 不支持注释，忽略。 */
+  note?: string
+  /** 环境变量模式下写在 env_vars 上方的注释。 */
+  envNote?: string
 }
+
+const tomlComment = (text?: string) => text ? `# ${text.replace(/\s+/g, ' ')}\n` : ''
 
 /** 音频与视频由 MuxSense 默认启用，不生成独立能力开关。 */
 export function buildMuxSenseConfig(input: MuxSenseConfigInput): string {
@@ -36,11 +42,11 @@ export function buildMuxSenseConfig(input: MuxSenseConfigInput): string {
   env.GATEWAY_MODEL = input.model.trim() || MUXSENSE_DEFAULT_MODEL
 
   if (input.format === 'json') return JSON.stringify({ mcpServers: { muxsense: { command, args, env } } }, null, 2)
-  return `[mcp_servers.muxsense]
+  return `${tomlComment(input.note)}[mcp_servers.muxsense]
 command = ${JSON.stringify(command)}
 args = ${JSON.stringify(args)}
 startup_timeout_sec = 30
-tool_timeout_sec = 300${input.keyMode === 'environment' ? '\nenv_vars = ["GATEWAY_API_KEY"]' : ''}
+tool_timeout_sec = 300${input.keyMode === 'environment' ? `\n${tomlComment(input.envNote)}env_vars = ["GATEWAY_API_KEY"]` : ''}
 
 [mcp_servers.muxsense.env]
 ${Object.entries(env).map(([key, value]) => `${key} = ${JSON.stringify(value)}`).join('\n')}`
