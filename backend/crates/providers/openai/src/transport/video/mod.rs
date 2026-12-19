@@ -43,6 +43,8 @@ pub enum CodexVideoError {
     Protocol,
     #[error("video upstream response exceeded the size limit")]
     BodyTooLarge,
+    #[error("video upstream media exceeded the response limit")]
+    MediaTooLarge,
     #[error("video upstream tool failed")]
     Tool,
 }
@@ -79,6 +81,13 @@ pub struct CodexVideoViewRequest {
     pub fps: Option<f64>,
     pub resolution: Option<Value>,
     pub modalities: Vec<String>,
+    pub cursor: Option<String>,
+}
+
+pub struct CodexVideoViewResponse {
+    pub content: Vec<CodexVideoContent>,
+    pub has_more: bool,
+    pub(crate) upstream_cursor: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -109,6 +118,7 @@ redacted_debug!(
     CodexVideoUpload,
     CodexVideoReference,
     CodexVideoViewRequest,
+    CodexVideoViewResponse,
     CodexVideoContent
 );
 
@@ -340,58 +350,14 @@ impl CodexBackendClient {
         file_id: &str,
         request: &CodexVideoViewRequest,
         context: CodexRequestContext<'_>,
-    ) -> Result<Vec<CodexVideoContent>> {
+    ) -> Result<CodexVideoViewResponse> {
         if !valid_file_id(file_id) {
             return Err(CodexVideoError::InvalidRequest);
         }
         validate_view_request(request)?;
-        let mut arguments = json!({"source_ref":format!("sediment://{file_id}"),"start":request.start_seconds,"end":request.end_seconds,"modalities":request.modalities});
-        if let Some(fps) = request.fps {
-            arguments["fps"] = json!(fps);
-        }
-        if let Some(resolution) = &request.resolution {
-            arguments["resolution"] = resolution.clone();
-        }
+        let arguments = page::view_arguments(file_id, request);
         let result = self.video_tool(VideoTool::View, arguments, context).await?;
-        let content: Vec<CodexVideoContent> = serde_json::from_value(result["content"].clone())
-            .map_err(|_| CodexVideoError::Protocol)?;
-        if content.len() > 128 {
-            return Err(CodexVideoError::Protocol);
-        }
-        let mut frames = 0usize;
-        for item in &content {
-            match item {
-                CodexVideoContent::Image { mime_type, data }
-                    if matches!(
-                        mime_type.as_str(),
-                        "image/jpeg" | "image/png" | "image/webp" | "image/gif"
-                    ) && request.modalities.iter().any(|value| value == "frames") =>
-                {
-                    frames += 1;
-                    if frames > 60 {
-                        return Err(CodexVideoError::Protocol);
-                    }
-                    validate_base64(data)?
-                }
-                CodexVideoContent::Audio { mime_type, data }
-                    if matches!(
-                        mime_type.as_str(),
-                        "audio/wav"
-                            | "audio/mpeg"
-                            | "audio/flac"
-                            | "audio/ogg"
-                            | "audio/aac"
-                            | "audio/mp4"
-                            | "audio/webm"
-                    ) && request.modalities.iter().any(|value| value == "audio") =>
-                {
-                    validate_base64(data)?
-                }
-                CodexVideoContent::Text { text } if safe_video_text(text) => {}
-                _ => return Err(CodexVideoError::Protocol),
-            }
-        }
-        Ok(content)
+        page::decode_page(result, request)
     }
 
     async fn video_tool(
@@ -477,6 +443,10 @@ fn validate_view_request(request: &CodexVideoViewRequest) -> Result<()> {
         || request
             .fps
             .is_some_and(|fps| !fps.is_finite() || fps <= 0.0 || fps > 60.0)
+        || request
+            .cursor
+            .as_deref()
+            .is_some_and(|cursor| !page::valid_upstream_cursor(cursor))
         || !valid_resolution
         || request.modalities.is_empty()
         || request.modalities.len() > 2
@@ -517,7 +487,7 @@ fn safe_upload_header(name: &str, value: &str, mime_type: &str) -> bool {
         && (name != "content-type" || value == mime_type)
 }
 
-fn safe_video_text(text: &str) -> bool {
+fn safe_video_text(text: &str, known_cursors: [Option<&str>; 2]) -> bool {
     if text.len() > 262_144 {
         return false;
     }
@@ -546,7 +516,12 @@ fn safe_video_text(text: &str) -> bool {
                     return false;
                 };
                 byte_budget = remaining;
-                if !safe_video_text_literal(&value) {
+                if !safe_video_text_literal(&value)
+                    || known_cursors
+                        .into_iter()
+                        .flatten()
+                        .any(|cursor| contains_video_cursor(&value, cursor))
+                {
                     return false;
                 }
                 if let Ok(parsed) = serde_json::from_str::<Value>(&value) {
@@ -594,6 +569,32 @@ fn safe_video_text(text: &str) -> bool {
     true
 }
 
+fn contains_video_cursor(text: &str, cursor: &str) -> bool {
+    if text == cursor {
+        return true;
+    }
+    if cursor.len() >= 8 {
+        return text.contains(cursor);
+    }
+    // Tiny numeric cursors are ambiguous with ordinary timestamps and counts.
+    // Still reject an exact decoded string (and all cursor-named fields), but
+    // do not treat a time label such as "Frame at 1 seconds" as a cursor echo.
+    if cursor.bytes().all(|byte| byte.is_ascii_digit()) {
+        return false;
+    }
+    let token_char = |ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '-');
+    text.match_indices(cursor).any(|(offset, _)| {
+        text[..offset]
+            .chars()
+            .next_back()
+            .is_none_or(|ch| !token_char(ch))
+            && text[offset + cursor.len()..]
+                .chars()
+                .next()
+                .is_none_or(|ch| !token_char(ch))
+    })
+}
+
 fn sensitive_video_text_key(key: &str) -> bool {
     let normalized: String = key
         .chars()
@@ -618,6 +619,9 @@ fn sensitive_video_text_key(key: &str) -> bool {
             | "uri"
             | "href"
             | "src"
+            | "cursor"
+            | "nextcursor"
+            | "currentcursor"
     ) || normalized.starts_with("xamz")
         || normalized.starts_with("xgoog")
 }
@@ -627,7 +631,7 @@ fn safe_video_text_literal(text: &str) -> bool {
     // 同时识别中文前缀后的凭据键。Regex 为线性匹配，输入仍受外层解码预算约束。
     static UNSAFE_TEXT: OnceLock<Regex> = OnceLock::new();
     let unsafe_text = UNSAFE_TEXT.get_or_init(|| Regex::new(
-        r#"(?i)(?:^|[^A-Za-z0-9_])(?:(?:https?|ftp|file|data|sediment):|www\.|(?:href|src)\s*=|(?:sig(?:nature)?|access_token|token|authorization|cookie|source_ref|download_url|upload_url|source_url|signed_url|signed_data|x-amz-[a-z0-9-]{1,128}|x-goog-[a-z0-9-]{1,128})(?:\s*["']\s*|\s*)[:=]|Bearer\s+\S+)|\]\s*\("#,
+        r#"(?i)(?:^|[^A-Za-z0-9_])(?:(?:https?|ftp|file|data|sediment):|www\.|(?:href|src)\s*=|(?:sig(?:nature)?|access_token|token|authorization|cookie|source_ref|download_url|upload_url|source_url|signed_url|signed_data|cursor|(?:next|current)[-_]?cursor|x-amz-[a-z0-9-]{1,128}|x-goog-[a-z0-9-]{1,128})(?:\s*["']\s*|\s*)[:=]|Bearer\s+\S+)|\]\s*\("#,
     ).expect("static video text safety pattern"));
     !text.contains("://") && !unsafe_text.is_match(text)
 }
@@ -749,3 +753,8 @@ fn rpc_message(message: &Value, id: u64) -> Result<RpcMessage> {
     }
     Ok(RpcMessage::Result(result.clone()))
 }
+
+mod page;
+
+#[cfg(test)]
+mod tests;

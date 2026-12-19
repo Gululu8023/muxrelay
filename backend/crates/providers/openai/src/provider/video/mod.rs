@@ -44,6 +44,7 @@ struct ReadInput {
     resolution: Option<Value>,
     #[serde(default = "default_modalities")]
     modalities: Vec<String>,
+    cursor: Option<String>,
 }
 
 fn default_fps() -> f64 {
@@ -505,7 +506,20 @@ async fn run_video(request: &ColdVideo) -> Result<Value, ProviderError> {
                     ),
                 ));
             }
-            let mut content = request
+            let cursor_scope = cursor::VideoCursorScope::new(
+                request.context.client_api_key_ref().as_str(),
+                binding,
+                input,
+            );
+            let upstream_cursor = match input.cursor.as_deref() {
+                Some(token) => Some(
+                    cursor_scope
+                        .consume(store, &request.provider, token)
+                        .await?,
+                ),
+                None => None,
+            };
+            let response = request
                 .client
                 .video_view(
                     &binding.file_id,
@@ -515,11 +529,24 @@ async fn run_video(request: &ColdVideo) -> Result<Value, ProviderError> {
                         fps: Some(input.fps),
                         resolution: input.resolution.clone(),
                         modalities: input.modalities.clone(),
+                        cursor: upstream_cursor,
                     },
                     context,
                 )
                 .await
                 .map_err(video_upstream_error)?;
+            let next_cursor = match response.upstream_cursor.as_deref() {
+                Some(upstream) => Some(
+                    cursor_scope
+                        .issue(store, &request.provider, upstream)
+                        .await
+                        // The upstream read already completed even when Redis or
+                        // the video's remaining lifetime prevents cursor issuance.
+                        .map_err(|error| error.with_observed_send_state(UpstreamSendState::Sent))?,
+                ),
+                None => None,
+            };
+            let mut content = response.content;
             for item in &mut content {
                 if let CodexVideoContent::Text { text } = item {
                     *text = text
@@ -527,7 +554,9 @@ async fn run_video(request: &ColdVideo) -> Result<Value, ProviderError> {
                         .replace(&binding.file_id, &input.video_id);
                 }
             }
-            Ok(json!({"video_id":input.video_id,"content":content}))
+            Ok(
+                json!({"video_id":input.video_id,"content":content,"has_more":response.has_more,"next_cursor":next_cursor}),
+            )
         }
     }
 }
@@ -642,6 +671,13 @@ fn parse_action(request: &ProviderHttpRequest) -> Result<VideoAction, ProviderEr
                     })
             {
                 return Err(video_invalid());
+            }
+            if input
+                .cursor
+                .as_deref()
+                .is_some_and(|token| !cursor::valid_gateway_cursor(token))
+            {
+                return Err(cursor::invalid_cursor());
             }
             Ok(VideoAction::Read(input))
         }
@@ -783,6 +819,8 @@ fn video_store_error() -> ProviderError {
 }
 fn video_upstream_error(error: CodexVideoError) -> ProviderError {
     let kind = match error {
+        CodexVideoError::BodyTooLarge | CodexVideoError::MediaTooLarge => return video_failure(ProviderErrorKind::MessageTooBig,UpstreamSendState::Sent)
+            .with_client_visible_upstream_error(ClientVisibleUpstreamError::new("The video response exceeded its limit. Shorten the time range, lower fps or read modalities separately.",Some("video_media_limit_exceeded".to_owned()),None)),
         CodexVideoError::UnsupportedAuthentication => ProviderErrorKind::Unsupported,
         CodexVideoError::InvalidRequest => ProviderErrorKind::InvalidRequest,
         CodexVideoError::HttpStatus(401) => ProviderErrorKind::Unauthorized,
@@ -791,9 +829,14 @@ fn video_upstream_error(error: CodexVideoError) -> ProviderError {
         CodexVideoError::HttpStatus(_) | CodexVideoError::Tool => ProviderErrorKind::Unavailable,
         CodexVideoError::Transport => ProviderErrorKind::Transport,
         CodexVideoError::Timeout => ProviderErrorKind::Timeout,
-        CodexVideoError::Protocol | CodexVideoError::BodyTooLarge => ProviderErrorKind::Protocol,
+        CodexVideoError::Protocol => ProviderErrorKind::Protocol,
     };
     video_failure(kind, UpstreamSendState::Sent).with_diagnostic(
         ProviderDiagnostic::new(error.to_string()).with_classification("video", "upstream_failure"),
     )
 }
+
+mod cursor;
+
+#[cfg(test)]
+mod tests;

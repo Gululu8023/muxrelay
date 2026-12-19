@@ -10,28 +10,28 @@ interface CodexConfigInput {
   apiKey: string
   baseUrl: string
   websocketEnabled?: boolean
-  requiresOpenaiAuth: boolean
 }
 
+/**
+ * 模板固定跳过 Codex 登录、直写密钥，并声明由网关代管 Actor 身份（原生生图需要）。
+ * 合并时移除旧 env_key；改用登录时删除 token 与代理标记并核对网关凭据，保留其他请求头。
+ */
 export function buildCodexConfig(input: CodexConfigInput): string {
   const baseUrl = input.baseUrl.replace(/\/+$/, '')
   const websocketEnabled = input.websocketEnabled ?? CODEX_WEBSOCKET_ENABLED_BY_DEFAULT
-  const token = input.requiresOpenaiAuth ? '' : `\nexperimental_bearer_token = ${JSON.stringify(input.apiKey)}`
   // 显式设置 model_catalog_url 会禁用 Codex 内置模型列表的回退机制。
-  const config = `model_provider = "${CODEX_PROVIDER_ID}"
+  return `model_provider = "${CODEX_PROVIDER_ID}"
 experimental_realtime_ws_base_url = ${JSON.stringify(baseUrl)}
 
 [model_providers.${CODEX_PROVIDER_ID}]
 name = ${JSON.stringify(BRAND.name)}
 base_url = ${JSON.stringify(baseUrl)}${websocketEnabled ? '\nsupports_websockets = true' : ''}
-requires_openai_auth = ${input.requiresOpenaiAuth}${token}
+# ${t('console.key.codexAuthComment')}
+requires_openai_auth = false
+experimental_bearer_token = ${JSON.stringify(input.apiKey)}
 
 [model_providers.${CODEX_PROVIDER_ID}.capabilities]
-remote_compaction = "v2"`
-
-  // 仅在跳过 Codex 登录时声明由网关代管 Actor 身份。
-  if (input.requiresOpenaiAuth) return config
-  return `${config}
+remote_compaction = "v2"
 
 [model_providers.${CODEX_PROVIDER_ID}.http_headers]
 X-OpenAI-Actor-Authorization = "proxy-managed"`

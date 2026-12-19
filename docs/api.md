@@ -33,7 +33,7 @@ Authorization: Bearer sk_...
 自动生成的 Key 保持 `sk_` 格式；迁入的自定义 Key 使用保存时的原值，不限制前缀或固定长度。
 无论格式如何，只有已保存且启用的 Client Key 能通过鉴权
 
-Codex 在「登录时输入密钥」开启时使用登录凭据。关闭时，模板将密钥写入 `experimental_bearer_token`，并为原生生图设置 `X-OpenAI-Actor-Authorization: proxy-managed`。
+Codex 模板将密钥写入 `experimental_bearer_token` 并跳过登录，同时为原生生图设置 `X-OpenAI-Actor-Authorization: proxy-managed`。用户按配置注释改用登录模式时，两者一并删除，改用登录凭据。
 它仅用于客户端识别服务端托管认证，不能代替 Client Key。网关和 OpenAI Provider 都会过滤该请求头，
 上游账号身份只由服务端选中的账号提供；不要把真实账号 token 放进该标记
 
@@ -427,8 +427,12 @@ multipart 的 `image` 和 `image[]` 上传按出现顺序组成 `images` 数组�
 
 - 起止秒数必填，起点非负，终点大于起点。单段最长 60 秒，`fps` 默认 1，取值大于 0 且不超过 30，每次最多请求 60 帧。
 - `modalities` 默认为画面和音轨，可单独指定 `["frames"]` 或 `["audio"]`。可选 `resolution` 为 1 至 4096 的整数或最多 32 个 ASCII 字母、数字、下划线、连字符组成的名称。实际支持的值取决于上游工具。
-- 返回 `video_id` 和有序的 `content` 数组。文字块含 `type: "text"`、`text`，媒体块含 `type: "image"` 或 `"audio"`、`mimeType` 和原始 Base64 字符串 `data`。保留工具返回的时间说明。客户端按顺序交给当前模型。
-- 收到 `video_not_ready` 时先用原 ID 查询状态。上游工具响应最多 32 MiB，过大时缩短时间段、降低帧率或分开读取。长视频按相邻时间段分次请求。模型接收媒体后的费用计入模型输入，不按读取次数重复收费。
+- 读取请求可带可选 `cursor`，只接受网关返回的 `vc_` 不透明令牌。续页必须保持原始 `start_seconds`、`end_seconds`、`fps`、`resolution` 和 `modalities` 不变（包含 modalities 顺序）；不能改成尾窗或仅画面请求。
+- 返回 `video_id`、有序 `content`、顶层 `has_more` 布尔与 `next_cursor`（网关令牌或 null）。文字块含 `type: "text"`、`text`，媒体块含 `type: "image"` 或 `"audio"`、`mimeType` 和原始 Base64 字符串 `data`。保留工具时间说明和其他内容；首个 JSON 文字块中的上游 `next_cursor` 在安全校验前取出，仅留在 Redis 临时资源中，不返回、记录或持久化到数据库。冲突、错误类型、超长、控制字符、残余或自循环上游游标返回协议错误。
+- 游标绑定 clientKey、视频 ID、OAuth 账号与身份及完整原读取参数，TTL 不超过视频剩余有效期。发送前通过 Redis CAS 原子消费；并发、重放、过期或跨身份使用均拒绝，模糊失败后不能重放。续读超时、失败或响应丢失时保留原视频 ID，核对错误后从已验证的画面进度显式发起新的较短时间窗，不带 cursor；不得自动重读首页或重新上传，鉴权错误须先修复访问权限。`video_cursor_invalid` 表示无效、已消费或过期，`video_cursor_parameters_mismatch` 表示参数变化；不得把这些错误改成首页请求或自动换账号重试。
+- 每页独立初始化并关闭上游 MCP 会话，原始上游游标可跨初始化使用，不保存持久会话。`has_more: true` 且 `next_cursor` 非空时，使用原参数与该令牌读取下一页。仅在游标明确不可用（null）或旧网关无此字段时，才按“原请求起点 + 累计实收帧数 / fps”续读画面；上游源帧时间标签仅用于对齐校验，不代替采样网格。
+- 音轨是否已返回以实际 `audio` 块为准；`pending` 不代表静音。缺失时可按完整原时间窗单独请求 `modalities: ["audio"]`，该补读不带画面游标。游标续页仍须保留原 modalities；调用方应记住已覆盖音轨，避免每页补读或将末页延后返回的同一音轨重复送入模型。继续使用原 `video_id`，无需重新创建或上传。
+- 收到 `video_not_ready` 时先用原 ID 查询状态。上游工具响应最多 32 MiB、最多 60 个画面块和 128 个内容块；超过边界返回 `video_media_limit_exceeded`，应缩短时间段、降低帧率或分开读取，不会静默截断或改用整段视频。长视频按相邻时间段分次请求。模型接收媒体后的费用计入模型输入，不按读取次数重复收费。
 
 ### Provider 自有操作
 

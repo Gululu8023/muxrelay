@@ -184,11 +184,52 @@ async fn video_binding_survives_provider_recreation_and_caches_metadata_without_
     ));
     Mock::given(method("POST")).and(path("/ps/mcp")).and(body_partial_json(json!({"method":"tools/call","params":{"name":"video_understanding.video_view","arguments":{"source_ref":"sediment://file_private_video"}}})))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"jsonrpc":"2.0","id":1,"result":{"content":[
-            {"type":"text","text":"frame at 1.25s"},{"type":"image","mimeType":"image/jpeg","data":"aW1hZ2U="},{"type":"audio","mimeType":"audio/wav","data":"YXVkaW8="}
+            {"type":"text","text":"{\"next_cursor\":\"native-private-cursor\",\"has_more\":true,\"note\":\"frame at 1.25s\"}"},{"type":"image","mimeType":"image/jpeg","data":"aW1hZ2U="},{"type":"audio","mimeType":"audio/wav","data":"YXVkaW8="}
         ]}}))).expect(1).mount(&server).await;
-    let read = response(provider, video_request("media_video_read", json!({"video_id":id,"start_seconds":1.0,"end_seconds":2.0,"modalities":["frames","audio"]}))).await.unwrap();
+    let read = response(provider.clone(), video_request("media_video_read", json!({"video_id":id,"start_seconds":1.0,"end_seconds":2.0,"modalities":["frames","audio"]}))).await.unwrap();
     assert_eq!(read["content"][1]["data"], "aW1hZ2U=");
     assert_eq!(read["content"][2]["data"], "YXVkaW8=");
+    assert_eq!(read["has_more"], true);
+    let cursor = read["next_cursor"].as_str().unwrap();
+    assert!(cursor.starts_with("vc_"));
+    assert!(!read.to_string().contains("native-private-cursor"));
+    let mismatch = response(provider.clone(), video_request("media_video_read", json!({
+        "video_id":id,"start_seconds":1.0,"end_seconds":2.0,"modalities":["frames"],"cursor":cursor
+    }))).await.unwrap_err();
+    assert_eq!(
+        mismatch.client_visible_upstream_error().unwrap().code(),
+        Some("video_cursor_parameters_mismatch")
+    );
+    Mock::given(method("POST")).and(path("/ps/mcp")).and(body_partial_json(json!({"method":"tools/call","params":{"name":"video_understanding.video_view","arguments":{
+        "source_ref":"sediment://file_private_video","start":1.0,"end":2.0,"fps":1.0,"modalities":["frames","audio"],"cursor":"native-private-cursor"
+    }}})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"jsonrpc":"2.0","id":1,"result":{"content":[
+            {"type":"text","text":"{\"next_cursor\":null,\"has_more\":false}"},
+            {"type":"image","mimeType":"image/jpeg","data":"bmV4dA=="}
+        ]}}))).with_priority(1).expect(1).mount(&server).await;
+    let next = response(provider.clone(), video_request("media_video_read", json!({
+        "video_id":id,"start_seconds":1.0,"end_seconds":2.0,"modalities":["frames","audio"],"cursor":cursor
+    }))).await.unwrap();
+    assert_eq!(next["has_more"], false);
+    assert!(next["next_cursor"].is_null());
+    assert!(!next.to_string().contains("native-private-cursor"));
+    let replay = response(provider.clone(), video_request("media_video_read", json!({
+        "video_id":id,"start_seconds":1.0,"end_seconds":2.0,"modalities":["frames","audio"],"cursor":cursor
+    }))).await.unwrap_err();
+    assert_eq!(
+        replay.client_visible_upstream_error().unwrap().code(),
+        Some("video_cursor_invalid")
+    );
+    let error = response(
+        provider,
+        video_request(
+            "media_video_read",
+            json!({"video_id":id,"start_seconds":1,"end_seconds":2,"cursor":"unsupported"}),
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.kind(), ProviderErrorKind::InvalidRequest);
     server.verify().await;
 }
 
@@ -494,4 +535,67 @@ async fn video_binding_that_expires_after_selection_is_not_sent_upstream() {
     let error = stream.next().await.unwrap().unwrap_err();
     assert_eq!(error.kind(), ProviderErrorKind::InvalidRequest);
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn video_cursor_issuance_expiry_after_successful_read_is_sent_and_not_retried() {
+    let server = MockServer::start().await;
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, ACCOUNT).await;
+    let resources = Arc::new(MemorySessionAffinity::default());
+    let provider = provider_with_affinity_and_base_url(&store, resources.clone(), server.uri());
+    upload(&server).await;
+    let id = create(provider.clone()).await;
+    Mock::given(method("POST"))
+        .and(path("/files/file_private_video/uploaded"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"status":"success","download_url":"https://storage.invalid/clip"}),
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+    rpc(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/ps/mcp"))
+        .and(body_partial_json(
+            json!({"method":"tools/call","params":{"name":"video_understanding.get_metadata"}}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"jsonrpc":"2.0","id":1,"result":{"structuredContent":{"duration_seconds":4}}}),
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+    response(
+        provider.clone(),
+        video_request("media_video_complete", json!({"video_id":id})),
+    )
+    .await
+    .unwrap();
+    let expires_at = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 2;
+    resources.set_video_resource_expiration(expires_at);
+    Mock::given(method("POST")).and(path("/ps/mcp")).and(body_partial_json(json!({"method":"tools/call","params":{"name":"video_understanding.video_view"}})))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(3)).set_body_json(json!({"jsonrpc":"2.0","id":1,"result":{"content":[
+            {"type":"text","text":"{\"next_cursor\":\"private-next-cursor\",\"has_more\":true}"}
+        ]}}))).expect(1).mount(&server).await;
+    let error = response(
+        provider,
+        video_request(
+            "media_video_read",
+            json!({"video_id":id,"start_seconds":0,"end_seconds":2}),
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.send_state(), UpstreamSendState::Sent);
+    assert!(error.retry_is_prohibited());
+    assert_eq!(
+        error.client_visible_upstream_error().unwrap().code(),
+        Some("video_expired")
+    );
+    server.verify().await;
 }

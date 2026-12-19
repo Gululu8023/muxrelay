@@ -201,7 +201,7 @@ Codex OAuth 账号默认用 WebSocket 连接 OpenAI，MuxRelay 会复用这些�
 
 ## 客户端配置
 
-所有客户端都使用管理端「密钥管理」中创建的密钥，不是上游账号的凭据。点密钥的「使用密钥」可以直接复制对应客户端的配置；密钥持有人也可以在 `/key-usage` 用自己的密钥登录后复制。
+所有客户端都使用管理端「密钥管理」中创建的密钥，不是上游账号的凭据。点密钥的「使用密钥」可以直接复制对应客户端的配置；密钥持有人也可以在 `/key-usage` 用自己的密钥登录后打开「客户端配置」复制。
 
 ### Claude Code
 
@@ -223,14 +223,11 @@ Base URL **不要加 `/v1`**，客户端会自己拼 `/v1/messages`。Claude Cod
 
 在「使用密钥」中选择 Codex 和操作系统，将复制的内容合并到用户配置目录下的 `config.toml`。Linux/macOS 使用 `~/.codex/`，Windows 使用 `%USERPROFILE%\.codex\`，设置了 `CODEX_HOME` 时以它为准。合并前先备份，合并后完全退出再重启 Codex。
 
-| 登录时输入密钥 | 配置文件 | 使用方式 |
-| --- | --- | --- |
-| 开启（默认） | `requires_openai_auth = true`，模型 Provider 不写入密钥。若同时配置 MuxSense，其配置默认包含密钥 | 在 Codex 登录页选择 API Key，输入 MuxRelay 密钥 |
-| 关闭 | `requires_openai_auth = false`，完整密钥写入 `experimental_bearer_token` | 直接使用，无需登录。不要分享配置文件或将它提交到 Git |
+复制的配置跳过 Codex 登录，完整密钥写入 `experimental_bearer_token`，可直接使用。合并时删除该 Provider 的旧 `env_key`，它会优先于直写密钥，导致使用错误的凭据。不要分享配置文件或将它提交到 Git。
 
-从直写密钥切回登录模式时，删除该 Provider 的旧 `experimental_bearer_token` 和 `env_key`，两者均优先于登录凭据。已有登录可能被复用，连接网关前请确认当前凭据是该网关的密钥，避免将其他账号的凭据发往网关。
+如需在 Codex 登录时输入密钥，按配置中的注释将 `requires_openai_auth` 改为 `true`，删除 `experimental_bearer_token`、旧 `env_key`，以及 `[model_providers.custom.http_headers]` 中的 `X-OpenAI-Actor-Authorization = "proxy-managed"` 代理标记，保留其他请求头。然后在 Codex 登录页选择 API Key，输入当前网关的 MuxRelay 密钥。已有登录可能被复用，连接网关前请确认当前凭据是该网关的 API Key，避免将其他账号的凭据发往网关。模型服务改用登录模式后，组合配置中的 MuxSense 仍包含明文密钥。
 
-以下是默认登录模式的配置示例，使用时替换两处网关地址。
+以下是配置示例，使用时替换两处网关地址和密钥。
 
 ```toml
 model_provider = "custom"
@@ -239,10 +236,15 @@ experimental_realtime_ws_base_url = "http://127.0.0.1:8080/v1"
 [model_providers.custom]
 name = "MuxRelay"
 base_url = "http://127.0.0.1:8080/v1"
-requires_openai_auth = true
+# 合并时移除旧 env_key。改用登录时设为 true，删除 experimental_bearer_token 和 http_headers 中的 X-OpenAI-Actor-Authorization，保留其他头并确认使用当前网关 API Key
+requires_openai_auth = false
+experimental_bearer_token = "<client-api-key>"
 
 [model_providers.custom.capabilities]
 remote_compaction = "v2"
+
+[model_providers.custom.http_headers]
+X-OpenAI-Actor-Authorization = "proxy-managed"
 ```
 
 注意事项：
@@ -250,14 +252,14 @@ remote_compaction = "v2"
 - `custom` 是自定义 Provider ID，与 CC Switch 的表名一致。各子表使用同一个 ID，显示名为 `MuxRelay`
 - 合并时修改已有的 Provider 表，不要重复添加同名表；模型及推理偏好保留用户现有设置，首次接入可从客户端模型列表选择
 - 按 [Codex 官方配置定义](https://github.com/openai/codex/blob/main/codex-rs/core/config.schema.json)，自定义 Provider 默认使用 Responses 协议，默认关闭 Responses WebSocket。模板只在勾选 WebSocket 时写入 `supports_websockets = true`
-- `remote_compaction = "v2"` 为自定义 Provider 启用远程上下文压缩。直写密钥时，模板还会在 `[model_providers.custom.http_headers]` 里设置 `X-OpenAI-Actor-Authorization = "proxy-managed"`。它只标记由网关托管认证，请勿在此填写账号凭据。切回登录模式时可移除该标记
+- `remote_compaction = "v2"` 为自定义 Provider 启用远程上下文压缩。模板还会在 `[model_providers.custom.http_headers]` 里设置 `X-OpenAI-Actor-Authorization = "proxy-managed"`。它只标记由网关托管认证，请勿在此填写账号凭据。改用登录模式时一并移除该标记
 - 换网关地址时一起修改 `base_url` 和 `experimental_realtime_ws_base_url`。远程连接建议使用 HTTPS
 
 模板省略 `model_catalog_url`，由 Codex 按客户端版本和连接方式选择**模型列表**。使用旧模板时，请从 `[model_providers.custom]` 删除该行并重启 Codex。内置列表中的模型仍受网关密钥权限限制。
 
 如需固定使用网关的动态目录，`model_catalog_url` 要指向可信的完整目录地址。Codex 会附加 `client_version` 并携带凭据。MuxRelay 对带该参数的 `GET /v1/models` 返回 Codex 格式的 `models` 数组，普通请求返回 OpenAI 格式的 `data` 数组。显式指定目录会停用内置列表兜底。若列表为空，请检查反向代理是否保留查询参数、请求状态码和密钥可见的模型。
 
-**CC Switch 一键导入**沿用相同的登录和 WebSocket 设置。两种模式的导入链接都会单独传递完整密钥，供客户端管理器保存凭据和每 30 分钟查询额度。请勿分享导入链接。如果只想手动输入密钥，请开启「登录时输入密钥」并选择「复制配置」。同时配置 MuxSense 时，请为它选择环境变量模式。
+**CC Switch 一键导入**沿用相同的模板和 WebSocket 设置。导入链接会单独传递完整密钥，供客户端管理器保存凭据和每 30 分钟查询额度。请勿分享导入链接。开启音视频理解支持时，CC Switch 只导入模型服务配置，MuxSense 部分请复制后合并。
 
 - CC Switch 4.0.10 及以上保留 Codex 的远程压缩、请求头和显式开启的 WebSocket 字段，Provider ID 统一为 `custom`。更早版本只保留连接地址和模型
 - 语音地址等顶层设置不会写入，需要手动合并到用户配置
@@ -269,13 +271,15 @@ remote_compaction = "v2"
 
 ### MuxSense MCP
 
-[MuxSense MCP](https://github.com/Gululu8023/muxsense-mcp) 是独立的本地工具。首版需要 Node.js 22.16 或更高版本和 npm。显式配置的网关无论公网、内网、域名还是本机均支持 HTTP 和 HTTPS。在「使用密钥」或密钥用量页打开客户端配置。
+[MuxSense MCP](https://github.com/Gululu8023/muxsense-mcp) 是独立的本地工具。首版需要 Node.js 22.16 或更高版本和 npm。显式配置的网关无论公网、内网、域名还是本机均支持 HTTP 和 HTTPS。在管理端打开「使用密钥」，或在密钥用量页打开「客户端配置」。
 
-配置固定使用 `muxsense-mcp@0.1.0-beta.2`，由客户端通过 `npx` 启动。也可使用 `pnpm dlx muxsense-mcp@0.1.0-beta.2` 或[从源码运行](https://github.com/Gululu8023/muxsense-mcp/blob/main/README.zh-CN.md#从源码运行)。Codex 默认启动超时 30 秒，工具调用超时 300 秒。其他客户端按各自的配置方式设置超时。
+配置使用 `muxsense-mcp@latest`，由客户端通过 `npx` 启动。也可使用 `pnpm dlx muxsense-mcp@latest` 或[从源码运行](https://github.com/Gululu8023/muxsense-mcp/blob/main/README.zh-CN.md#从源码运行)。`latest` 是 npm 发布标签，不保证指向最新 beta。发布者更新标签后，需重启 MCP 进程以使用标签对应的版本；旧配置若固定了版本号，需先手动改为 `muxsense-mcp@latest`。Codex 默认启动超时 30 秒，工具调用超时 300 秒。其他客户端按各自的配置方式设置超时。
 
-1. 新接入 Codex 时，打开「MuxSense MCP」开关后复制组合配置。已有 Codex 配置时，选择「MuxSense」并仅合并 TOML 的 `mcp_servers.muxsense` 部分。其他客户端可选择 JSON，按其 MCP 配置要求合并 `mcpServers`。复制前请核对预览栏中的配置文件路径及密钥状态。CC Switch 只导入原有模型服务配置。
-2. **默认复制的 MCP 配置含有完整 Client Key，即使开启了 Codex 的「登录时输入密钥」。** 请只写入个人配置。选择环境变量模式时，在启动客户端的环境中单独设置 `GATEWAY_API_KEY`。JSON 客户端需支持 `${GATEWAY_API_KEY}` 展开。切换网关时同步检查 MCP 的地址和密钥，避免误用原网关的凭据。
+1. 选择 Codex，打开「开启音视频理解支持」后复制组合配置。已有 Codex 配置时，仅合并 TOML 的 `mcp_servers.muxsense` 部分。其他客户端的 JSON 配置见 [MuxSense 仓库](https://github.com/Gululu8023/muxsense-mcp)。复制前请核对预览栏中的配置文件路径。CC Switch 只导入原有模型服务配置。
+2. **复制的 MCP 配置含有完整 Client Key，模型服务改用登录模式后也不变。** 请只写入个人配置。切换网关时同步检查 MCP 的地址和密钥，避免误用原网关的凭据。
 3. 重启客户端，选择支持所需媒体输入的模型，提供本机可访问的文件路径并确认文件及目的地。只修改模型服务地址不会启用本地文件读取。客户端必须支持 MCP 表单确认，无法确认时不会读取文件。
+
+`GATEWAY_MODEL` 默认是 `gpt-6.3-astra`，在创建视频时供网关选路和校验权限。修改该值不会切换客户端的对话模型，音视频内容仍由客户端交给当前所选模型理解。
 
 独立录音可在 MuxSense 没有网关凭据时读取，模型请求仍使用客户端自身的凭据。视频需要网关有可用的 OpenAI OAuth 视频权限。原始视频直接上传到签名存储，网关按段交付画面和音轨。具体的 [HTTP 接口和限制](../docs/api.md#video-media-api) 由 MuxRelay 维护。
 
@@ -321,7 +325,7 @@ metrics_exporter = "none"
 
 | 现象 | 检查 |
 | --- | --- |
-| 提示登录 | 登录模式下选择 API Key 并输入网关密钥。若要免登录，关闭「登录时输入密钥」，确认使用的 Provider 配有 `requires_openai_auth = false` 和 `experimental_bearer_token`，完全退出后重启 |
+| 提示登录 | 确认使用的 Provider 配有 `requires_openai_auth = false` 和 `experimental_bearer_token`，完全退出后重启。若已按注释改用登录模式，在登录页选择 API Key 并输入网关密钥 |
 | 没有生图工具 | 确认模型支持图片输入且客户端已开启生图。登录模式检查当前登录凭据，直写密钥时检查 `X-OpenAI-Actor-Authorization` 标记 |
 | 调用了生图但失败 | 看服务端账号的权限、额度和请求错误，文字对话正常不代表能生图 |
 | `401` | 密钥错误或已停用。Actor 头不能代替密钥 |

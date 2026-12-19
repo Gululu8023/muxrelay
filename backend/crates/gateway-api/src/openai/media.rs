@@ -207,6 +207,8 @@ struct ReadRequest {
     resolution: Option<Resolution>,
     #[serde(default = "default_modalities")]
     modalities: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cursor: Option<String>,
 }
 
 fn default_model() -> String {
@@ -350,6 +352,16 @@ fn validate_read(request: &ReadRequest) -> Result<(), GatewayError> {
                 "resolution must be a positive integer up to 4096 or a short resolution name.",
             ));
         }
+    }
+    if request.cursor.as_deref().is_some_and(|token| {
+        !token.strip_prefix("vc_").is_some_and(|suffix| {
+            suffix.len() == 32
+                && suffix
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        })
+    }) {
+        return Err(invalid("cursor must be an opaque gateway video cursor."));
     }
     let modalities = &request.modalities;
     if modalities.is_empty()

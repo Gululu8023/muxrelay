@@ -49,6 +49,7 @@ fn view_request() -> CodexVideoViewRequest {
         fps: Some(2.0),
         resolution: Some(json!(720)),
         modalities: vec!["frames".into(), "audio".into()],
+        cursor: None,
     }
 }
 
@@ -216,7 +217,8 @@ async fn video_view_decodes_sse_progress_elicitation_and_raw_base64_media() {
     let content = client(&server)
         .video_view("file_video", &view_request(), context())
         .await
-        .unwrap();
+        .unwrap()
+        .content;
     assert_eq!(content.len(), 3);
     assert!(
         matches!(&content[0], CodexVideoContent::Text { text } if text == "Metadata: frame at 00:01")
@@ -372,6 +374,9 @@ async fn video_view_rejects_urls_signature_fields_unsupported_mime_and_unrequest
         json!({"type":"text","text":"访问凭据Authorization: PRIVATE"}),
         json!({"type":"text","text":"Frame [download](PRIVATE)"}),
         json!({"type":"text","text":"Frame src=PRIVATE"}),
+        json!({"type":"text","text":"{\"nested\":{\"next_cursor\":\"PRIVATE\"}}"}),
+        json!({"type":"text","text":"nextCursor=PRIVATE"}),
+        json!({"type":"text","text":"next-cursor=PRIVATE"}),
     ];
     for (index, content) in blocked.into_iter().enumerate() {
         server.reset().await;
@@ -395,6 +400,36 @@ async fn video_view_rejects_urls_signature_fields_unsupported_mime_and_unrequest
                 .await
                 .unwrap_err(),
             CodexVideoError::Protocol
+        );
+        server.verify().await;
+    }
+}
+
+#[tokio::test]
+async fn video_media_overflow_is_explicit_and_never_truncated() {
+    let server = MockServer::start().await;
+    for content in [
+        vec![json!({"type":"image","mimeType":"image/jpeg","data":"aW1hZ2U="}); 61],
+        vec![json!({"type":"text","text":"Frame at 0.5 seconds."}); 129],
+    ] {
+        server.reset().await;
+        rpc_session(&server).await;
+        Mock::given(method("POST"))
+            .and(path("/ps/mcp"))
+            .and(body_partial_json(json!({"method":"tools/call"})))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"jsonrpc":"2.0","id":1,"result":{"content":content}})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert_eq!(
+            client(&server)
+                .video_view("file_video", &view_request(), context())
+                .await
+                .unwrap_err(),
+            CodexVideoError::MediaTooLarge
         );
         server.verify().await;
     }

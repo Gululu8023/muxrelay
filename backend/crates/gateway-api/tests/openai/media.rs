@@ -131,7 +131,7 @@ impl ExecutionService for MediaExecution {
                 }
                 "media_video_complete" => json!({"video_id":VIDEO_ID,"status":"processing"}),
                 "media_video_read" => {
-                    json!({"video_id":VIDEO_ID,"content":[{"type":"text","text":"synthetic"},{"type":"image","mimeType":"image/jpeg","data":"AAEC"},{"type":"audio","mimeType":"audio/wav","data":"AwQF"}]})
+                    json!({"video_id":VIDEO_ID,"has_more":true,"next_cursor":"vc_11111111111111111111111111111111","content":[{"type":"text","text":"synthetic"},{"type":"image","mimeType":"image/jpeg","data":"AAEC"},{"type":"audio","mimeType":"audio/wav","data":"AwQF"}]})
                 }
                 _ => panic!("dedicated media endpoint"),
             };
@@ -187,7 +187,7 @@ async fn media_routes_bind_models_and_path_ids_without_forwarding_client_headers
         ),
         (
             format!("/v1/media/videos/{VIDEO_ID}/read"),
-            json!({"start_seconds":0,"end_seconds":1,"resolution":"source_720p","modalities":["audio"]}),
+            json!({"start_seconds":0,"end_seconds":1,"resolution":"source_720p","modalities":["audio"],"cursor":"vc_11111111111111111111111111111111"}),
         ),
     ] {
         let response = router.clone().oneshot(post(&path, body)).await.unwrap();
@@ -203,6 +203,8 @@ async fn media_routes_bind_models_and_path_ids_without_forwarding_client_headers
         if path.ends_with("/read") {
             assert_eq!(body["content"][1]["data"], "AAEC");
             assert_eq!(body["content"][2]["mimeType"], "audio/wav");
+            assert_eq!(body["has_more"], true);
+            assert_eq!(body["next_cursor"], "vc_11111111111111111111111111111111");
         }
     }
     let captured = execution.captured.lock().unwrap();
@@ -222,6 +224,10 @@ async fn media_routes_bind_models_and_path_ids_without_forwarding_client_headers
     assert_eq!(captured[3].endpoint, "media_video_read");
     assert_eq!(captured[3].body["fps"], 1.0);
     assert_eq!(captured[3].body["modalities"], json!(["frames", "audio"]));
+    assert_eq!(
+        captured[5].body["cursor"],
+        "vc_11111111111111111111111111111111"
+    );
     assert_eq!(*execution.committed.lock().unwrap(), vec![200; 6]);
 }
 
@@ -264,6 +270,10 @@ async fn media_rejects_invalid_control_values_before_execution() {
         json!({"start_seconds":0,"end_seconds":1,"modalities":["frames","frames"]}),
         json!({"start_seconds":0,"end_seconds":1,"modalities":["unknown"]}),
         json!({"start_seconds":0,"end_seconds":1,"video_id":VIDEO_ID}),
+        json!({"start_seconds":0,"end_seconds":1,"cursor":"unsupported"}),
+        json!({"start_seconds":0,"end_seconds":1,"cursor":1}),
+        json!({"start_seconds":0,"end_seconds":1,"has_more":true}),
+        json!({"start_seconds":0,"end_seconds":1,"next_cursor":"unsupported"}),
     ] {
         cases.push((format!("/v1/media/videos/{VIDEO_ID}/read"), body));
     }
