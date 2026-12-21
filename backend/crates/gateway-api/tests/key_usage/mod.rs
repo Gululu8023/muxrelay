@@ -197,19 +197,22 @@ async fn overview_scopes_every_query_and_projects_only_key_visible_fields() {
             "providerKinds",
             "maxConcurrency",
             "requestsPerMinute",
-            "dailyLimitUsd",
-            "dailyUsedUsd",
-            "dailyResetsAt",
-            "dailyResetsAtDisplay",
-            "dailyWindowExplicit",
             "weeklyLimitUsd",
             "weeklyUsedUsd",
             "weeklyResetsAt",
             "weeklyResetsAtDisplay",
             "weeklyWindowExplicit",
+            "thirtyDayLimitUsd",
+            "thirtyDayUsedUsd",
+            "thirtyDayResetsAt",
+            "thirtyDayResetsAtDisplay",
+            "lifetimeLimitUsd",
+            "lifetimeUsedUsd",
+            "lifetimeStartedAt",
+            "lifetimeStartedAtDisplay",
         ],
     );
-    assert_eq!(data["key"]["dailyUsedUsd"], "0.640001");
+    assert_eq!(data["key"]["weeklyUsedUsd"], "2.35");
     assert_eq!(data["key"]["maxConcurrency"], 0);
     assert_eq!(data["summary"]["totalTokens"], 1100);
     assert_eq!(data["summary"]["reasoningOutputTokens"], 40);

@@ -10,49 +10,47 @@ use super::ModelRequestId;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ClientBudgetLimits {
-    pub daily_usd: Decimal,
     pub weekly_usd: Decimal,
+    pub thirty_day_usd: Decimal,
+    pub lifetime_usd: Decimal,
 }
 
 impl ClientBudgetLimits {
     #[must_use]
     pub fn is_limited(self) -> bool {
-        self.daily_usd != Decimal::ZERO || self.weekly_usd != Decimal::ZERO
-    }
-
-    /// 准入与对外预算查询共用真实账本口径，展示字符串不参与访问判断
-    #[must_use]
-    pub fn access(self, daily_used: Decimal, weekly_used: Decimal) -> ClientBudgetAccess {
-        ClientBudgetAccess {
-            window_inactive: false,
-            daily_limit_reached: self.daily_usd != Decimal::ZERO && daily_used >= self.daily_usd,
-            weekly_limit_reached: self.weekly_usd != Decimal::ZERO
-                && weekly_used >= self.weekly_usd,
-        }
+        self.weekly_usd != Decimal::ZERO
+            || self.thirty_day_usd != Decimal::ZERO
+            || self.lifetime_usd != Decimal::ZERO
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClientBudgetAccess {
     pub window_inactive: bool,
-    pub daily_limit_reached: bool,
     pub weekly_limit_reached: bool,
+    pub thirty_day_limit_reached: bool,
+    pub lifetime_limit_reached: bool,
 }
 
 impl ClientBudgetAccess {
     #[must_use]
     pub const fn allowed(self) -> bool {
-        !self.window_inactive && !self.daily_limit_reached && !self.weekly_limit_reached
+        !self.window_inactive
+            && !self.weekly_limit_reached
+            && !self.thirty_day_limit_reached
+            && !self.lifetime_limit_reached
     }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ClientBudgetStatus {
     pub limits: ClientBudgetLimits,
-    pub daily_used_usd: Decimal,
     pub weekly_used_usd: Decimal,
-    pub daily_window: Option<ClientBudgetWindow>,
     pub weekly_window: Option<ClientBudgetWindow>,
+    pub thirty_day_used_usd: Decimal,
+    pub thirty_day_window: Option<ClientBudgetWindow>,
+    pub lifetime_used_usd: Decimal,
+    pub lifetime_start: Option<SystemTime>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,19 +77,48 @@ impl ClientBudgetStatus {
     #[must_use]
     pub fn access_at(&self, now: SystemTime) -> ClientBudgetAccess {
         ClientBudgetAccess {
-            window_inactive: [self.daily_window, self.weekly_window]
-                .into_iter()
-                .flatten()
-                .any(|w| w.inactive_at(now)),
-            ..self
-                .limits
-                .access(self.daily_used_usd, self.weekly_used_usd)
+            window_inactive: self.weekly_window.is_some_and(|w| w.inactive_at(now)),
+            weekly_limit_reached: self.limits.weekly_usd != Decimal::ZERO
+                && self.weekly_used_usd >= self.limits.weekly_usd,
+            thirty_day_limit_reached: self.limits.thirty_day_usd != Decimal::ZERO
+                && self.thirty_day_used_usd >= self.limits.thirty_day_usd,
+            lifetime_limit_reached: self.limits.lifetime_usd != Decimal::ZERO
+                && self.lifetime_used_usd >= self.limits.lifetime_usd,
         }
     }
 
     #[must_use]
-    pub fn daily_resets_at(&self) -> Option<SystemTime> {
-        self.daily_window.filter(|w| w.start < w.end).map(|w| w.end)
+    pub fn thirty_day_resets_at(&self) -> Option<SystemTime> {
+        self.thirty_day_window.map(|w| w.end)
+    }
+
+    /// 准入错误和管理端共用恢复时间。必须等所有限制解除，显式窗口到期或累计耗尽不能自动恢复。
+    #[must_use]
+    pub fn resumes_at(&self, now: SystemTime) -> Option<SystemTime> {
+        let access = self.access_at(now);
+        if access.lifetime_limit_reached {
+            return None;
+        }
+        let mut resume = None;
+        if access.weekly_limit_reached {
+            let window = self.weekly_window?;
+            if window.explicit {
+                return None;
+            }
+            resume = Some(window.end);
+        }
+        if access.thirty_day_limit_reached {
+            resume = resume.max(Some(self.thirty_day_resets_at()?));
+        }
+        if let Some(w) = self.weekly_window {
+            if now < w.start {
+                resume = resume.max(Some(w.start));
+            }
+            if w.explicit && (now >= w.end || resume.is_some_and(|at| at >= w.end)) {
+                return None;
+            }
+        }
+        resume.filter(|at| *at > now)
     }
 
     #[must_use]

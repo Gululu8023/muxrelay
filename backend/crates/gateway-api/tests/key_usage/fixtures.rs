@@ -31,21 +31,16 @@ pub(super) async fn fixture() -> AdminTestFixture {
         limits: RateLimits::unlimited(),
         budget: ClientBudgetStatus {
             limits: ClientBudgetLimits {
-                daily_usd: "1".parse().unwrap(),
                 weekly_usd: "5".parse().unwrap(),
+                ..Default::default()
             },
-            daily_used_usd: "0.640001".parse().unwrap(),
             weekly_used_usd: "2.35".parse().unwrap(),
-            daily_window: Some(gateway_core::engine::budget::ClientBudgetWindow {
-                start: now.into(),
-                end: (now + Duration::days(1)).into(),
-                explicit: false,
-            }),
             weekly_window: Some(gateway_core::engine::budget::ClientBudgetWindow {
                 start: now.into(),
                 end: (now + Duration::days(7)).into(),
                 explicit: false,
             }),
+            ..Default::default()
         },
         last_used_at: Some(now),
         created_at: now,

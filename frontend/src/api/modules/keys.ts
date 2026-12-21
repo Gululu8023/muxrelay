@@ -4,7 +4,22 @@ import request from '../request'
 
 export type ProviderProfiles = Record<string, Record<string, unknown>>
 export interface KeyAvailability { kind: 'ok' | 'limited' | 'disabled', reasons: string[], resumesAt: string | null }
-export interface ApiKey {
+export interface KeyBudgetLimits {
+  weeklyLimitUsd: string
+  thirtyDayLimitUsd: string
+  lifetimeLimitUsd: string
+}
+export interface KeyBudget extends KeyBudgetLimits {
+  weeklyUsedUsd: string
+  weeklyWindowExplicit: boolean
+  weeklyResetsAt: string | null
+  thirtyDayUsedUsd: string
+  thirtyDayResetsAt: string | null
+  lifetimeUsedUsd: string
+  lifetimeStartedAt: string | null
+}
+export type BudgetPeriod = 'weekly' | 'thirtyDay' | 'lifetime' | 'all'
+export interface ApiKey extends KeyBudget {
   availability: KeyAvailability
   id: string
   name: string
@@ -16,14 +31,6 @@ export interface ApiKey {
   providerRequestProfileOverrides: ProviderProfiles
   maxConcurrency: number
   requestsPerMinute: number
-  dailyLimitUsd: string
-  weeklyLimitUsd: string
-  dailyUsedUsd: string
-  weeklyUsedUsd: string
-  dailyWindowExplicit: boolean
-  weeklyWindowExplicit: boolean
-  dailyResetsAt: string | null
-  weeklyResetsAt: string | null
   liveConcurrency: number | null
   today: {
     requests: number
@@ -44,17 +51,14 @@ export interface KeyPage {
   total: number
   asOf: string
 }
-export interface KeyWrite {
+export interface KeyWrite extends KeyBudgetLimits {
   name: string
   label: string | null
   groupIds: string[]
   maxConcurrency: number
   requestsPerMinute: number
-  dailyLimitUsd: string
-  weeklyLimitUsd: string
 }
 export type KeyAction = 'enable' | 'disable' | 'delete' | 'reset-budget'
-export type BudgetPeriod = 'daily' | 'weekly' | 'all'
 export interface KeyBatchChanges extends Partial<Omit<KeyWrite, 'name' | 'label'>> {
   enabled?: boolean
   providerRequestProfileOverrides?: Record<string, Record<string, unknown> | null>
@@ -81,7 +85,7 @@ export function createApiKey(data: KeyWrite & { customKey?: string, providerRequ
 export function updateApiKey(data: KeyWrite & { id: string, expectedUpdatedAt: string, providerRequestProfileOverrides: Record<string, Record<string, unknown> | null> }, options: RequestOptions = {}) {
   return request<{ id: string }>({ url: '/api/admin/client-keys/update', method: 'POST', data, ...options })
 }
-export function mutateApiKey(action: KeyAction, id: string, options: RequestOptions = {}, period: BudgetPeriod = 'all') {
+export function mutateApiKey(action: KeyAction, id: string, options: RequestOptions = {}, period: BudgetPeriod = 'weekly') {
   return request<{ id: string }>({
     url: `/api/admin/client-keys/${action}`, method: 'POST',
     data: action === 'reset-budget' ? { id, period } : { id }, ...options,
@@ -104,7 +108,7 @@ export interface KeyModelRow {
   peakRequests: number
 }
 export interface KeyStatistics {
-  budget: Pick<ApiKey, 'dailyLimitUsd' | 'weeklyLimitUsd' | 'dailyUsedUsd' | 'weeklyUsedUsd' | 'dailyResetsAt' | 'weeklyResetsAt' | 'dailyWindowExplicit' | 'weeklyWindowExplicit'>
+  budget: KeyBudget
   dates: string[]
   asOf: number
   totals: KeyUsageTotals

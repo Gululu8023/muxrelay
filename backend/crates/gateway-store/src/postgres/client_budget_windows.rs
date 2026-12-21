@@ -78,11 +78,11 @@ pub(super) async fn set(
         "starts_at": command.window.map(|window| window.starts_at),
         "ends_at": command.window.map(|window| window.ends_at), "owner": serde_json::Value::Null,
     });
-    // 只创建未开启的账本，不因窗口管理顺带开启另一个原生周期
+    // 起止相等表示原生窗口尚未开启
     sqlx::query(
         "insert into client_api_key_budget_windows
-        (client_api_key_id,daily_start,daily_end,weekly_start,weekly_end)
-        values ($1,now(),now(),now(),now()) on conflict do nothing",
+        (client_api_key_id,weekly_start,weekly_end,lifetime_start)
+        select id,now(),now(),created_at from client_api_keys where id=$1 on conflict do nothing",
     )
     .bind(command.id.as_str())
     .execute(&mut *tx)

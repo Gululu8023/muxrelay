@@ -262,7 +262,10 @@ impl ClientKeyService for DefaultClientKeyService {
         context: &MutationContext,
         command: UpdateClientKeyBudgetLimits,
     ) -> Result<ClientApiKeyId, AdminError> {
-        if command.daily_limit_usd.is_none() && command.weekly_limit_usd.is_none() {
+        if command.weekly_limit_usd.is_none()
+            && command.thirty_day_limit_usd.is_none()
+            && command.lifetime_limit_usd.is_none()
+        {
             return Err(AdminError::invalid("至少指定一个预算上限"));
         }
         let id = command.id.clone();

@@ -190,7 +190,7 @@ class Opener:
             "name": ["Team, one", "Team two"][self.created - 1],
             "customKey": ["old-key-one", "old-key-two"][self.created - 1],
             "label": None, "groupIds": [], "maxConcurrency": 0, "requestsPerMinute": 0,
-            "dailyLimitUsd": "0", "weeklyLimitUsd": "0", "providerRequestProfileOverrides": {},
+            "weeklyLimitUsd": "0", "providerRequestProfileOverrides": {},
         }
         failure = os.environ.get("MOCK_FAILURE")
         if failure and self.created == int(os.environ.get("MOCK_FAILURE_AT", "2")):

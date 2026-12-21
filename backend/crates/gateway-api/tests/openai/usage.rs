@@ -35,21 +35,24 @@ async fn fixture() -> (AdminTestFixture, Router) {
     let now = Utc::now();
     key.budget = ClientBudgetStatus {
         limits: ClientBudgetLimits {
-            daily_usd: "1".parse().unwrap(),
             weekly_usd: "5".parse().unwrap(),
+            thirty_day_usd: "100".parse().unwrap(),
+            lifetime_usd: "500".parse().unwrap(),
         },
-        daily_used_usd: "0.6400000001".parse().unwrap(),
-        weekly_used_usd: "2.35".parse().unwrap(),
-        daily_window: Some(gateway_core::engine::budget::ClientBudgetWindow {
-            start: now.into(),
-            end: (now + Duration::days(1)).into(),
-            explicit: false,
-        }),
+        weekly_used_usd: "2.3500000001".parse().unwrap(),
         weekly_window: Some(gateway_core::engine::budget::ClientBudgetWindow {
             start: now.into(),
             end: (now + Duration::days(7)).into(),
             explicit: false,
         }),
+        thirty_day_used_usd: "20".parse().unwrap(),
+        thirty_day_window: Some(gateway_core::engine::budget::ClientBudgetWindow {
+            start: now.into(),
+            end: (now + Duration::hours(720)).into(),
+            explicit: false,
+        }),
+        lifetime_used_usd: "123.4".parse().unwrap(),
+        lifetime_start: Some(now.into()),
     };
     *fixture.client_key.lock().unwrap() = Some(key);
     let app = super::api_router_with_admin_and_client(fixture.services.clone(), KEY, "key-42");
@@ -79,12 +82,13 @@ async fn usage_returns_current_key_budget_without_exposing_private_data_or_writi
         body,
         json!({
             "unit": "USD",
-            "daily": {
-                "total": "1", "used": "0.6400000001", "remaining": "0.3599999999",
-                "resetsAt": before.budget.daily_resets_at().map(chrono::DateTime::<Utc>::from),
+            "thirtyDay": {
+                "total": "100", "used": "20", "remaining": "80",
+                "resetsAt": before.budget.thirty_day_resets_at().map(chrono::DateTime::<Utc>::from),
             },
+            "lifetime": {"total": "500", "used": "123.4", "remaining": "376.6", "resetsAt": null},
             "weekly": {
-                "total": "5", "used": "2.35", "remaining": "2.65",
+                "total": "5", "used": "2.3500000001", "remaining": "2.6499999999",
                 "resetsAt": before.budget.weekly_resets_at().map(chrono::DateTime::<Utc>::from),
             },
         })
@@ -100,13 +104,12 @@ async fn usage_remains_readable_when_exhausted_and_never_returns_negative_remain
     {
         let mut key = fixture.client_key.lock().unwrap();
         let budget = &mut key.as_mut().unwrap().budget;
-        budget.daily_used_usd = "1".parse().unwrap();
         budget.weekly_used_usd = "5.75".parse().unwrap();
     }
     let response = query(&app, "/v1/usage", Some(&format!("Bearer {KEY}"))).await;
     assert_eq!(response.status(), StatusCode::OK);
     let body = response_json(response).await;
-    assert_eq!(body["daily"]["remaining"], "0");
+    assert!(body.get("daily").is_none());
     assert_eq!(body["weekly"]["remaining"], "0");
     assert_eq!(body["weekly"]["used"], "5.75");
 }
@@ -114,28 +117,26 @@ async fn usage_remains_readable_when_exhausted_and_never_returns_negative_remain
 #[tokio::test]
 async fn usage_distinguishes_unlimited_and_unused_windows_from_exhausted_budgets() {
     let (fixture, app) = fixture().await;
-    for (daily, weekly) in [("0", "0"), ("1", "0"), ("0", "5")] {
+    for weekly in ["0", "5"] {
         fixture.client_key.lock().unwrap().as_mut().unwrap().budget = ClientBudgetStatus {
             limits: ClientBudgetLimits {
-                daily_usd: daily.parse().unwrap(),
                 weekly_usd: weekly.parse().unwrap(),
+                ..Default::default()
             },
             ..Default::default()
         };
         let response = query(&app, "/v1/usage", Some(&format!("Bearer {KEY}"))).await;
         assert_eq!(response.status(), StatusCode::OK);
         let body = response_json(response).await;
-        for (period, limit) in [("daily", daily), ("weekly", weekly)] {
-            assert_eq!(
-                body[period],
-                json!({
-                    "total": (limit != "0").then_some(limit),
-                    "used": "0",
-                    "remaining": (limit != "0").then_some(limit),
-                    "resetsAt": null,
-                })
-            );
-        }
+        assert_eq!(
+            body["weekly"],
+            json!({
+                "total": (weekly != "0").then_some(weekly),
+                "used": "0",
+                "remaining": (weekly != "0").then_some(weekly),
+                "resetsAt": null,
+            })
+        );
     }
 }
 

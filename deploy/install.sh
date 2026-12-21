@@ -339,7 +339,7 @@ try:
         # 与管理端新建表单一致：全部账号、无额外限流/预算、无客户端身份覆盖。
         status, body = post("/api/admin/client-keys/create", {
             "name": row["name"], "customKey": row["key"], "label": None, "groupIds": [],
-            "maxConcurrency": 0, "requestsPerMinute": 0, "dailyLimitUsd": "0", "weeklyLimitUsd": "0",
+            "maxConcurrency": 0, "requestsPerMinute": 0, "weeklyLimitUsd": "0",
             "providerRequestProfileOverrides": {},
         })
         if status == 201 and body.get("code") == 200:

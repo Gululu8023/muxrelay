@@ -89,8 +89,9 @@ async fn usage_response(
     };
     Json(json!({
         "unit": "USD",
-        "daily": window(budget.limits.daily_usd, budget.daily_used_usd, budget.daily_resets_at()),
         "weekly": window(budget.limits.weekly_usd, budget.weekly_used_usd, budget.weekly_resets_at()),
+        "thirtyDay": window(budget.limits.thirty_day_usd, budget.thirty_day_used_usd, budget.thirty_day_resets_at()),
+        "lifetime": window(budget.limits.lifetime_usd, budget.lifetime_used_usd, None),
     }))
     .into_response()
 }

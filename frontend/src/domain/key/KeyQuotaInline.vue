@@ -2,10 +2,10 @@
 import { computed } from 'vue'
 import { keyBudgetWindows } from './budgetWindows'
 import { UPopover, UProgress, UUnlimited } from '@/ui'
-import type { ApiKey } from '@/api/modules/keys'
-import { formatDate, formatUsd, t } from '@/i18n'
+import type { KeyBudget } from '@/api/modules/keys'
+import { formatUsd, t } from '@/i18n'
 
-const props = defineProps<{ keyItem: Pick<ApiKey, 'dailyUsedUsd' | 'dailyLimitUsd' | 'dailyResetsAt' | 'dailyWindowExplicit' | 'weeklyWindowExplicit' | 'weeklyUsedUsd' | 'weeklyLimitUsd' | 'weeklyResetsAt'> }>()
+const props = defineProps<{ keyItem: KeyBudget }>()
 const items = computed(() => keyBudgetWindows(props.keyItem))
 </script>
 <template>
@@ -22,7 +22,7 @@ const items = computed(() => keyBudgetWindows(props.keyItem))
     <ul class="kq__tip"><li v-for="item in items" :key="item.label">
       <b>{{ item.label }}</b><span class="mono">{{ t('common.v937683da32') }} {{ formatUsd(item.used, 'exact') }}<template v-if="item.percent !== null"> · {{ item.percent }}%</template></span>
       <span class="faint mono"><template v-if="item.percent !== null">{{ t('console.key.v8e7ddbeee3') }} {{ formatUsd(item.limit, 'exact') }} {{ t('console.key.v8d43c77514') }} {{ formatUsd(item.remaining, 'exact') }}</template><template v-else>{{ t('console.key.v8e7ddbeee3') }} <UUnlimited :size="14" /></template></span>
-      <span class="faint">{{ item.reset ? t(item.explicit ? 'console.key.quotaDetails.windowExpires' : 'console.key.resetsAt', { at: formatDate(item.reset) }) : t('console.key.windowNotOpened') }}</span>
+      <span class="faint">{{ item.timing }}</span>
     </li></ul>
   </UPopover></div>
 </template>
@@ -30,7 +30,6 @@ const items = computed(() => keyBudgetWindows(props.keyItem))
 /* 悬停触发器默认按内容收缩，撑满单元格后进度条才能用上剩余宽度 */
 .kq-wrap { width: 100%; }
 .kq-wrap :deep(.u-pop-trigger) { display: flex; width: 100%; }
-/* 行用 display: contents 共享父级列：标签（日 / 7 日）与金额按内容自适应并上下对齐，其余宽度全给进度条 */
 .kq { display: grid; grid-template-columns: max-content max-content minmax(80px, 1fr); align-items: center; gap: 6px 8px; width: 100%; font-size: var(--text-xs); padding: 8px 0; }
 .kq__w { display: contents; }
 .kq__l { color: var(--text-3); }

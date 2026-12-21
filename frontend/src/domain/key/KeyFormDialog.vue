@@ -23,7 +23,7 @@ import { t } from '@/i18n'
 const props = defineProps<{ open: boolean, keyItem: ApiKey | null }>()
 const emit = defineEmits<{ close: [], saved: [] }>()
 const toast = useToast()
-const name = ref(''), label = ref(''), custom = ref(''), daily = ref(''), weekly = ref(''), conc = ref(''), rpm = ref('')
+const name = ref(''), label = ref(''), custom = ref(''), weekly = ref(''), thirtyDay = ref(''), lifetime = ref(''), conc = ref(''), rpm = ref('')
 const scope = ref('all'), groupIds = ref<string[]>([]), profiles = ref<ProviderProfiles>({})
 const advanced = ref(false), section = ref('basic')
 const baseline = ref<ApiKey | null>(null), latest = ref<ApiKey | null>(null)
@@ -33,7 +33,9 @@ function clone<T>(value: T): T { return JSON.parse(JSON.stringify(value)) as T }
 function fill(item: ApiKey | null, values = item ? savedConfig(item) : null) {
   baseline.value = item
   name.value = values?.name ?? ''; label.value = values?.label ?? ''; custom.value = ''
-  daily.value = values?.dailyLimitUsd ?? ''; weekly.value = values?.weeklyLimitUsd ?? ''
+  weekly.value = values?.weeklyLimitUsd ?? ''
+  thirtyDay.value = values?.thirtyDayLimitUsd ?? ''
+  lifetime.value = values?.lifetimeLimitUsd ?? ''
   conc.value = String(values?.maxConcurrency ?? ''); rpm.value = String(values?.requestsPerMinute ?? '')
   groupIds.value = values?.groupIds ?? []; scope.value = groupIds.value.length ? 'groups' : 'all'
   profiles.value = values ? profileOverrides(values.configuration) : {}
@@ -102,13 +104,16 @@ function keyValues(): KeyWrite {
   return {
     name: name.value.trim(), label: label.value.trim() || null, groupIds: scope.value === 'all' ? [] : [...groupIds.value],
     maxConcurrency: Number(conc.value || '0'), requestsPerMinute: Number(rpm.value || '0'),
-    dailyLimitUsd: daily.value.trim() || '0', weeklyLimitUsd: weekly.value.trim() || '0',
+    weeklyLimitUsd: weekly.value.trim() || '0',
+    thirtyDayLimitUsd: thirtyDay.value.trim() || '0',
+    lifetimeLimitUsd: lifetime.value.trim() || '0',
   }
 }
-function configuration({ name, label, groupIds, maxConcurrency, requestsPerMinute, dailyLimitUsd, weeklyLimitUsd }: KeyWrite, source: ProviderProfiles) {
+function configuration({ name, label, groupIds, maxConcurrency, requestsPerMinute, weeklyLimitUsd, thirtyDayLimitUsd, lifetimeLimitUsd }: KeyWrite, source: ProviderProfiles) {
   return {
     name: name.trim(), label: label?.trim() || null, groupIds: [...groupIds].sort(), maxConcurrency, requestsPerMinute,
-    dailyLimitUsd: amount(dailyLimitUsd), weeklyLimitUsd: amount(weeklyLimitUsd), configuration: identities(source),
+    weeklyLimitUsd: amount(weeklyLimitUsd), thirtyDayLimitUsd: amount(thirtyDayLimitUsd),
+    lifetimeLimitUsd: amount(lifetimeLimitUsd), configuration: identities(source),
   }
 }
 function savedConfig(item: ApiKey) {
@@ -147,11 +152,11 @@ function compareItem([field]: string[], value: unknown) {
 function format(path: string[], value: unknown) {
   const field = path[0]!
   if (field === 'groupIds' && Array.isArray(value) && !value.length) return t('console.key.allAccounts')
-  if (['dailyLimitUsd', 'weeklyLimitUsd', 'maxConcurrency', 'requestsPerMinute'].includes(field) && String(value) === '0') return t('console.unlimited')
+  if (['weeklyLimitUsd', 'thirtyDayLimitUsd', 'lifetimeLimitUsd', 'maxConcurrency', 'requestsPerMinute'].includes(field) && String(value) === '0') return t('console.unlimited')
   if (path.at(-1) === 'mode' && value === 'inherit') return t('console.key.bulk.inherit')
   if (['name', 'label'].includes(field) && typeof value === 'string') return value
 }
-const compareLabels = computed(() => ({ name: t('console.guard.ruleFields.name'), label: t('console.key.label'), groupIds: t('console.key.scope'), dailyLimitUsd: t('console.key.daily'), weeklyLimitUsd: t('console.key.weekly'), maxConcurrency: t('console.key.concurrency'), requestsPerMinute: 'RPM' }))
+const compareLabels = computed(() => ({ name: t('console.guard.ruleFields.name'), label: t('console.key.label'), groupIds: t('console.key.scope'), weeklyLimitUsd: t('console.key.weekly'), thirtyDayLimitUsd: t('console.key.thirtyDay'), lifetimeLimitUsd: t('console.key.lifetime'), maxConcurrency: t('console.key.concurrency'), requestsPerMinute: 'RPM' }))
 const conflictView = computed(() => (conflict.value || unknown.value) && !!props.keyItem)
 async function checkLatest() {
   if (!props.keyItem || checking.value) return
@@ -184,7 +189,7 @@ function invalid(message: string, tab: string) { error.value = t(message); secti
 function validate() {
   if (!name.value.trim()) return invalid('console.key.nameRequired', 'basic')
   if (custom.value && !/^[\x21-\x7E]+$/.test(custom.value)) return invalid('console.key.customInvalid', 'basic')
-  if ([daily.value, weekly.value].some(value => value.trim() && !/^\d{1,10}(\.\d{1,10})?$/.test(value.trim()))) return invalid('console.key.amountInvalid', 'limits')
+  if ([weekly.value, thirtyDay.value, lifetime.value].some(value => value.trim() && !/^\d{1,10}(\.\d{1,10})?$/.test(value.trim()))) return invalid('console.key.amountInvalid', 'limits')
   if ([conc.value, rpm.value].some(value => value.trim() && (!/^\d+$/.test(value.trim()) || !Number.isSafeInteger(Number(value))))) return invalid('console.key.integerInvalid', 'limits')
   if (scope.value === 'groups' && !groupIds.value.length) return invalid('console.key.groupsRequired', 'scope')
   if (['openai', 'anthropic'].some(provider => seed(provider) && !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(seed(provider)))) return invalid('console.key.seedInvalid', 'advanced')
@@ -254,9 +259,9 @@ const identity = computed({get:() => Object.values(profiles.value).some(profile 
 }})
 // 一个种子输入只在用户修改时显式应用到两平台；读取时不合并或覆盖已有不同种子。
 const sharedSeed=computed({get:()=>seed('openai')===seed('anthropic')?seed('openai'):'',set:value=>{setSeed('openai',value);setSeed('anthropic',value)}})
-const f=reactive({name,label,custom,scope,groups:groupIds,daily,weekly,conc,rpm,identity,seed:sharedSeed})
+const f=reactive({name,label,custom,scope,groups:groupIds,weekly,thirtyDay,lifetime,conc,rpm,identity,seed:sharedSeed})
 const title=computed(()=>t(createdSecret.value?'console.key.created':props.keyItem?'console.key.edit':'console.key.create'))
-const errors=computed(()=>({name:error.value&&!name.value.trim()?error.value:undefined,custom:undefined,scope:undefined,daily:undefined,weekly:undefined,conc:undefined,rpm:undefined,seed:undefined}))
+const errors=computed(()=>({name:error.value&&!name.value.trim()?error.value:undefined,custom:undefined,scope:undefined,weekly:undefined,thirtyDay:undefined,lifetime:undefined,conc:undefined,rpm:undefined,seed:undefined}))
 const done=close
 function genSeed(){sharedSeed.value=crypto.randomUUID()}
 </script>
@@ -292,9 +297,12 @@ function genSeed(){sharedSeed.value=crypto.randomUUID()}
       </UFormSection>
 
       <UFormSection :title="t('console.key.limits')" :note="t('console.key.v42a1debee2')">
-        <UFormGrid>
-          <UField :label="t('console.key.daily')" :error="errors.daily" :hint="t('console.key.dailyHint')"><UInput v-model="f.daily" unit="USD" unlimited-hint :aria-label="t('console.key.daily')" mono /></UField>
+        <UFormGrid :columns="3">
           <UField :label="t('console.key.weekly')" :error="errors.weekly" :hint="t('console.key.weeklyHint')"><UInput v-model="f.weekly" unit="USD" unlimited-hint :aria-label="t('console.key.weekly')" mono /></UField>
+          <UField :label="t('console.key.thirtyDay')" :error="errors.thirtyDay" :hint="t('console.key.thirtyDayHint')"><UInput v-model="f.thirtyDay" unit="USD" unlimited-hint :aria-label="t('console.key.thirtyDay')" mono /></UField>
+          <UField :label="t('console.key.lifetime')" :error="errors.lifetime" :hint="t('console.key.lifetimeHint')"><UInput v-model="f.lifetime" unit="USD" unlimited-hint :aria-label="t('console.key.lifetime')" mono /></UField>
+        </UFormGrid>
+        <UFormGrid>
           <UField :label="t('common.v99442dfcd4')" :error="errors.conc"><UInput v-model="f.conc" unlimited-hint :aria-label="t('common.v99442dfcd4')" mono /></UField>
           <UField :label="t('console.key.vce0aa13f13')" :error="errors.rpm"><UInput v-model="f.rpm" unlimited-hint :aria-label="t('console.key.vc10809a15b')" mono /></UField>
         </UFormGrid>

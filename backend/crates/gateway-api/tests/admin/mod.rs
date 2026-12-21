@@ -1158,7 +1158,6 @@ impl ClientKeyStore for MemoryClientKeyStore {
         command: gateway_admin::model::client_keys::ResetClientKeyBudget,
         _: &MutationContext,
     ) -> AdminStoreResult<()> {
-        use gateway_admin::model::client_keys::ClientKeyBudgetPeriod;
         let mut record = self.0.lock().unwrap();
         let record = record
             .as_mut()
@@ -1166,17 +1165,16 @@ impl ClientKeyStore for MemoryClientKeyStore {
             .ok_or_else(|| {
                 AdminStoreError::new(AdminStoreErrorKind::NotFound, "client key", "missing key")
             })?;
-        if matches!(
-            command.period,
-            ClientKeyBudgetPeriod::Daily | ClientKeyBudgetPeriod::All
-        ) {
-            record.budget.daily_used_usd = gateway_core::metering::Decimal::ZERO;
+        use gateway_admin::model::client_keys::ClientKeyBudgetPeriod as Period;
+        use gateway_core::metering::Decimal;
+        if matches!(command.period, Period::Weekly | Period::All) {
+            record.budget.weekly_used_usd = Decimal::ZERO;
         }
-        if matches!(
-            command.period,
-            ClientKeyBudgetPeriod::Weekly | ClientKeyBudgetPeriod::All
-        ) {
-            record.budget.weekly_used_usd = gateway_core::metering::Decimal::ZERO;
+        if matches!(command.period, Period::ThirtyDay | Period::All) {
+            record.budget.thirty_day_used_usd = Decimal::ZERO;
+        }
+        if matches!(command.period, Period::Lifetime | Period::All) {
+            record.budget.lifetime_used_usd = Decimal::ZERO;
         }
         Ok(())
     }

@@ -206,8 +206,9 @@ async fn client_key_names_are_checked_atomically_on_create_and_rename() {
         label: None,
         group_ids: Vec::new(),
         limits: RateLimits::unlimited(),
-        daily_limit_usd: None,
         weekly_limit_usd: None,
+        thirty_day_limit_usd: None,
+        lifetime_limit_usd: None,
     };
     let (first, second) = tokio::join!(
         store.create_client_key(create("key_name_first", "Production"), &context),
@@ -805,8 +806,9 @@ async fn key_profile_override_roundtrips_and_explicit_clear_restores_inheritance
             label: None,
             group_ids: vec![],
             limits: RateLimits::unlimited(),
-            daily_limit_usd: None,
             weekly_limit_usd: None,
+            thirty_day_limit_usd: None,
+            lifetime_limit_usd: None,
             request_profile_override_updates: override_value
                 .map(|profile| BTreeMap::from([(openai.clone(), profile)]))
                 .unwrap_or_default(),

@@ -97,23 +97,28 @@ fn fields(entity: &str) -> (&'static str, &'static [(&'static str, &'static str)
                 ("enabled", "enabled"),
                 ("max_concurrency", "max_concurrency"),
                 ("requests_per_minute", "requests_per_minute"),
-                ("daily_limit_usd", "daily_limit_usd::text"),
                 ("weekly_limit_usd", "weekly_limit_usd::text"),
+                ("thirty_day_limit_usd", "thirty_day_limit_usd::text"),
+                ("lifetime_limit_usd", "lifetime_limit_usd::text"),
                 (
-                    "daily_start",
-                    "(select daily_start from client_api_key_budget_windows where client_api_key_id = client_api_keys.id)",
+                    "thirty_day_start",
+                    "(select thirty_day_start from client_api_key_budget_windows where client_api_key_id = client_api_keys.id)",
                 ),
                 (
-                    "daily_end",
-                    "(select daily_end from client_api_key_budget_windows where client_api_key_id = client_api_keys.id)",
+                    "thirty_day_end",
+                    "(select thirty_day_end from client_api_key_budget_windows where client_api_key_id = client_api_keys.id)",
                 ),
                 (
-                    "daily_used_usd",
-                    "(select daily_used_usd::text from client_api_key_budget_windows where client_api_key_id = client_api_keys.id)",
+                    "thirty_day_used_usd",
+                    "(select thirty_day_used_usd::text from client_api_key_budget_windows where client_api_key_id = client_api_keys.id)",
                 ),
                 (
-                    "daily_explicit",
-                    "(select daily_explicit from client_api_key_budget_windows where client_api_key_id = client_api_keys.id)",
+                    "lifetime_start",
+                    "(select lifetime_start from client_api_key_budget_windows where client_api_key_id = client_api_keys.id)",
+                ),
+                (
+                    "lifetime_used_usd",
+                    "(select lifetime_used_usd::text from client_api_key_budget_windows where client_api_key_id = client_api_keys.id)",
                 ),
                 (
                     "weekly_start",

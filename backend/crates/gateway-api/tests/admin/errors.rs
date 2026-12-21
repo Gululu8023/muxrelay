@@ -184,9 +184,14 @@ async fn client_key_validation_should_identify_the_invalid_field_without_echoing
             "自定义 API Key 仅支持英文字母、数字和英文符号",
         ),
         (
-            "dailyLimitUsd",
+            "thirtyDayLimitUsd",
             json!("-1"),
-            "每日美元限额须非负，整数和小数各最多 10 位",
+            "30 日美元限额须非负，整数和小数各最多 10 位",
+        ),
+        (
+            "lifetimeLimitUsd",
+            json!("10000000000"),
+            "累计美元限额须非负，整数和小数各最多 10 位",
         ),
         (
             "weeklyLimitUsd",

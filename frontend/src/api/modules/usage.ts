@@ -272,7 +272,12 @@ export interface UsageAdmissionContext {
   observedAt: string
   keyQueueWaitMs: number
   gatewayPreparationMs: number | null
-  budget: { daily: UsageBudgetWindowContext, weekly: UsageBudgetWindowContext } | null
+  budget: {
+    daily?: UsageBudgetWindowContext
+    weekly: UsageBudgetWindowContext
+    thirtyDay?: UsageBudgetWindowContext
+    lifetime?: UsageBudgetWindowContext
+  } | null
 }
 
 export interface UsageAttemptContext {

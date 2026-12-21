@@ -30,7 +30,8 @@ async fn business_backup_restores_core_state_and_usage_without_request_history()
         seed(&database.pool, id, hour + TimeDelta::minutes(5), &[]).await;
     }
     sqlx::raw_sql("insert into client_api_keys(id,name,key,weekly_limit_usd,created_at,updated_at) values('restore_key','restore key','sk_backup_test',9.5,now(),now());
-        insert into client_api_key_budget_windows values('restore_key',now(),now()+interval '1 day',now(),now()+interval '7 days',2.5,9.5);
+        insert into client_api_key_budget_windows (client_api_key_id,weekly_start,weekly_end,weekly_used_usd,thirty_day_start,thirty_day_end,thirty_day_used_usd,lifetime_start,lifetime_used_usd)
+        values('restore_key',now(),now()+interval '7 days',9.5,now(),now()+interval '720 hours',12,now(),28);
         insert into client_api_key_charge_events(request_id,client_api_key_id,amount_usd,completed_at) values('native_a','restore_key',2.5,now());
         update runtime_settings set usage_retention_days=3;
         update model_requests set cost_source='provider_reported',cost_amount=0.5,cost_currency='USD';
@@ -133,12 +134,12 @@ async fn business_backup_restores_core_state_and_usage_without_request_history()
         let retained: (i64,i64,i64) = sqlx::query_as("select (select count(*) from model_requests),(select count(*) from request_analytics_facts),(select count(*) from client_api_key_charge_events)")
             .fetch_one(&database.pool).await.unwrap();
         assert_eq!(retained, (0, 0, 0));
-        let budget: (String,String) = sqlx::query_as("select daily_used_usd::text,weekly_used_usd::text from client_api_key_budget_windows where client_api_key_id='restore_key'")
+        let budget: String = sqlx::query_scalar("select weekly_used_usd::text from client_api_key_budget_windows where client_api_key_id='restore_key'")
             .fetch_one(&database.pool).await.unwrap();
-        assert_eq!(
-            budget,
-            ("2.5000000000".to_owned(), "9.5000000000".to_owned())
-        );
+        assert_eq!(budget, "9.5000000000");
+        let saved = super::client_budgets::status(&database, "restore_key").await;
+        assert_eq!(saved.thirty_day_used_usd.canonical(), "12");
+        assert_eq!(saved.lifetime_used_usd.canonical(), "28");
         let keys =
             PgAdminClientKeyStore::new(database.pool.clone(), super::observability_query_budget());
         let ledger = PgClientBudgetStore::new(database.pool.clone());

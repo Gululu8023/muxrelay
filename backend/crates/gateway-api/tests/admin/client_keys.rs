@@ -13,7 +13,7 @@ use super::{AdminTestFixture, AdminTestState};
 #[test]
 fn reset_budget_requires_an_explicit_supported_period_and_valid_key() {
     use gateway_api::admin::client_keys::ResetClientKeyBudgetRequest;
-    for period in ["daily", "weekly", "all"] {
+    for period in ["weekly", "thirtyDay", "lifetime", "all"] {
         let command = serde_json::from_value::<ResetClientKeyBudgetRequest>(
             json!({"id":"key_reset", "period":period}),
         )
@@ -24,6 +24,7 @@ fn reset_budget_requires_an_explicit_supported_period_and_valid_key() {
     }
     for payload in [
         json!({"id":"key_reset"}),
+        json!({"id":"key_reset", "period":"daily"}),
         json!({"id":"key_reset", "period":"monthly"}),
         json!({"id":"key_reset", "period":"all", "amount":0}),
     ] {
@@ -84,7 +85,6 @@ async fn budget_reset_allows_admin_but_rejects_key_sessions_without_changing_usa
         .await
         .unwrap()
         .record;
-    record.budget.daily_used_usd = "1.25".parse().unwrap();
     record.budget.weekly_used_usd = "4.5".parse().unwrap();
     *fixture.client_key.lock().unwrap() = Some(record);
     let app = crate::openai::api_router_with_admin(fixture.services.clone());
@@ -106,13 +106,13 @@ async fn budget_reset_allows_admin_but_rejects_key_sessions_without_changing_usa
         .unwrap()
         .to_owned();
     for (cookie, expected, used) in [
-        (key_cookie.as_str(), StatusCode::FORBIDDEN, "1.25"),
+        (key_cookie.as_str(), StatusCode::FORBIDDEN, "4.5"),
         ("muxrelay_session=valid-admin", StatusCode::OK, "0"),
     ] {
         let mut request = json_request(
             Method::POST,
             "/api/admin/client-keys/reset-budget",
-            json!({"id":"key-42", "period":"daily"}),
+            json!({"id":"key-42", "period":"weekly"}),
         );
         request
             .headers_mut()
@@ -126,8 +126,7 @@ async fn budget_reset_allows_admin_but_rejects_key_sessions_without_changing_usa
             );
         }
         let key = fixture.client_key.lock().unwrap().clone().unwrap();
-        assert_eq!(key.budget.daily_used_usd.canonical(), used);
-        assert_eq!(key.budget.weekly_used_usd.canonical(), "4.5");
+        assert_eq!(key.budget.weekly_used_usd.canonical(), used);
     }
 }
 
@@ -199,15 +198,20 @@ fn custom_client_key_is_optional_and_only_rejects_untransportable_values() {
 #[test]
 fn budget_inputs_preserve_decimal_precision_and_omitted_updates() {
     let payload = json!({"name": "budget", "groupIds": [], "maxConcurrency": 3,
-        "requestsPerMinute": 0, "dailyLimitUsd": "0.1234567891", "weeklyLimitUsd": "15"});
+        "requestsPerMinute": 0, "weeklyLimitUsd": "0.1234567891",
+        "thirtyDayLimitUsd": "0.9876543211", "lifetimeLimitUsd": "1234.5"});
     let command = serde_json::from_value::<CreateClientKeyRequest>(payload.clone())
         .unwrap()
         .into_command()
         .unwrap();
-    assert_eq!(command.budget.daily_usd.canonical(), "0.1234567891");
-    assert_eq!(command.budget.weekly_usd.canonical(), "15");
+    assert_eq!(command.budget.weekly_usd.canonical(), "0.1234567891");
+    assert_eq!(command.budget.thirty_day_usd.canonical(), "0.9876543211");
+    assert_eq!(command.budget.lifetime_usd.canonical(), "1234.5");
     assert_eq!(command.limits.max_concurrency, 3);
-    for field in ["dailyLimitUsd", "weeklyLimitUsd"] {
+    let mut retired = payload.clone();
+    retired["dailyLimitUsd"] = json!("1");
+    assert!(serde_json::from_value::<CreateClientKeyRequest>(retired).is_err());
+    for field in ["weeklyLimitUsd", "thirtyDayLimitUsd", "lifetimeLimitUsd"] {
         for invalid in ["-1", "NaN", "1e3", "10000000000", "0.00000000001", ""] {
             let mut payload = payload.clone();
             payload[field] = json!(invalid);
@@ -224,13 +228,17 @@ fn budget_inputs_preserve_decimal_precision_and_omitted_updates() {
     let mut update = payload;
     update["id"] = json!("key_budget");
     update["expectedUpdatedAt"] = json!("2026-01-01T00:00:00Z");
-    update.as_object_mut().unwrap().remove("dailyLimitUsd");
+    update.as_object_mut().unwrap().remove("weeklyLimitUsd");
+    let omitted = serde_json::from_value::<UpdateClientKeyRequest>(update.clone())
+        .unwrap()
+        .into_command()
+        .unwrap();
+    assert_eq!(omitted.weekly_limit_usd, None);
     update["weeklyLimitUsd"] = json!("0");
     let command = serde_json::from_value::<UpdateClientKeyRequest>(update)
         .unwrap()
         .into_command()
         .unwrap();
-    assert_eq!(command.daily_limit_usd, None);
     assert_eq!(
         command.weekly_limit_usd,
         Some(gateway_core::metering::Decimal::ZERO)
@@ -471,9 +479,9 @@ fn client_key_responses_should_keep_shape_and_redact_creation_debug() {
     assert_eq!(list["items"][0]["routingScope"], "all");
     assert_eq!(list["items"][0]["maxConcurrency"], 2);
     assert_eq!(list["items"][0]["requestsPerMinute"], 60);
-    assert_eq!(list["items"][0]["dailyLimitUsd"], "0");
+    assert!(list["items"][0].get("dailyLimitUsd").is_none());
     assert_eq!(list["items"][0]["weeklyLimitUsd"], "0");
-    assert_eq!(list["items"][0]["dailyUsedUsd"], "0");
+    assert_eq!(list["items"][0]["weeklyUsedUsd"], "0");
     assert_eq!(
         DateTime::parse_from_rfc3339(
             list["items"][0]["lastUsedAt"]

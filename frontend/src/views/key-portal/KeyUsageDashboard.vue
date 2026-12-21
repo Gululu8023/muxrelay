@@ -152,7 +152,7 @@ function cost(record: KeyUsageRecord | KeyUsageRecordSummary, exact = false) { r
           <span class="kp__win-label">{{ budget.label }}</span>
           <div class="kp__amount mono">{{ formatUsd(budget.used) }}<span class="kp__of"> / <UUnlimited v-if="budget.percent === null" :size="14" /><template v-else>{{ formatUsd(budget.limit, /[1-9]/.test(budget.limit.split('.')[1] ?? '') ? undefined : 0) }}</template></span></div>
           <UProgress :value="budget.percent" auto />
-          <span class="kp__win-foot">{{ budget.percent === null ? t('console.portal.unlimitedBudget') : t('console.portal.remainingBudget', { amount: formatUsd(budget.remaining) }) }} · {{ budget.reset ? t(budget.explicit ? 'console.key.quotaDetails.windowExpires' : 'console.key.resetsAt', { at: formatDate(budget.reset) }) : t('console.key.windowNotOpened') }}</span>
+          <span class="kp__win-foot">{{ budget.percent === null ? t('console.portal.unlimitedBudget') : t('console.portal.remainingBudget', { amount: formatUsd(budget.remaining) }) }} · {{ budget.timing }}</span>
         </div></div>
           <dl class="kp__limits"><div><dt>{{ t('console.key.liveConcurrency') }}</dt><dd class="mono"><UValue :value="overview?.key.liveConcurrency" /> / <UUnlimited v-if="overview?.key.maxConcurrency === 0" :size="13" /><UValue v-else :value="overview?.key.maxConcurrency" /></dd></div><div><dt>{{ t('console.portal.rpm') }}</dt><dd class="mono"><UUnlimited v-if="overview?.key.requestsPerMinute === 0" :size="13" /><template v-else><UValue :value="overview?.key.requestsPerMinute" /> RPM</template></dd></div></dl>
         </div>

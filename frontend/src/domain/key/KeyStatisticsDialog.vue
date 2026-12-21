@@ -106,7 +106,7 @@ const limits = computed(() => data.value ? keyBudgetWindows(data.value.budget) :
           <div v-for="item in limits" :key="item.label" class="ks__limit">
             <div class="ks__lrow"><span>{{ item.label }}</span><span class="mono"><b>{{ formatUsd(item.used) }}</b><span class="faint"> / </span><template v-if="item.percent !== null">{{ formatUsd(item.limit) }}</template><UUnlimited v-else :size="13" /></span></div>
             <UProgress v-if="item.percent !== null" :value="item.percent" auto />
-            <span class="faint ks__reset"><template v-if="item.percent !== null">{{ item.percent }}% · </template>{{ item.reset ? t(item.explicit ? 'console.key.quotaDetails.windowExpires' : 'console.key.resetsAt', { at: formatDate(item.reset) }) : t('console.key.windowNotOpened') }}</span>
+            <span class="faint ks__reset"><template v-if="item.percent !== null">{{ item.percent }}% · </template>{{ item.timing }}</span>
           </div>
         </section>
       </div>

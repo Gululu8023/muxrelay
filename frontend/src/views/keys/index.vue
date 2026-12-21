@@ -85,19 +85,22 @@ const allColumns = computed<TableColumn[]>(() => [
 const { columns, options: columnOptions, toggle: toggleColumn, reset: resetColumns } = useColumnVisibility('keys', () => allColumns.value, ['name', 'prefix', 'status', 'groups', 'quota', 'limits', 'today', 'lastUsedAt', 'actions'], ['name'])
 const form = ref<{ open: boolean, key: ApiKey | null }>({ open: false, key: null })
 const using = ref<ApiKey | null>(null)
-const statistics = ref<ApiKey | null>(null), batch = ref<ApiKey[] | null>(null), resetPeriod = ref<BudgetPeriod>('daily')
+const statistics = ref<ApiKey | null>(null), batch = ref<ApiKey[] | null>(null)
 const menu = (): MenuItem[] => [
   { key: 'statistics', label: t('console.key.statistics.open'), icon: ChartColumn },
   { key: 'reset-budget', label: t('console.key.reset'), icon: RotateCcw },
   { key: 'delete', label: t('console.delete'), icon: Trash2, danger: true, divider: true },
 ]
 const pending = ref<{ action: KeyAction, items: ApiKey[] } | null>(null)
+const resetPeriod = ref<BudgetPeriod>('weekly')
+const resetOptions = computed(() => (['weekly', 'thirtyDay', 'lifetime', 'all'] as const)
+  .map(value => ({ value, label: t(value === 'all' ? 'console.all' : 'console.key.' + value + 'Short') })))
 const busy = ref(false), stopped = ref(false)
 type Outcome = { id: string, label: string, state: 'pending' | 'success' | 'failed' | 'skipped' | 'unknown', message?: string, active?: boolean }
 const outcomes = ref<Outcome[]>([])
 const controller = new AbortController()
 onScopeDispose(() => controller.abort())
-function requestAction(action: KeyAction, items: ApiKey[]) { if (!busy.value) { pending.value = { action, items }; outcomes.value = []; resetPeriod.value = 'daily' } }
+function requestAction(action: KeyAction, items: ApiKey[]) { if (!busy.value) { pending.value = { action, items }; outcomes.value = []; resetPeriod.value = 'weekly' } }
 function closeAction() { if (!busy.value) { pending.value = null; outcomes.value = [] } }
 // 确认与结果在同一弹窗：删除与重置置顶警告（重置文案随范围变化），启用与停用的说明放描述；摘要按当前状态分布。
 const actionWarning = computed(() => pending.value?.action === 'delete' ? t('console.key.actionHint.delete') : pending.value?.action === 'reset-budget' ? t('console.key.resetHints.' + resetPeriod.value) : '')
@@ -112,6 +115,7 @@ function batchSaved(ids: string[]) { for (const id of ids) selection.value.delet
 async function confirm() {
   if (!pending.value || busy.value) return
   const { action, items } = pending.value
+  const period = resetPeriod.value
   busy.value = true; stopped.value = false
   outcomes.value = items.map(item => ({ id: item.id, label: item.name, state: 'pending' }))
   for (const [index, item] of items.entries()) {
@@ -120,7 +124,7 @@ async function confirm() {
     // 正在提交的项在结果列表中显示为处理中，其余等待项显示为等待中。
     result.active = true
     try {
-      await mutateApiKey(action, item.id, { signal: controller.signal, silent: true }, resetPeriod.value)
+      await mutateApiKey(action, item.id, { signal: controller.signal, silent: true }, period)
       result.state = 'success'; selection.value.delete(item.id)
     } catch (cause) {
       const rejected = cause instanceof ApiError && cause.status && cause.status >= 400 && cause.status < 500 && cause.status !== 408
@@ -194,7 +198,7 @@ function saved() { if (form.value.key) selection.value.delete(form.value.key.id)
             <template #meta="{ item }"><span v-if="!item.key.enabled" class="faint">{{ t('console.disabled') }}</span><GroupSwatches v-if="item.key.groups.length" :groups="item.key.groups" labeled /><span v-else>{{ t('console.key.allAccounts') }}</span></template>
           </BatchSummary>
           <UField v-if="pending?.action === 'reset-budget'" :label="t('console.key.resetScope')">
-            <USegmented v-model="resetPeriod" class="keys__period" :options="(['daily', 'weekly', 'all'] as const).map(value => ({ value, label: t(value === 'all' ? 'console.all' : 'console.key.' + value) }))" :aria-label="t('console.key.resetScope')" />
+            <USegmented v-model="resetPeriod" :options="resetOptions" :aria-label="t('console.key.resetScope')" />
           </UField>
         </template>
         <BatchResults v-else :items="outcomes" />
@@ -202,7 +206,7 @@ function saved() { if (form.value.key) selection.value.delete(form.value.key.id)
       <template #footer>
         <UButton v-if="busy" :disabled="stopped" @click="stopped = true">{{ t('console.key.stop') }}</UButton>
         <UButton v-else @click="closeAction">{{ t(outcomes.length ? 'console.close' : 'console.cancel') }}</UButton>
-        <UButton v-if="!outcomes.length" :variant="pending?.action === 'delete' ? 'danger' : 'primary'" @click="confirm">{{ t('console.key.action.' + (pending?.action ?? 'delete')) }}</UButton>
+        <UButton v-if="!outcomes.length" :variant="pending?.action === 'delete' || pending?.action === 'reset-budget' ? 'danger' : 'primary'" @click="confirm">{{ t('console.key.action.' + (pending?.action ?? 'delete')) }}</UButton>
       </template>
     </UDialog>
   </div>
@@ -219,8 +223,6 @@ function saved() { if (form.value.key) selection.value.delete(form.value.key.id)
 .key-icon { flex: none; color: var(--text-3); }
 .key-name { overflow: hidden; text-overflow: ellipsis; }
 .keys__batch { display: grid; gap: var(--space-4); }
-.keys__period { display: flex; width: 100%; }
-.keys__period :deep(.u-seg__item) { flex: 1; justify-content: center; }
 .keys__state { display: grid; gap: 2px; min-width: 0; }
 .keys__recover { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-xs); color: var(--text-2); }
 </style>

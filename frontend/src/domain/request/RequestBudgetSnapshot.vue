@@ -1,21 +1,30 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import type { UsageAdmissionContext } from '@/api/modules/usage'
 import { formatDate, formatUsd, t } from '@/i18n'
 
-defineProps<{ admission: UsageAdmissionContext | null | undefined }>()
-const windows = ['daily', 'weekly'] as const
+const props = defineProps<{ admission: UsageAdmissionContext | null | undefined }>()
+// 只显示请求当时保存的窗口，缺失的历史限额不能用当前设置补齐。
+const windows = computed(() => {
+  const budget = props.admission?.budget
+  if (!budget) return []
+  return (['daily', 'weekly', 'thirtyDay', 'lifetime'] as const).flatMap(period => {
+    const window = budget[period]
+    return window ? [[period, window] as const] : []
+  })
+})
 </script>
 
 <template>
   <div v-if="admission?.budget" class="rb">
     <p class="faint">{{ t('console.requests.history.budgetHint') }}</p>
     <div class="rb__row"><span>{{ t('console.requests.history.observedAt') }}</span><span class="mono">{{ formatDate(admission.observedAt) }}</span></div>
-    <section v-for="window in windows" :key="window" class="rb__window">
-      <b>{{ t('console.requests.history.' + window) }}</b>
-      <div class="rb__row"><span>{{ t('console.requests.history.usedUsd') }}</span><span class="mono" :title="admission.budget[window].usedUsd == null ? t('console.requests.history.notRecorded') : undefined">{{ admission.budget[window].usedUsd == null ? '—' : formatUsd(admission.budget[window].usedUsd, 'exact') }}</span></div>
-      <div class="rb__row"><span>{{ t('console.requests.history.limitUsd') }}</span><span class="mono">{{ admission.budget[window].limitUsd === '0' ? t('console.unlimited') : formatUsd(admission.budget[window].limitUsd, 'exact') }}</span></div>
-      <div class="rb__row"><span>{{ t('console.requests.history.windowStart') }}</span><span class="mono">{{ admission.budget[window].windowStart == null ? '—' : formatDate(admission.budget[window].windowStart) }}</span></div>
-      <div class="rb__row"><span>{{ t('console.requests.history.windowEnd') }}</span><span class="mono">{{ admission.budget[window].windowEnd == null ? '—' : formatDate(admission.budget[window].windowEnd) }}</span></div>
+    <section v-for="[period, window] in windows" :key="period" class="rb__window">
+      <b>{{ t('console.requests.history.' + period) }}</b>
+      <div class="rb__row"><span>{{ t('console.requests.history.usedUsd') }}</span><span class="mono" :title="window.usedUsd == null ? t('console.requests.history.notRecorded') : undefined">{{ window.usedUsd == null ? '—' : formatUsd(window.usedUsd, 'exact') }}</span></div>
+      <div class="rb__row"><span>{{ t('console.requests.history.limitUsd') }}</span><span class="mono">{{ window.limitUsd === '0' ? t('console.unlimited') : formatUsd(window.limitUsd, 'exact') }}</span></div>
+      <div class="rb__row"><span>{{ t('console.requests.history.windowStart') }}</span><span class="mono">{{ window.windowStart == null ? '—' : formatDate(window.windowStart) }}</span></div>
+      <div class="rb__row"><span>{{ t('console.requests.history.windowEnd') }}</span><span class="mono">{{ period === 'lifetime' ? t('console.key.neverResets') : window.windowEnd == null ? '—' : formatDate(window.windowEnd) }}</span></div>
     </section>
   </div>
   <p v-else class="faint">{{ t('console.requests.history.notRecorded') }}</p>

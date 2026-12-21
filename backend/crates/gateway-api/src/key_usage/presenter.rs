@@ -81,18 +81,8 @@ struct KeyView {
     provider_kinds: Vec<String>,
     max_concurrency: u64,
     requests_per_minute: u64,
-    daily_limit_usd: String,
-    daily_used_usd: String,
-    // 显式窗口在结束时停止准入，不能把这个边界解释为自动续期。
-    daily_window_explicit: bool,
-    daily_resets_at: Option<DateTime<Utc>>,
-    daily_resets_at_display: Option<String>,
-    weekly_limit_usd: String,
-    weekly_used_usd: String,
-    // 显式窗口在结束时停止准入，不能把这个边界解释为自动续期。
-    weekly_window_explicit: bool,
-    weekly_resets_at: Option<DateTime<Utc>>,
-    weekly_resets_at_display: Option<String>,
+    #[serde(flatten)]
+    budget: crate::admin::client_keys::ClientBudgetView,
 }
 
 #[derive(Serialize)]
@@ -214,28 +204,7 @@ pub(super) fn overview(value: KeyUsageOverview, time: crate::time::TimePresenter
                 .collect(),
             max_concurrency: key.limits.max_concurrency,
             requests_per_minute: key.limits.requests_per_minute,
-            daily_limit_usd: key.budget.limits.daily_usd.canonical(),
-            daily_used_usd: key.budget.daily_used_usd.canonical(),
-            daily_resets_at_display: key
-                .budget
-                .daily_resets_at()
-                .map(|value| time.datetime(&value.into())),
-            daily_window_explicit: key
-                .budget
-                .daily_window
-                .is_some_and(|window| window.explicit),
-            daily_resets_at: key.budget.daily_resets_at().map(DateTime::from),
-            weekly_limit_usd: key.budget.limits.weekly_usd.canonical(),
-            weekly_used_usd: key.budget.weekly_used_usd.canonical(),
-            weekly_resets_at_display: key
-                .budget
-                .weekly_resets_at()
-                .map(|value| time.datetime(&value.into())),
-            weekly_window_explicit: key
-                .budget
-                .weekly_window
-                .is_some_and(|window| window.explicit),
-            weekly_resets_at: key.budget.weekly_resets_at().map(DateTime::from),
+            budget: (key.budget, time).into(),
         },
         summary: metrics(
             &value.overview.requests,

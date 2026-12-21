@@ -57,8 +57,8 @@ async fn slow_settlement_does_not_block_receipt_or_concurrent_admission() {
         return;
     };
     let direct = PgClientBudgetStore::new(database.pool.clone());
-    for (key, daily) in [("allowed", "10"), ("exhausted", "1")] {
-        seed(&database, key, daily, "0").await;
+    for (key, weekly) in [("allowed", "10"), ("exhausted", "1")] {
+        seed(&database, key, weekly).await;
         direct.admit(key_id(key)).await.unwrap();
     }
     // 控制连接独立于数据面连接池，保证测试只阻塞结算所需行锁
@@ -91,7 +91,10 @@ async fn slow_settlement_does_not_block_receipt_or_concurrent_admission() {
         result.expect("admission must not wait for settlement row locks");
     }
     let error = store.admit(key_id("exhausted")).await.unwrap_err();
-    assert_eq!(error.client_error_code(), Some("key_daily_budget_exceeded"));
+    assert_eq!(
+        error.client_error_code(),
+        Some("key_weekly_budget_exceeded")
+    );
     let before: i64 = sqlx::query_scalar("select count(*) from client_api_key_charge_events")
         .fetch_one(&database.pool)
         .await
@@ -104,14 +107,14 @@ async fn slow_settlement_does_not_block_receipt_or_concurrent_admission() {
     assert_eq!(
         status(&database, "allowed")
             .await
-            .daily_used_usd
+            .weekly_used_usd
             .canonical(),
         "1.25"
     );
     assert_eq!(
         status(&database, "exhausted")
             .await
-            .daily_used_usd
+            .weekly_used_usd
             .canonical(),
         "1.25"
     );
@@ -124,7 +127,13 @@ async fn pending_cost_respects_committed_ids_and_manual_reset_boundaries() {
     let Some(database) = TestDatabase::create("budget_buffer_reset").await else {
         return;
     };
-    seed(&database, "key", "2", "0").await;
+    seed(&database, "key", "2").await;
+    sqlx::query(
+        "update client_api_keys set thirty_day_limit_usd=2, lifetime_limit_usd=2 where id='key'",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
     let direct = PgClientBudgetStore::new(database.pool.clone());
     let (store, writer) = buffered(database.pool.clone());
     store.admit(key_id("key")).await.unwrap();
@@ -137,15 +146,45 @@ async fn pending_cost_respects_committed_ids_and_manual_reset_boundaries() {
         .settle(charge("key", "before-reset", "3"))
         .await
         .unwrap();
+    let admin =
+        PgAdminClientKeyStore::new(database.pool.clone(), super::observability_query_budget());
+    // 同一笔待结算费用同时触及三个上限，单独重置不能解除其他限制。
+    let exhausted = store.admit(key_id("key")).await.unwrap_err();
     assert_eq!(
-        store
-            .admit(key_id("key"))
-            .await
-            .unwrap_err()
-            .client_error_code(),
-        Some("key_daily_budget_exceeded")
+        exhausted.client_error_code(),
+        Some("key_lifetime_budget_exceeded")
     );
-    PgAdminClientKeyStore::new(database.pool.clone(), super::observability_query_budget())
+    assert!(exhausted.retry_after().is_none());
+    for (period, code) in [
+        (
+            ClientKeyBudgetPeriod::Lifetime,
+            "key_thirty_day_budget_exceeded",
+        ),
+        (
+            ClientKeyBudgetPeriod::ThirtyDay,
+            "key_weekly_budget_exceeded",
+        ),
+    ] {
+        admin
+            .reset_client_key_budget(
+                ResetClientKeyBudget {
+                    id: key_id("key"),
+                    period,
+                },
+                &context(),
+            )
+            .await
+            .unwrap();
+        let error = store.admit(key_id("key")).await.unwrap_err();
+        assert_eq!(error.client_error_code(), Some(code));
+        let wait = error.retry_after().unwrap();
+        if period == ClientKeyBudgetPeriod::Lifetime {
+            assert!(wait > Duration::from_secs(29 * 86400));
+        } else {
+            assert!(wait <= Duration::from_secs(7 * 86400));
+        }
+    }
+    admin
         .reset_client_key_budget(
             ResetClientKeyBudget {
                 id: key_id("key"),
@@ -166,17 +205,13 @@ async fn pending_cost_respects_committed_ids_and_manual_reset_boundaries() {
             .await
             .unwrap_err()
             .client_error_code(),
-        Some("key_daily_budget_exceeded")
+        Some("key_lifetime_budget_exceeded")
     );
     drain(&writer).await;
-    assert_eq!(
-        status(&database, "key").await.daily_used_usd.canonical(),
-        "2.5"
-    );
-    assert_eq!(
-        status(&database, "key").await.weekly_used_usd.canonical(),
-        "2.5"
-    );
+    let settled = status(&database, "key").await;
+    assert_eq!(settled.weekly_used_usd.canonical(), "2.5");
+    assert_eq!(settled.thirty_day_used_usd.canonical(), "2.5");
+    assert_eq!(settled.lifetime_used_usd.canonical(), "2.5");
     database.close().await;
 }
 
@@ -185,7 +220,7 @@ async fn failed_write_retains_cost_and_retries_without_another_request() {
     let Some(database) = TestDatabase::create("budget_buffer_retry").await else {
         return;
     };
-    seed(&database, "key", "1", "0").await;
+    seed(&database, "key", "1").await;
     let (store, writer) = buffered(database.pool.clone());
     store.admit(key_id("key")).await.unwrap();
     sqlx::raw_sql(
@@ -210,7 +245,7 @@ async fn failed_write_retains_cost_and_retries_without_another_request() {
     for result in futures::future::join_all((0..4).map(|_| store.admit(key_id("key")))).await {
         assert_eq!(
             result.unwrap_err().client_error_code(),
-            Some("key_daily_budget_exceeded")
+            Some("key_weekly_budget_exceeded")
         );
     }
     let attempts: i64 = sqlx::query_scalar("select last_value from write_attempts")
@@ -224,7 +259,7 @@ async fn failed_write_retains_cost_and_retries_without_another_request() {
         .unwrap();
     assert_eq!(rows, 0, "the entire batch rolls back");
     assert_eq!(
-        status(&database, "key").await.daily_used_usd.canonical(),
+        status(&database, "key").await.weekly_used_usd.canonical(),
         "0"
     );
     sqlx::query("drop trigger reject_budget_update on client_api_key_budget_windows")
@@ -238,7 +273,7 @@ async fn failed_write_retains_cost_and_retries_without_another_request() {
     worker_context.cancellation().cancel();
     task.await.unwrap().unwrap();
     assert_eq!(
-        status(&database, "key").await.daily_used_usd.canonical(),
+        status(&database, "key").await.weekly_used_usd.canonical(),
         "1.25"
     );
     database.close().await;
@@ -249,7 +284,7 @@ async fn cancelled_writer_requeues_inflight_cost_for_shutdown_drain() {
     let Some(database) = TestDatabase::create("budget_buffer_cancel").await else {
         return;
     };
-    seed(&database, "key", "0", "0").await;
+    seed(&database, "key", "0").await;
     let name = format!("budget_cancel_{}", uuid::Uuid::new_v4().simple());
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(2)
@@ -290,7 +325,7 @@ async fn cancelled_writer_requeues_inflight_cost_for_shutdown_drain() {
     blocker.commit().await.unwrap();
     drain(&writer).await;
     assert_eq!(
-        status(&database, "key").await.daily_used_usd.canonical(),
+        status(&database, "key").await.weekly_used_usd.canonical(),
         "0.75"
     );
     pool.close().await;
@@ -303,7 +338,7 @@ async fn full_queue_rejects_new_admission_but_keeps_already_completed_costs() {
         return;
     };
     for key in ["key", "other"] {
-        seed(&database, key, "0", "0").await;
+        seed(&database, key, "0").await;
     }
     let (store, writer) = BufferedClientBudgetStore::with_capacity(
         PgClientBudgetStore::new(database.pool.clone()),
@@ -329,11 +364,11 @@ async fn full_queue_rejects_new_admission_but_keeps_already_completed_costs() {
     );
     drain(&writer).await;
     assert_eq!(
-        status(&database, "key").await.daily_used_usd.canonical(),
+        status(&database, "key").await.weekly_used_usd.canonical(),
         "3"
     );
     assert_eq!(
-        status(&database, "other").await.daily_used_usd.canonical(),
+        status(&database, "other").await.weekly_used_usd.canonical(),
         "0.25"
     );
     database.close().await;
@@ -344,7 +379,7 @@ async fn stalled_budget_read_has_a_total_admission_deadline() {
     let Some(database) = TestDatabase::create("budget_buffer_deadline").await else {
         return;
     };
-    seed(&database, "key", "0", "0").await;
+    seed(&database, "key", "0").await;
     let (store, _writer) = buffered(database.pool.clone());
     let mut blocker = database.pool.begin().await.unwrap();
     sqlx::query("lock table client_api_keys in access exclusive mode")

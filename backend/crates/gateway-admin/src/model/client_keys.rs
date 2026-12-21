@@ -213,8 +213,9 @@ pub struct UpdateClientKey {
     pub label: Option<String>,
     pub group_ids: Vec<AccountGroupId>,
     pub limits: RateLimits,
-    pub daily_limit_usd: Option<gateway_core::metering::Decimal>,
     pub weekly_limit_usd: Option<gateway_core::metering::Decimal>,
+    pub thirty_day_limit_usd: Option<gateway_core::metering::Decimal>,
+    pub lifetime_limit_usd: Option<gateway_core::metering::Decimal>,
 }
 
 /// 对各个密钥独立应用同一份局部设置
@@ -226,8 +227,9 @@ pub struct BatchUpdateClientKeys {
     pub enabled: Option<bool>,
     pub max_concurrency: Option<u64>,
     pub requests_per_minute: Option<u64>,
-    pub daily_limit_usd: Option<gateway_core::metering::Decimal>,
     pub weekly_limit_usd: Option<gateway_core::metering::Decimal>,
+    pub thirty_day_limit_usd: Option<gateway_core::metering::Decimal>,
+    pub lifetime_limit_usd: Option<gateway_core::metering::Decimal>,
     pub request_profile_override_updates: ProviderRequestProfileOverrideUpdates,
     pub installation_seed: Option<uuid::Uuid>,
 }
@@ -239,8 +241,9 @@ impl BatchUpdateClientKeys {
             || self.enabled.is_some()
             || self.max_concurrency.is_some()
             || self.requests_per_minute.is_some()
-            || self.daily_limit_usd.is_some()
             || self.weekly_limit_usd.is_some()
+            || self.thirty_day_limit_usd.is_some()
+            || self.lifetime_limit_usd.is_some()
             || !self.request_profile_override_updates.is_empty()
             || self.installation_seed.is_some()
     }
@@ -256,8 +259,9 @@ pub struct SetClientKeyEnabled {
 /// 管理员选择的金额重置范围
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClientKeyBudgetPeriod {
-    Daily,
     Weekly,
+    ThirtyDay,
+    Lifetime,
     All,
 }
 
@@ -268,10 +272,9 @@ pub struct ResetClientKeyBudget {
     pub period: ClientKeyBudgetPeriod,
 }
 
-/// 显式窗口复用已有日／周金额上限，外部周期的选择归调用方
+/// 显式窗口复用 7 日金额上限，起止时间由调用方指定
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClientKeyBudgetWindowPeriod {
-    Daily,
     Weekly,
 }
 
@@ -279,7 +282,6 @@ impl ClientKeyBudgetWindowPeriod {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Daily => "daily",
             Self::Weekly => "weekly",
         }
     }
@@ -315,8 +317,9 @@ pub struct SetClientKeyBudgetWindow {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateClientKeyBudgetLimits {
     pub id: ClientApiKeyId,
-    pub daily_limit_usd: Option<gateway_core::metering::Decimal>,
     pub weekly_limit_usd: Option<gateway_core::metering::Decimal>,
+    pub thirty_day_limit_usd: Option<gateway_core::metering::Decimal>,
+    pub lifetime_limit_usd: Option<gateway_core::metering::Decimal>,
 }
 
 /// 删除 Client Key
@@ -366,7 +369,7 @@ pub struct ClientKeyAvailability {
 }
 
 impl ClientKeyRecord {
-    /// 与 Core 准入共用预算判定；恢复时间必须同时满足日、周窗口，显式到期不承诺自动恢复。
+    /// 与 Core 准入共用预算判定，显式窗口耗尽或到期后不承诺自动恢复。
     pub fn availability_at(&self, now: std::time::SystemTime) -> ClientKeyAvailability {
         let access = self.budget.access_at(now);
         let kind = if !self.enabled {
@@ -377,49 +380,30 @@ impl ClientKeyRecord {
             ClientKeyAvailabilityKind::Limited
         };
         let mut reasons = Vec::new();
-        let mut resume = None;
-        let mut automatic = self.enabled;
-        for (name, window, reached) in [
-            (
-                "daily",
-                self.budget.daily_window,
-                access.daily_limit_reached,
-            ),
-            (
-                "weekly",
-                self.budget.weekly_window,
-                access.weekly_limit_reached,
-            ),
-        ] {
-            if reached {
-                reasons.push(format!("{name}_limit"));
-                if let Some(w) = window.filter(|w| !w.explicit && w.end > now) {
-                    resume = Some(resume.map_or(w.end, |v: std::time::SystemTime| v.max(w.end)));
-                } else {
-                    automatic = false;
-                }
-            }
-            if let Some(w) = window {
-                if now < w.start {
-                    reasons.push(format!("{name}_not_started"));
-                    resume = Some(resume.map_or(w.start, |v| v.max(w.start)));
-                } else if w.explicit && now >= w.end {
-                    reasons.push(format!("{name}_expired"));
-                    automatic = false;
-                }
-            }
+        if access.weekly_limit_reached {
+            reasons.push("weekly_limit".to_owned());
         }
-        // 另一显式窗口若会在候选恢复时刻前结束，整个 Key 仍然不可调用。
-        if let Some(at) = resume {
-            automatic &= [self.budget.daily_window, self.budget.weekly_window]
-                .into_iter()
-                .flatten()
-                .all(|w| !w.explicit || at < w.end);
+        if access.thirty_day_limit_reached {
+            reasons.push("thirty_day_limit".to_owned());
+        }
+        if access.lifetime_limit_reached {
+            reasons.push("lifetime_limit".to_owned());
+        }
+        if let Some(w) = self.budget.weekly_window {
+            if now < w.start {
+                reasons.push("weekly_not_started".to_owned());
+            } else if w.explicit && now >= w.end {
+                reasons.push("weekly_expired".to_owned());
+            }
         }
         ClientKeyAvailability {
             kind,
             reasons,
-            resumes_at: resume.filter(|_| automatic).map(DateTime::from),
+            resumes_at: self
+                .budget
+                .resumes_at(now)
+                .filter(|_| self.enabled)
+                .map(DateTime::from),
         }
     }
 }

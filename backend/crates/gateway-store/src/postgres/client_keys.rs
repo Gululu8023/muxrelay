@@ -249,8 +249,9 @@ pub struct UpdateClientApiKeyDetails {
     pub group_ids: Vec<String>,
     pub max_concurrency: u64,
     pub requests_per_minute: u64,
-    pub daily_limit_usd: Option<Decimal>,
     pub weekly_limit_usd: Option<Decimal>,
+    pub thirty_day_limit_usd: Option<Decimal>,
+    pub lifetime_limit_usd: Option<Decimal>,
 }
 
 impl UpdateClientApiKeyDetails {
@@ -707,32 +708,35 @@ impl ClientKeyStore for PgAdminClientKeyStore {
         )
         .await
         .map_err(map_error)?;
-        let current: Option<(String, String)> = sqlx::query_as(
-            "select daily_limit_usd::text, weekly_limit_usd::text from client_api_keys where id=$1 for update"
-        ).bind(command.id.as_str()).fetch_optional(&mut *tx).await
-            .map_err(|source| map_error(postgres_unavailable("lock budget limits key", source)))?;
-        let (daily, weekly) = current.ok_or_else(|| {
+        let current = sqlx::query(
+            "select weekly_limit_usd::text, thirty_day_limit_usd::text, lifetime_limit_usd::text
+             from client_api_keys where id=$1 for update",
+        )
+        .bind(command.id.as_str())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|source| map_error(postgres_unavailable("lock budget limits key", source)))?;
+        let row = current.ok_or_else(|| {
             map_error(StoreError::NotFound {
                 source: None,
                 entity: ENTITY,
                 id: command.id.as_str().to_owned(),
             })
         })?;
-        let daily: Decimal = daily.parse().map_err(|source| {
-            map_error(postgres_unavailable("decode daily budget limit", source))
-        })?;
-        let weekly: Decimal = weekly.parse().map_err(|source| {
-            map_error(postgres_unavailable("decode weekly budget limit", source))
-        })?;
         let mut fields = Vec::new();
-        if command.daily_limit_usd.is_some_and(|value| value != daily) {
-            fields.push("daily_limit_usd".to_owned());
-        }
-        if command
-            .weekly_limit_usd
-            .is_some_and(|value| value != weekly)
-        {
-            fields.push("weekly_limit_usd".to_owned());
+        for (field, value) in [
+            ("weekly_limit_usd", command.weekly_limit_usd),
+            ("thirty_day_limit_usd", command.thirty_day_limit_usd),
+            ("lifetime_limit_usd", command.lifetime_limit_usd),
+        ] {
+            if let Some(requested) = value {
+                let current: Decimal = row.get::<String, _>(field).parse().map_err(|source| {
+                    map_error(postgres_unavailable("decode budget limit", source))
+                })?;
+                if requested != current {
+                    fields.push(field.to_owned());
+                }
+            }
         }
         if fields.is_empty() {
             tx.commit().await.map_err(|source| {
@@ -745,13 +749,15 @@ impl ClientKeyStore for PgAdminClientKeyStore {
         }
         sqlx::query(
             "update client_api_keys set
-            daily_limit_usd=coalesce($2::text::numeric, daily_limit_usd),
-            weekly_limit_usd=coalesce($3::text::numeric, weekly_limit_usd), updated_at=now()
+            weekly_limit_usd=coalesce($2::text::numeric, weekly_limit_usd),
+            thirty_day_limit_usd=coalesce($3::text::numeric, thirty_day_limit_usd),
+            lifetime_limit_usd=coalesce($4::text::numeric, lifetime_limit_usd), updated_at=now()
             where id=$1",
         )
         .bind(command.id.as_str())
-        .bind(command.daily_limit_usd.map(|value| value.canonical()))
         .bind(command.weekly_limit_usd.map(|value| value.canonical()))
+        .bind(command.thirty_day_limit_usd.map(|value| value.canonical()))
+        .bind(command.lifetime_limit_usd.map(|value| value.canonical()))
         .execute(&mut *tx)
         .await
         .map_err(|source| map_error(postgres_unavailable("update budget limits", source)))?;
@@ -903,8 +909,9 @@ impl ClientKeyStore for PgAdminClientKeyStore {
                         "enabled",
                         "max_concurrency",
                         "requests_per_minute",
-                        "daily_limit_usd",
                         "weekly_limit_usd",
+                        "thirty_day_limit_usd",
+                        "lifetime_limit_usd",
                         "provider_request_profiles_json",
                     ]
                     .into_iter()
@@ -939,8 +946,9 @@ impl ClientKeyStore for PgAdminClientKeyStore {
                         .collect(),
                     max_concurrency: command.limits.max_concurrency,
                     requests_per_minute: command.limits.requests_per_minute,
-                    daily_limit_usd: command.daily_limit_usd,
                     weekly_limit_usd: command.weekly_limit_usd,
+                    thirty_day_limit_usd: command.thirty_day_limit_usd,
+                    lifetime_limit_usd: command.lifetime_limit_usd,
                 },
                 mutation_audit(
                     context,
@@ -952,8 +960,9 @@ impl ClientKeyStore for PgAdminClientKeyStore {
                         "group_ids",
                         "max_concurrency",
                         "requests_per_minute",
-                        "daily_limit_usd",
                         "weekly_limit_usd",
+                        "thirty_day_limit_usd",
+                        "lifetime_limit_usd",
                         "provider_request_profiles_json",
                     ]
                     .into_iter()
@@ -989,8 +998,12 @@ impl ClientKeyStore for PgAdminClientKeyStore {
                 (command.enabled.is_some(), "enabled"),
                 (command.max_concurrency.is_some(), "max_concurrency"),
                 (command.requests_per_minute.is_some(), "requests_per_minute"),
-                (command.daily_limit_usd.is_some(), "daily_limit_usd"),
                 (command.weekly_limit_usd.is_some(), "weekly_limit_usd"),
+                (
+                    command.thirty_day_limit_usd.is_some(),
+                    "thirty_day_limit_usd",
+                ),
+                (command.lifetime_limit_usd.is_some(), "lifetime_limit_usd"),
                 (
                     !command.request_profile_override_updates.is_empty()
                         || command.installation_seed.is_some(),
@@ -1147,8 +1160,9 @@ pub(crate) async fn insert_client_api_key_in_transaction(
     sqlx::query(
         "insert into client_api_keys (
            id, name, label, key, enabled, max_concurrency, requests_per_minute,
-           last_used_at, created_at, updated_at, daily_limit_usd, weekly_limit_usd, provider_request_profiles_json
-         ) values ($1, $2, $3, $4, true, $5, $6, null, now(), now(), $7::text::numeric, $8::text::numeric, $9::jsonb)",
+           last_used_at, created_at, updated_at, weekly_limit_usd,
+           thirty_day_limit_usd, lifetime_limit_usd, provider_request_profiles_json
+         ) values ($1, $2, $3, $4, true, $5, $6, null, now(), now(), $7::text::numeric, $8::text::numeric, $9::text::numeric, $10::jsonb)",
     )
     .bind(&key.id)
     .bind(key.name.trim())
@@ -1156,8 +1170,9 @@ pub(crate) async fn insert_client_api_key_in_transaction(
     .bind(&key.key)
     .bind(to_i64(key.max_concurrency)?)
     .bind(to_i64(key.requests_per_minute)?)
-    .bind(key.budget.daily_usd.canonical())
     .bind(key.budget.weekly_usd.canonical())
+    .bind(key.budget.thirty_day_usd.canonical())
+    .bind(key.budget.lifetime_usd.canonical())
     .bind(sqlx::types::Json(request_profile_overrides))
     .execute(&mut **transaction)
     .await
@@ -1167,7 +1182,7 @@ pub(crate) async fn insert_client_api_key_in_transaction(
                 && database.constraint() == Some("client_api_keys_key_sha256_idx")
         }) {
             StoreError::Conflict {
-        source: None,
+                source: None,
                 entity: ENTITY,
                 id: key.id.clone(),
                 kind: crate::ConflictKind::InvalidTransition,
@@ -1213,10 +1228,11 @@ pub(crate) async fn update_client_api_key_in_transaction(
         "update client_api_keys
          set name = $2, label = $3, max_concurrency = $4,
              requests_per_minute = $5, updated_at = now(),
-             daily_limit_usd = coalesce($6::text::numeric, daily_limit_usd),
-             weekly_limit_usd = coalesce($7::text::numeric, weekly_limit_usd),
-             provider_request_profiles_json = (provider_request_profiles_json - $8::text[])
-                 || $9::jsonb
+             weekly_limit_usd = coalesce($6::text::numeric, weekly_limit_usd),
+             thirty_day_limit_usd = coalesce($7::text::numeric, thirty_day_limit_usd),
+             lifetime_limit_usd = coalesce($8::text::numeric, lifetime_limit_usd),
+             provider_request_profiles_json = (provider_request_profiles_json - $9::text[])
+                 || $10::jsonb
          where id = $1",
     )
     .bind(&key.id)
@@ -1224,8 +1240,9 @@ pub(crate) async fn update_client_api_key_in_transaction(
     .bind(&key.label)
     .bind(to_i64(key.max_concurrency)?)
     .bind(to_i64(key.requests_per_minute)?)
-    .bind(key.daily_limit_usd.map(|amount| amount.canonical()))
     .bind(key.weekly_limit_usd.map(|amount| amount.canonical()))
+    .bind(key.thirty_day_limit_usd.map(|amount| amount.canonical()))
+    .bind(key.lifetime_limit_usd.map(|amount| amount.canonical()))
     .bind(removed_profiles)
     .bind(sqlx::types::Json(replacement_profiles))
     .execute(&mut **transaction)
@@ -1406,9 +1423,10 @@ async fn update_client_key_chunk(
     let updated = sqlx::query(
         "update client_api_keys set enabled = coalesce($2, enabled),
             max_concurrency = coalesce($3, max_concurrency), requests_per_minute = coalesce($4, requests_per_minute),
-            daily_limit_usd = coalesce($5::text::numeric, daily_limit_usd),
-            weekly_limit_usd = coalesce($6::text::numeric, weekly_limit_usd),
-            provider_request_profiles_json = coalesce($7::jsonb -> id, provider_request_profiles_json),
+            weekly_limit_usd = coalesce($5::text::numeric, weekly_limit_usd),
+            thirty_day_limit_usd = coalesce($6::text::numeric, thirty_day_limit_usd),
+            lifetime_limit_usd = coalesce($7::text::numeric, lifetime_limit_usd),
+            provider_request_profiles_json = coalesce($8::jsonb -> id, provider_request_profiles_json),
             updated_at = now()
          where id = any($1)",
     )
@@ -1416,8 +1434,9 @@ async fn update_client_key_chunk(
     .bind(command.enabled)
     .bind(command.max_concurrency.map(to_i64).transpose()?)
     .bind(command.requests_per_minute.map(to_i64).transpose()?)
-    .bind(command.daily_limit_usd.map(Decimal::canonical))
     .bind(command.weekly_limit_usd.map(Decimal::canonical))
+    .bind(command.thirty_day_limit_usd.map(Decimal::canonical))
+    .bind(command.lifetime_limit_usd.map(Decimal::canonical))
     .bind(Json(profiles_by_id))
     .execute(&mut **transaction)
     .await
@@ -1641,32 +1660,40 @@ fn push_client_key_filter(
             if state == ClientKeyAvailabilityKind::Ok {
                 statement.push("not ");
             }
-            // 与 access_at 相同：未来窗口、显式到期、任一额度耗尽都会阻断；筛选先于分页。
-            statement.push("exists(select 1 from client_api_key_budget_windows w where w.client_api_key_id=k.id and (");
-            for (index, period) in ["daily", "weekly"].iter().enumerate() {
-                if index > 0 {
-                    statement.push(" or ");
-                }
-                statement.push(format!("(w.{period}_start > ")).push_bind(now)
-                    .push(format!(" or (w.{period}_explicit and w.{period}_end <= ")).push_bind(now)
-                    .push(format!(") or (k.{period}_limit_usd > 0 and w.{period}_used_usd >= k.{period}_limit_usd and (w.{period}_explicit or (w.{period}_start < w.{period}_end and w.{period}_end > ")).push_bind(now).push("))))");
-            }
+            // 与 access_at 相同，未开始、显式到期和任一金额耗尽都会阻断。
+            statement.push("exists(select 1 from client_api_key_budget_windows w where w.client_api_key_id = k.id and (w.weekly_start > ")
+                .push_bind(now)
+                .push(" or (w.weekly_explicit and w.weekly_end <= ")
+                .push_bind(now)
+                .push(") or ");
+            push_spending_threshold(statement, now, "1");
             statement.push("))");
         }
     }
     if query.near_limit {
-        // 将尽阈值为任一可见预算窗口的 90%；过期自然窗口按零投影，显式窗口保留实际用量。
-        // numeric 直接比较，不能先把金额转浮点，也不能用自然日请求费用替代预算消耗。
-        statement.push(" and exists (select 1 from client_api_key_budget_windows w where w.client_api_key_id = k.id and (");
-        for (index, period) in ["daily", "weekly"].iter().enumerate() {
-            if index > 0 {
-                statement.push(" or ");
-            }
-            statement.push(format!("(k.{period}_limit_usd > 0 and (w.{period}_explicit or (w.{period}_start < w.{period}_end and w.{period}_end > "))
-                .push_bind(now).push(format!(")) and w.{period}_used_usd >= k.{period}_limit_usd * 0.9)"));
-        }
-        statement.push("))");
+        statement.push(" and exists(select 1 from client_api_key_budget_windows w where w.client_api_key_id = k.id and ");
+        push_spending_threshold(statement, now, "0.9");
+        statement.push(")");
     }
+}
+
+// 筛选和分页使用账本精度，已过期的自动窗口按零投影，累计金额不因时间变化失效。
+fn push_spending_threshold(
+    statement: &mut QueryBuilder<Postgres>,
+    now: DateTime<Utc>,
+    ratio: &'static str,
+) {
+    statement.push("((k.weekly_limit_usd > 0 and w.weekly_used_usd >= k.weekly_limit_usd * ")
+        .push(ratio)
+        .push(" and (w.weekly_explicit or (w.weekly_start < w.weekly_end and w.weekly_end > ")
+        .push_bind(now)
+        .push("))) or (k.thirty_day_limit_usd > 0 and w.thirty_day_used_usd >= k.thirty_day_limit_usd * ")
+        .push(ratio)
+        .push(" and w.thirty_day_end > ")
+        .push_bind(now)
+        .push(") or (k.lifetime_limit_usd > 0 and w.lifetime_used_usd >= k.lifetime_limit_usd * ")
+        .push(ratio)
+        .push("))");
 }
 
 fn push_client_key_search(statement: &mut QueryBuilder<Postgres>, search: Option<&str>) {

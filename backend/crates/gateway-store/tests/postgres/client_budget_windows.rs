@@ -36,7 +36,7 @@ async fn explicit_window_retries_preserve_spending_and_reject_obsolete_operation
     let Some(database) = TestDatabase::create("explicit_retries").await else {
         return;
     };
-    seed(&database, "key", "0", "10").await;
+    seed(&database, "key", "10").await;
     let admin =
         PgAdminClientKeyStore::new(database.pool.clone(), super::observability_query_budget());
     let budgets = PgClientBudgetStore::new(database.pool.clone());
@@ -107,7 +107,7 @@ async fn explicit_expiry_never_rolls_and_late_settlement_uses_completion_time() 
     let Some(database) = TestDatabase::create("explicit_expiry").await else {
         return;
     };
-    seed(&database, "key", "0", "0").await;
+    seed(&database, "key", "0").await;
     let admin =
         PgAdminClientKeyStore::new(database.pool.clone(), super::observability_query_budget());
     let budgets = PgClientBudgetStore::new(database.pool.clone());
@@ -133,6 +133,8 @@ async fn explicit_expiry_never_rolls_and_late_settlement_uses_completion_time() 
     let mut boundary = charge("key", "boundary", "3");
     boundary.completed_at = end.into();
     budgets.settle(boundary).await.unwrap();
+    // 准入被拒和旧费用延迟结算都不得替新周期选择起点。
+    assert!(status(&database, "key").await.thirty_day_window.is_none());
     let before = admin
         .client_key_budget_window(&key_id("key"), ClientKeyBudgetWindowPeriod::Weekly)
         .await
@@ -229,7 +231,7 @@ async fn failed_window_mutation_rolls_back_receipt_and_manual_reset_invalidates_
     let Some(database) = TestDatabase::create("explicit_atomic").await else {
         return;
     };
-    seed(&database, "key", "0", "10").await;
+    seed(&database, "key", "10").await;
     let admin =
         PgAdminClientKeyStore::new(database.pool.clone(), super::observability_query_budget());
     let now = Utc::now();
@@ -295,7 +297,7 @@ async fn explicit_window_admission_counts_pending_cost_once() {
     let Some(database) = TestDatabase::create("explicit_pending").await else {
         return;
     };
-    seed(&database, "key", "0", "4").await;
+    seed(&database, "key", "4").await;
     let admin =
         PgAdminClientKeyStore::new(database.pool.clone(), super::observability_query_budget());
     let direct = PgClientBudgetStore::new(database.pool.clone());

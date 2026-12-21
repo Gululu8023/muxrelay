@@ -205,13 +205,24 @@ async fn classified_capacity_error_without_special_code_returns_retryable_http_s
 
 #[tokio::test]
 async fn key_budget_errors_use_the_official_quota_type_and_preserve_limit_details() {
-    for code in ["key_daily_budget_exceeded", "key_weekly_budget_exceeded"] {
-        let error = GatewayError::new(GatewayErrorKind::BudgetExhausted, "key budget exhausted")
-            .with_client_code(code)
-            .with_retry_after(std::time::Duration::from_millis(1501));
+    for code in [
+        "key_weekly_budget_exceeded",
+        "key_thirty_day_budget_exceeded",
+        "key_lifetime_budget_exceeded",
+    ] {
+        let mut error =
+            GatewayError::new(GatewayErrorKind::BudgetExhausted, "key budget exhausted")
+                .with_client_code(code);
+        if code != "key_lifetime_budget_exceeded" {
+            error = error.with_retry_after(std::time::Duration::from_millis(1501));
+        }
         let response = gateway_error_response(&error);
         assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
-        assert_eq!(response.headers()["retry-after"], "2");
+        if code == "key_lifetime_budget_exceeded" {
+            assert!(!response.headers().contains_key("retry-after"));
+        } else {
+            assert_eq!(response.headers()["retry-after"], "2");
+        }
         let body: serde_json::Value =
             serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
         assert_eq!(body["error"]["code"], code);

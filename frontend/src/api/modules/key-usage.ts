@@ -1,5 +1,5 @@
 import type { RequestOptions } from '../request'
-import type { ApiKey } from './keys'
+import type { ApiKey, KeyBudget } from './keys'
 import type { TokenObservations, UsageCacheWriteDetail } from './usage'
 import request from '../request'
 
@@ -38,7 +38,7 @@ export interface KeyUsageMetrics {
   costUsd: string | null
   costIncomplete: boolean
 }
-export type KeyUsageBudget = Pick<ApiKey, 'availability' | 'liveConcurrency' | 'enabled' | 'name' | 'prefix' | 'providerKinds' | 'maxConcurrency' | 'requestsPerMinute' | 'dailyLimitUsd' | 'dailyUsedUsd' | 'dailyResetsAt' | 'dailyWindowExplicit' | 'weeklyWindowExplicit' | 'weeklyLimitUsd' | 'weeklyUsedUsd' | 'weeklyResetsAt'>
+export type KeyUsageBudget = Pick<ApiKey, 'availability' | 'liveConcurrency' | 'enabled' | 'name' | 'prefix' | 'providerKinds' | 'maxConcurrency' | 'requestsPerMinute'> & KeyBudget
 export type KeyHealthStatus = 'future' | 'no_data' | 'unavailable' | 'unstable' | 'low_sample' | 'stable'
 interface KeyHealthCounts {
   successRequests: number

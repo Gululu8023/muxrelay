@@ -80,7 +80,7 @@ impl ClientBudgetPort for Budget {
             if self.reject {
                 Err(
                     GatewayError::new(GatewayErrorKind::BudgetExhausted, "budget exhausted")
-                        .with_client_code("key_daily_budget_exceeded"),
+                        .with_client_code("key_weekly_budget_exceeded"),
                 )
             } else {
                 Ok(())
@@ -168,7 +168,7 @@ fn budget_rejection_releases_client_concurrency_without_creating_a_charge() {
     ] {
         let result = block_on(service.start(request(&service, transport)));
         assert!(
-            matches!(result, Err(error) if error.client_error_code() == Some("key_daily_budget_exceeded"))
+            matches!(result, Err(error) if error.client_error_code() == Some("key_weekly_budget_exceeded"))
         );
         assert!(!admissions.active.load(Ordering::SeqCst));
         assert!(budget.charges.lock().unwrap().is_empty());
@@ -212,7 +212,7 @@ fn provider_http_endpoint_uses_the_same_admission_and_budget_gate() {
     }));
 
     assert!(
-        matches!(result, Err(error) if error.client_error_code() == Some("key_daily_budget_exceeded"))
+        matches!(result, Err(error) if error.client_error_code() == Some("key_weekly_budget_exceeded"))
     );
     assert!(!admissions.active.load(Ordering::SeqCst));
     assert!(budget.charges.lock().unwrap().is_empty());

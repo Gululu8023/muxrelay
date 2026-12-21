@@ -276,8 +276,9 @@ async fn groups_aggregate_cross_provider_members_and_key_bindings_without_multip
                     .unwrap()
                     .updated_at,
                 request_profile_override_updates: Default::default(),
-                daily_limit_usd: None,
                 weekly_limit_usd: None,
+                thirty_day_limit_usd: None,
+                lifetime_limit_usd: None,
                 id: client_key_id("key_group_one"),
                 name: "key_group_one".to_owned(),
                 label: None,
@@ -308,8 +309,9 @@ async fn groups_aggregate_cross_provider_members_and_key_bindings_without_multip
                     .unwrap()
                     .updated_at,
                 request_profile_override_updates: Default::default(),
-                daily_limit_usd: None,
                 weekly_limit_usd: None,
+                thirty_day_limit_usd: None,
+                lifetime_limit_usd: None,
                 id: client_key_id("key_group_one"),
                 name: "key_group_one".to_owned(),
                 label: None,
