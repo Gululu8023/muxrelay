@@ -490,13 +490,13 @@
       "reconcileCustom": "Custom identity",
       "resetScope": "Reset scope",
       "resetHints": {
+        "daily": "Clear today’s spending. The next reset is still at midnight",
         "weekly": "Clear 7-day usage and end any custom window. The next use starts a new window",
         "thirtyDay": "Clear 30-day usage. The next use starts a new 30-day period",
         "lifetime": "Clear lifetime usage and restore the full lifetime allowance. Other windows and past costs are kept",
         "all": "Clear all usage including lifetime usage, restore all allowances and end any custom window. Historical costs are kept"
       },
       "stop": "Stop remaining operations",
-      "requestCount": "{count} req.",
       "callable": "Callable",
       "thirtyDay": "30-day limit",
       "lifetime": "Lifetime limit",
@@ -506,15 +506,13 @@
       "lifetimeHint": "Usage accumulates until manually reset",
       "neverResets": "No automatic reset",
       "lifetimeSince": "Since {at} · No automatic reset",
+      "daily": "Daily limit",
+      "dailyShort": "Today",
       "weeklyShort": "7d",
       "weekly": "7-day limit",
       "unlimited": "Unlimited",
-      "resetsAt": "Window ends: {at}",
-      "windowNotOpened": "Window has not opened",
-      "todayHint": "Calendar day in the deployment time zone, grouped by request start time and tracked separately from limit windows",
-      "missingCost": "Some charges are unknown. Only known amounts are summed; failed or cancelled requests may incur charges.",
-      "pendingCost": "Requests are still running; their charges may change.",
-      "contributedCost": "Includes imported usage aggregates, which do not provide complete per-request billing coverage.",
+      "resetsAt": "Resets at {at}",
+      "windowNotOpened": "Not started yet",
       "useTitle": "Use key {name}",
       "client": "Client",
       "system": "Operating system",
@@ -544,6 +542,7 @@
       "customHint": "Leave blank to generate automatically, cannot be changed after creation",
       "nameHint": "Required, unique after ignoring case and surrounding whitespace",
       "zeroHint": "Leave blank or use 0 for unlimited, changing limits preserves used amounts",
+      "dailyHint": "Charges count when requests finish. Resets at midnight in the deployment time zone",
       "weeklyHint": "Defaults to 7 calendar days from opening, renewed on first use after expiry, with custom windows using their specified boundaries",
       "concurrencyHint": "Each running request uses one slot. Idle WebSocket connections do not.",
       "scopeHint": "All accounts includes ungrouped and future accounts. Selected groups use the union of enabled group members.",
@@ -711,6 +710,7 @@
         "limitReasons": {
           "thirty_day_limit": "30-day limit reached",
           "lifetime_limit": "Lifetime limit reached",
+          "daily_limit": "Daily limit reached",
           "weekly_limit": "7-day limit reached",
           "weekly_not_started": "7-day window not started",
           "weekly_expired": "7-day window expired"
@@ -720,7 +720,7 @@
         "limits": "Request limits",
         "limitsHint": "Requests above these limits may queue or be rejected",
         "budgetTitle": "Limit usage",
-        "windowExpires": "Window expires at {at} (no automatic renewal)"
+        "windowExpires": "Expires at {at} (no automatic renewal)"
       }
     },
     "copied": "Copied",
@@ -730,6 +730,11 @@
         "tokens": "Token details"
       },
       "rpm": "Requests per minute",
+      "providers": "Available platforms",
+      "available": "Available now",
+      "bindingWindow": "Runs out first: {label}",
+      "lifetimeStarted": "Counting since {at}",
+      "lifetimeNotStarted": "Not started yet",
       "title": "Key portal",
       "configure": "Client configuration",
       "range": "Time range",
@@ -746,7 +751,7 @@
       "timeHint": "Date ranges use the deployment timezone; timestamps use your browser timezone",
       "generatedAt": "Statistics generated at {at}",
       "budget": "Current limit usage",
-      "budgetHint": "Budget usage, counted separately from costs in the selected period",
+      "budgetHint": "Charges count toward limits when requests finish. Trends below use request start times.",
       "limitsTitle": "Limits",
       "usage": "Usage",
       "requests": "Requests",
@@ -941,6 +946,15 @@
       "clientKey": "Client key",
       "startedAt": "Started",
       "downloadCatalog": "Download model catalog",
+      "modelCatalog": {
+        "count": "{count} models",
+        "observedAt": "Updated {time}",
+        "search": "Search models",
+        "empty": "No models yet",
+        "emptyHint": "Refresh to load the models available to this account from upstream",
+        "noMatch": "No matching models",
+        "other": "Other"
+      },
       "subscription": "Subscription",
       "subscriptionExpiresAt": "Subscription expires",
       "subscriptionObservedAt": "Last successful observation: {time}",
@@ -3096,8 +3110,8 @@
         "weekly": "7-day limit",
         "usedUsd": "Usage at the time",
         "limitUsd": "Limit at the time",
-        "windowStart": "Window start",
-        "windowEnd": "Window end"
+        "windowStart": "Period start",
+        "windowEnd": "Period end"
       },
       "phaseCoverage": "Total account selection includes all attempts; the last queue is included in the last selection. Gateway preparation includes the key queue and starts earlier than total duration. These intervals cannot be added together. Unrecorded values show —.",
       "timingGroups": { "gateway": "Gateway", "schedule": "Scheduling", "upstream": "Upstream", "reported": "Upstream-reported" },

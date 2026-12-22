@@ -74,6 +74,119 @@ pub(super) fn context() -> MutationContext {
 }
 
 #[tokio::test]
+async fn upgrade_carries_only_pre_upgrade_weekly_spending_without_starting_a_period() {
+    use super::TEST_MIGRATOR;
+
+    let Some(db) = TestDatabase::empty("budget_upgrade").await else {
+        return;
+    };
+    TEST_MIGRATOR.run_to(6, &db.pool).await.unwrap();
+    sqlx::raw_sql(
+        "insert into client_api_keys (id, name, key, created_at, updated_at)
+         select id, id, 'sk_' || id, now() - interval '10 days', now()
+         from unnest(array['active','idle','reset','expired','restored','rolled','limited']) as keys(id);
+         insert into client_api_key_budget_windows
+             (client_api_key_id, daily_start, daily_end, weekly_start, weekly_end, weekly_used_usd)
+         select id, now(), now(), now() - interval '2 days', now() + interval '5 days', 2.71
+         from client_api_keys;
+         insert into client_api_key_charge_events (request_id, client_api_key_id, amount_usd, completed_at)
+         select 'old_' || id, id, 2.71, now() - interval '1 day' from client_api_keys;
+         update client_api_key_budget_windows set weekly_end = now() - interval '1 hour'
+         where client_api_key_id = 'expired';",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    TEST_MIGRATOR.run_to(7, &db.pool).await.unwrap();
+    // 模拟已部署 0007 后继续使用。升级时刻完成的 0.35 同时存在于两个窗口。
+    sqlx::raw_sql(
+        "update client_api_keys set thirty_day_limit_usd=2 where id='limited';
+         update client_api_key_budget_windows w set
+             weekly_used_usd=3.06, thirty_day_used_usd=0.35, lifetime_used_usd=3.06,
+             thirty_day_start=m.installed_on, thirty_day_end=m.installed_on + interval '720 hours'
+         from _sqlx_migrations m where m.version=7 and w.client_api_key_id in ('active','restored','rolled','limited');
+         insert into client_api_key_charge_events (request_id, client_api_key_id, amount_usd, completed_at)
+         select 'new_' || client_api_key_id, client_api_key_id, 0.35, thirty_day_start
+         from client_api_key_budget_windows where thirty_day_start is not null;
+         update client_api_key_budget_windows set thirty_day_reset_at=now()
+         where client_api_key_id='reset';
+         update client_api_key_budget_windows set charge_history_since=now()
+         where client_api_key_id='restored';
+         delete from client_api_key_charge_events where client_api_key_id='restored';
+         insert into model_requests (id, client_api_key_ref, operation, client_transport,
+             started_at, recovery_lease_expires_at, outcome, completed_at,
+             request_observation_json, execution_context_json)
+         select 'old_rolled', 'rolled', 'responses', 'http_sse', now() - interval '1 day',
+             now(), 'failed', now() - interval '1 day',
+             jsonb_build_object('request', jsonb_build_object('configRevision',1,'protocol','openai',
+                 'endpoint','/v1/responses','compact',false),
+                 'routing',jsonb_build_object('scope','all','groupRefs','[]'::jsonb,'groupNamesSnapshot','[]'::jsonb)),
+             jsonb_build_object('admission',jsonb_build_object('budget',jsonb_build_object(
+                 'weekly',jsonb_build_object('windowStart',weekly_start,'windowEnd',weekly_end))))
+         from client_api_key_budget_windows where client_api_key_id='rolled';
+         update client_api_key_budget_windows set weekly_start=now(), weekly_end=now()+interval '7 days',
+             weekly_used_usd=0 where client_api_key_id='rolled';",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let original_end: DateTime<Utc> = sqlx::query_scalar(
+        "select thirty_day_end from client_api_key_budget_windows where client_api_key_id='active'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    // 第二次启动不能再次叠加。
+    TEST_MIGRATOR.run(&db.pool).await.unwrap();
+    TEST_MIGRATOR.run(&db.pool).await.unwrap();
+    for id in ["active", "restored", "rolled"] {
+        let saved = status(&db, id).await;
+        assert_eq!(saved.thirty_day_used_usd.canonical(), "3.06", "{id}");
+        assert_eq!(saved.thirty_day_resets_at(), Some(original_end.into()));
+        assert_eq!(saved.limits.thirty_day_usd.canonical(), "0");
+        assert_eq!(saved.lifetime_used_usd.canonical(), "3.06");
+    }
+    for id in ["expired", "reset"] {
+        let saved = status(&db, id).await;
+        assert_eq!(saved.thirty_day_used_usd.canonical(), "0");
+        assert!(saved.thirty_day_window.is_none());
+    }
+    let limited = status(&db, "limited").await;
+    assert_eq!(limited.limits.thirty_day_usd.canonical(), "2");
+    assert_eq!(limited.thirty_day_used_usd.canonical(), "3.06");
+    assert!(
+        limited
+            .access_at(SystemTime::now())
+            .thirty_day_limit_reached
+    );
+    let idle = status(&db, "idle").await;
+    assert_eq!(idle.thirty_day_used_usd.canonical(), "2.71");
+    assert_eq!(idle.limits.thirty_day_usd.canonical(), "0");
+    assert!(idle.thirty_day_window.is_none());
+    let store = PgClientBudgetStore::new(db.pool.clone());
+    store.admit(key_id("idle")).await.unwrap();
+    store.settle(charge("idle", "first", "0.35")).await.unwrap();
+    let started = status(&db, "idle").await;
+    assert_eq!(started.thirty_day_used_usd.canonical(), "3.06");
+    assert!(started.thirty_day_resets_at().is_some());
+    // 首期之后按原相位换期，补入的旧费用也随之清零。
+    sqlx::query(
+        "update client_api_key_budget_windows set
+         thirty_day_start=thirty_day_start-interval '721 hours',
+         thirty_day_end=thirty_day_end-interval '721 hours' where client_api_key_id='idle'",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    store.admit(key_id("idle")).await.unwrap();
+    assert_eq!(
+        status(&db, "idle").await.thirty_day_used_usd.canonical(),
+        "0"
+    );
+    db.close().await;
+}
+
+#[tokio::test]
 async fn open_budget_windows_only_write_for_new_charges() {
     let Some(database) = TestDatabase::create("budget_window_writes").await else {
         return;
@@ -107,6 +220,7 @@ async fn open_budget_windows_only_write_for_new_charges() {
         a.unwrap();
         b.unwrap();
         let budget = status(&database, key).await;
+        assert_eq!(budget.daily_used_usd.canonical(), "0.25");
         assert_eq!(budget.weekly_used_usd.canonical(), "0.25");
         assert_eq!(budget.thirty_day_used_usd.canonical(), "0.25");
         assert_eq!(budget.lifetime_used_usd.canonical(), "0.25");
@@ -243,6 +357,96 @@ async fn unopened_future_budget_windows_do_not_report_usage_or_reset_times() {
 }
 
 #[tokio::test]
+async fn daily_budget_uses_completion_midnight_and_keeps_the_manual_reset_boundary() {
+    let Some(database) = TestDatabase::create("budget_daily_boundary").await else {
+        return;
+    };
+    seed(&database, "key", "0").await;
+    sqlx::query("update client_api_keys set created_at=now()-interval '2 days' where id='key'")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    let timezone = gateway_core::time::DeploymentTimeZone::default();
+    let now = Utc::now();
+    let midnight = timezone.day_start(now).unwrap();
+    let tomorrow = timezone.days_after(now, 1).unwrap();
+    let store = PgClientBudgetStore::new(database.pool.clone()).with_timezone(timezone);
+    store.admit(key_id("key")).await.unwrap();
+    // 午夜后尚无新请求准入，读操作应投影为零，跨日结算自行推进日窗口。
+    sqlx::query(
+        "update client_api_key_budget_windows set daily_start=$1, daily_end=$2, daily_used_usd=8
+         where client_api_key_id='key'",
+    )
+    .bind(timezone.days_before(now, 1).unwrap())
+    .bind(midnight)
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        status(&database, "key").await.daily_used_usd.canonical(),
+        "0"
+    );
+    // 模拟跨午夜的请求先结算，前一天完成的请求延迟写入。
+    let mut today = charge("key", "midnight", "1.5");
+    today.completed_at = midnight.into();
+    store.settle(today).await.unwrap();
+    let mut yesterday = charge("key", "late", "2");
+    yesterday.completed_at = (midnight - chrono::Duration::seconds(1)).into();
+    store.settle(yesterday).await.unwrap();
+    let used = status(&database, "key").await;
+    assert_eq!(used.limits.daily_usd.canonical(), "0");
+    assert_eq!(used.daily_used_usd.canonical(), "1.5");
+    assert_eq!(used.daily_resets_at(), Some(tomorrow.into()));
+    assert_eq!(used.lifetime_used_usd.canonical(), "3.5");
+
+    sqlx::query("update client_api_keys set daily_limit_usd=1.5 where id='key'")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    let before = SystemTime::now();
+    let error = store.admit(key_id("key")).await.unwrap_err();
+    assert_eq!(error.client_error_code(), Some("key_daily_budget_exceeded"));
+    let wait = error.retry_after().unwrap();
+    let end = SystemTime::from(tomorrow);
+    assert!(before + wait <= end && SystemTime::now() + wait >= end);
+
+    let admin =
+        PgAdminClientKeyStore::new(database.pool.clone(), super::observability_query_budget());
+    let record = admin.get_client_key(&key_id("key")).await.unwrap().unwrap();
+    let availability = record.availability_at(SystemTime::now());
+    assert_eq!(availability.reasons, ["daily_limit"]);
+    assert_eq!(availability.resumes_at, Some(tomorrow));
+
+    let delayed = charge("key", "before-reset", "0.3");
+    admin
+        .reset_client_key_budget(
+            ResetClientKeyBudget {
+                id: key_id("key"),
+                period: ClientKeyBudgetPeriod::Daily,
+            },
+            &context(),
+        )
+        .await
+        .unwrap();
+    let reset = status(&database, "key").await;
+    assert_eq!(reset.daily_used_usd.canonical(), "0");
+    assert_eq!(reset.weekly_used_usd, used.weekly_used_usd);
+    assert_eq!(reset.thirty_day_window, used.thirty_day_window);
+    assert_eq!(reset.lifetime_used_usd, used.lifetime_used_usd);
+    // 在途请求可以先于下一次准入完成，重置前的费用随后落库也不能重新扣入日额度。
+    store
+        .settle(charge("key", "after-reset", "0.2"))
+        .await
+        .unwrap();
+    store.settle(delayed).await.unwrap();
+    let after = store.admit_observed(key_id("key")).await.unwrap().unwrap();
+    assert_eq!(after.daily_used_usd.canonical(), "0.2");
+    assert_eq!(after.daily_resets_at(), Some(tomorrow.into()));
+    assert_eq!(after.lifetime_used_usd.canonical(), "4");
+    database.close().await;
+}
+
+#[tokio::test]
 async fn manual_reset_clears_selected_windows_and_preserves_policy_and_history() {
     let Some(database) = TestDatabase::create("budget_manual_reset").await else {
         return;
@@ -333,6 +537,7 @@ async fn manual_reset_restarts_selected_windows_only_after_new_usage() {
         } else {
             "1.5"
         };
+        assert_eq!(delayed.daily_used_usd.canonical(), expected);
         assert_eq!(delayed.thirty_day_used_usd.canonical(), expected);
         assert_eq!(delayed.lifetime_used_usd.canonical(), expected);
         assert_eq!(delayed.weekly_used_usd.canonical(), "0");
@@ -351,6 +556,7 @@ async fn manual_reset_restarts_selected_windows_only_after_new_usage() {
         } else {
             "2.2"
         };
+        assert_eq!(after_old.daily_used_usd.canonical(), expected);
         assert_eq!(after_old.thirty_day_used_usd.canonical(), expected);
         assert_eq!(after_old.lifetime_used_usd.canonical(), expected);
         assert_eq!(after_old.weekly_used_usd.canonical(), "0");
@@ -790,6 +996,7 @@ async fn budget_updates_preserve_omitted_limits_and_do_not_clear_usage() {
             max_concurrency: 3,
             requests_per_minute: 0,
         },
+        daily_limit_usd: Some("4".parse().unwrap()),
         weekly_limit_usd: Some("2".parse().unwrap()),
         thirty_day_limit_usd: Some("5".parse().unwrap()),
         lifetime_limit_usd: Some("10".parse().unwrap()),
@@ -808,6 +1015,7 @@ async fn budget_updates_preserve_omitted_limits_and_do_not_clear_usage() {
                     .unwrap()
                     .updated_at,
                 request_profile_override_updates: Default::default(),
+                daily_limit_usd: None,
                 weekly_limit_usd: None,
                 thirty_day_limit_usd: None,
                 lifetime_limit_usd: None,
@@ -818,6 +1026,7 @@ async fn budget_updates_preserve_omitted_limits_and_do_not_clear_usage() {
         .await
         .unwrap();
     let current = status(&database, "key").await;
+    assert_eq!(current.limits.daily_usd.canonical(), "4");
     assert_eq!(current.limits.weekly_usd.canonical(), "2");
     assert_eq!(current.limits.thirty_day_usd.canonical(), "5");
     assert_eq!(current.limits.lifetime_usd.canonical(), "10");

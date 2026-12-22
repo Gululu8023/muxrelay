@@ -19,10 +19,9 @@ use gateway_admin::{
             BatchUpdateClientKeys, ClientKeyListQuery as AdminClientKeyListQuery,
             ClientKeyPage as AdminClientKeyPage, ClientKeyRecord as AdminClientKeyRecord,
             ClientKeySecret as AdminClientKeySecret, ClientKeySort as AdminClientKeySort,
-            ClientKeySortField as AdminClientKeySortField, ClientKeyToday, DeleteClientKey,
-            NewClientKey, ProviderRequestProfileOverrides, ResetClientKeyBudget,
-            SetClientKeyEnabled, SortDirection as AdminSortDirection,
-            UpdateClientKey as AdminUpdateClientKey,
+            ClientKeySortField as AdminClientKeySortField, DeleteClientKey, NewClientKey,
+            ProviderRequestProfileOverrides, ResetClientKeyBudget, SetClientKeyEnabled,
+            SortDirection as AdminSortDirection, UpdateClientKey as AdminUpdateClientKey,
         },
     },
     ports::store::{AdminStoreResult, BatchClientKeyProfileMerger, ClientKeyStore},
@@ -129,7 +128,6 @@ pub struct ClientApiKeyRecord {
     pub max_concurrency: u64,
     pub requests_per_minute: u64,
     pub budget: ClientBudgetStatus,
-    pub today: Option<ClientKeyToday>,
     pub last_used_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -249,6 +247,7 @@ pub struct UpdateClientApiKeyDetails {
     pub group_ids: Vec<String>,
     pub max_concurrency: u64,
     pub requests_per_minute: u64,
+    pub daily_limit_usd: Option<Decimal>,
     pub weekly_limit_usd: Option<Decimal>,
     pub thirty_day_limit_usd: Option<Decimal>,
     pub lifetime_limit_usd: Option<Decimal>,
@@ -279,7 +278,6 @@ pub trait ClientApiKeyRepository: Send + Sync {
         &self,
         query: ClientApiKeyListQuery,
         query_budget: &super::ObservabilityQueryBudget,
-        timezone: gateway_core::time::DeploymentTimeZone,
     ) -> StoreResult<ClientApiKeyPage>;
     async fn get_client_api_key(&self, id: &str) -> StoreResult<Option<ClientApiKeyRecord>>;
     async fn reveal_client_api_key(&self, id: &str) -> StoreResult<Option<ClientApiKeySecret>>;
@@ -307,12 +305,11 @@ impl ClientApiKeyRepository for PgClientApiKeyRepository {
         &self,
         query: ClientApiKeyListQuery,
         query_budget: &super::ObservabilityQueryBudget,
-        timezone: gateway_core::time::DeploymentTimeZone,
     ) -> StoreResult<ClientApiKeyPage> {
         query.validate()?;
         query_budget.run(&self.pool, "list client API keys", |mut connection| async move {
             let now = Utc::now();
-            // 总数、页内容、预算与今日费用共用快照和时间锚点；筛选必须先于分页。
+            // 总数、页内容与预算共用快照和时间锚点；筛选必须先于分页。
             let mut tx = super::observability::begin_snapshot(&mut connection).await?;
             let total = count_client_api_keys(&mut tx, &query, now).await?;
             let mut statement = QueryBuilder::<Postgres>::new(
@@ -331,7 +328,6 @@ impl ClientApiKeyRepository for PgClientApiKeyRepository {
             let mut items = rows.iter().map(client_record_from_row).collect::<StoreResult<Vec<_>>>()?;
             load_client_key_memberships(&mut tx, &mut items).await?;
             super::client_budgets::load_client_key_budgets(&mut *tx, &mut items, now.into()).await?;
-            load_client_key_today(&mut tx, &mut items, timezone, now).await?;
             let revision: i64 = sqlx::query_scalar("select config_revision from runtime_settings where id = 1")
                 .fetch_one(&mut *tx).await
                 .map_err(|source| postgres_unavailable("read key configuration version", source))?;
@@ -588,7 +584,6 @@ pub struct PgAdminClientKeyStore {
     keys: PgClientApiKeyRepository,
     control_plane: PgControlPlaneRepository,
     query_budget: super::ObservabilityQueryBudget,
-    timezone: gateway_core::time::DeploymentTimeZone,
     runtime: Option<crate::redis::RedisClientAdmissionRepository>,
 }
 
@@ -599,19 +594,13 @@ impl PgAdminClientKeyStore {
             keys: PgClientApiKeyRepository::new(pool.clone()),
             control_plane: PgControlPlaneRepository::new(pool),
             query_budget,
-            timezone: Default::default(),
             runtime: None,
         }
     }
 
     #[must_use]
-    pub fn with_runtime(
-        mut self,
-        runtime: crate::redis::RedisClientAdmissionRepository,
-        timezone: gateway_core::time::DeploymentTimeZone,
-    ) -> Self {
+    pub fn with_runtime(mut self, runtime: crate::redis::RedisClientAdmissionRepository) -> Self {
         self.runtime = Some(runtime);
-        self.timezone = timezone;
         self
     }
 
@@ -709,7 +698,7 @@ impl ClientKeyStore for PgAdminClientKeyStore {
         .await
         .map_err(map_error)?;
         let current = sqlx::query(
-            "select weekly_limit_usd::text, thirty_day_limit_usd::text, lifetime_limit_usd::text
+            "select daily_limit_usd::text, weekly_limit_usd::text, thirty_day_limit_usd::text, lifetime_limit_usd::text
              from client_api_keys where id=$1 for update",
         )
         .bind(command.id.as_str())
@@ -725,6 +714,7 @@ impl ClientKeyStore for PgAdminClientKeyStore {
         })?;
         let mut fields = Vec::new();
         for (field, value) in [
+            ("daily_limit_usd", command.daily_limit_usd),
             ("weekly_limit_usd", command.weekly_limit_usd),
             ("thirty_day_limit_usd", command.thirty_day_limit_usd),
             ("lifetime_limit_usd", command.lifetime_limit_usd),
@@ -751,13 +741,15 @@ impl ClientKeyStore for PgAdminClientKeyStore {
             "update client_api_keys set
             weekly_limit_usd=coalesce($2::text::numeric, weekly_limit_usd),
             thirty_day_limit_usd=coalesce($3::text::numeric, thirty_day_limit_usd),
-            lifetime_limit_usd=coalesce($4::text::numeric, lifetime_limit_usd), updated_at=now()
+            lifetime_limit_usd=coalesce($4::text::numeric, lifetime_limit_usd),
+            daily_limit_usd=coalesce($5::text::numeric, daily_limit_usd), updated_at=now()
             where id=$1",
         )
         .bind(command.id.as_str())
         .bind(command.weekly_limit_usd.map(|value| value.canonical()))
         .bind(command.thirty_day_limit_usd.map(|value| value.canonical()))
         .bind(command.lifetime_limit_usd.map(|value| value.canonical()))
+        .bind(command.daily_limit_usd.map(|value| value.canonical()))
         .execute(&mut *tx)
         .await
         .map_err(|source| map_error(postgres_unavailable("update budget limits", source)))?;
@@ -822,11 +814,7 @@ impl ClientKeyStore for PgAdminClientKeyStore {
     ) -> AdminStoreResult<AdminClientKeyPage> {
         let page = self
             .keys
-            .list_client_api_keys(
-                store_client_key_query(query)?,
-                &self.query_budget,
-                self.timezone,
-            )
+            .list_client_api_keys(store_client_key_query(query)?, &self.query_budget)
             .await
             .map_err(|error| admin_store_error(ENTITY, error))?;
         let mut items = page
@@ -909,6 +897,7 @@ impl ClientKeyStore for PgAdminClientKeyStore {
                         "enabled",
                         "max_concurrency",
                         "requests_per_minute",
+                        "daily_limit_usd",
                         "weekly_limit_usd",
                         "thirty_day_limit_usd",
                         "lifetime_limit_usd",
@@ -946,6 +935,7 @@ impl ClientKeyStore for PgAdminClientKeyStore {
                         .collect(),
                     max_concurrency: command.limits.max_concurrency,
                     requests_per_minute: command.limits.requests_per_minute,
+                    daily_limit_usd: command.daily_limit_usd,
                     weekly_limit_usd: command.weekly_limit_usd,
                     thirty_day_limit_usd: command.thirty_day_limit_usd,
                     lifetime_limit_usd: command.lifetime_limit_usd,
@@ -960,6 +950,7 @@ impl ClientKeyStore for PgAdminClientKeyStore {
                         "group_ids",
                         "max_concurrency",
                         "requests_per_minute",
+                        "daily_limit_usd",
                         "weekly_limit_usd",
                         "thirty_day_limit_usd",
                         "lifetime_limit_usd",
@@ -998,6 +989,7 @@ impl ClientKeyStore for PgAdminClientKeyStore {
                 (command.enabled.is_some(), "enabled"),
                 (command.max_concurrency.is_some(), "max_concurrency"),
                 (command.requests_per_minute.is_some(), "requests_per_minute"),
+                (command.daily_limit_usd.is_some(), "daily_limit_usd"),
                 (command.weekly_limit_usd.is_some(), "weekly_limit_usd"),
                 (
                     command.thirty_day_limit_usd.is_some(),
@@ -1142,7 +1134,6 @@ fn admin_client_key_record(record: ClientApiKeyRecord) -> AdminStoreResult<Admin
             requests_per_minute: record.requests_per_minute,
         },
         budget: record.budget,
-        today: record.today,
         live_concurrency: None,
         last_used_at: record.last_used_at,
         created_at: record.created_at,
@@ -1161,8 +1152,8 @@ pub(crate) async fn insert_client_api_key_in_transaction(
         "insert into client_api_keys (
            id, name, label, key, enabled, max_concurrency, requests_per_minute,
            last_used_at, created_at, updated_at, weekly_limit_usd,
-           thirty_day_limit_usd, lifetime_limit_usd, provider_request_profiles_json
-         ) values ($1, $2, $3, $4, true, $5, $6, null, now(), now(), $7::text::numeric, $8::text::numeric, $9::text::numeric, $10::jsonb)",
+           thirty_day_limit_usd, lifetime_limit_usd, daily_limit_usd, provider_request_profiles_json
+         ) values ($1, $2, $3, $4, true, $5, $6, null, now(), now(), $7::text::numeric, $8::text::numeric, $9::text::numeric, $10::text::numeric, $11::jsonb)",
     )
     .bind(&key.id)
     .bind(key.name.trim())
@@ -1173,6 +1164,7 @@ pub(crate) async fn insert_client_api_key_in_transaction(
     .bind(key.budget.weekly_usd.canonical())
     .bind(key.budget.thirty_day_usd.canonical())
     .bind(key.budget.lifetime_usd.canonical())
+    .bind(key.budget.daily_usd.canonical())
     .bind(sqlx::types::Json(request_profile_overrides))
     .execute(&mut **transaction)
     .await
@@ -1231,8 +1223,9 @@ pub(crate) async fn update_client_api_key_in_transaction(
              weekly_limit_usd = coalesce($6::text::numeric, weekly_limit_usd),
              thirty_day_limit_usd = coalesce($7::text::numeric, thirty_day_limit_usd),
              lifetime_limit_usd = coalesce($8::text::numeric, lifetime_limit_usd),
-             provider_request_profiles_json = (provider_request_profiles_json - $9::text[])
-                 || $10::jsonb
+             daily_limit_usd = coalesce($9::text::numeric, daily_limit_usd),
+             provider_request_profiles_json = (provider_request_profiles_json - $10::text[])
+                 || $11::jsonb
          where id = $1",
     )
     .bind(&key.id)
@@ -1243,6 +1236,7 @@ pub(crate) async fn update_client_api_key_in_transaction(
     .bind(key.weekly_limit_usd.map(|amount| amount.canonical()))
     .bind(key.thirty_day_limit_usd.map(|amount| amount.canonical()))
     .bind(key.lifetime_limit_usd.map(|amount| amount.canonical()))
+    .bind(key.daily_limit_usd.map(|amount| amount.canonical()))
     .bind(removed_profiles)
     .bind(sqlx::types::Json(replacement_profiles))
     .execute(&mut **transaction)
@@ -1426,7 +1420,8 @@ async fn update_client_key_chunk(
             weekly_limit_usd = coalesce($5::text::numeric, weekly_limit_usd),
             thirty_day_limit_usd = coalesce($6::text::numeric, thirty_day_limit_usd),
             lifetime_limit_usd = coalesce($7::text::numeric, lifetime_limit_usd),
-            provider_request_profiles_json = coalesce($8::jsonb -> id, provider_request_profiles_json),
+            daily_limit_usd = coalesce($8::text::numeric, daily_limit_usd),
+            provider_request_profiles_json = coalesce($9::jsonb -> id, provider_request_profiles_json),
             updated_at = now()
          where id = any($1)",
     )
@@ -1437,6 +1432,7 @@ async fn update_client_key_chunk(
     .bind(command.weekly_limit_usd.map(Decimal::canonical))
     .bind(command.thirty_day_limit_usd.map(Decimal::canonical))
     .bind(command.lifetime_limit_usd.map(Decimal::canonical))
+    .bind(command.daily_limit_usd.map(Decimal::canonical))
     .bind(Json(profiles_by_id))
     .execute(&mut **transaction)
     .await
@@ -1608,7 +1604,6 @@ fn client_record_from_row(row: &sqlx::postgres::PgRow) -> StoreResult<ClientApiK
                     .map_err(|source| invalid("invalid requests per minute").with_source(source))?,
             )?,
             budget: ClientBudgetStatus::default(),
-            today: None,
             last_used_at: row
                 .try_get("last_used_at")
                 .map_err(|source| invalid("invalid last used at").with_source(source))?,
@@ -1683,15 +1678,19 @@ fn push_spending_threshold(
     now: DateTime<Utc>,
     ratio: &'static str,
 ) {
-    statement.push("((k.weekly_limit_usd > 0 and w.weekly_used_usd >= k.weekly_limit_usd * ")
+    statement.push("((k.daily_limit_usd > 0 and w.daily_used_usd >= k.daily_limit_usd * ")
+        .push(ratio)
+        .push(" and w.daily_start < w.daily_end and w.daily_end > ")
+        .push_bind(now)
+        .push(") or (k.weekly_limit_usd > 0 and w.weekly_used_usd >= k.weekly_limit_usd * ")
         .push(ratio)
         .push(" and (w.weekly_explicit or (w.weekly_start < w.weekly_end and w.weekly_end > ")
         .push_bind(now)
         .push("))) or (k.thirty_day_limit_usd > 0 and w.thirty_day_used_usd >= k.thirty_day_limit_usd * ")
         .push(ratio)
-        .push(" and w.thirty_day_end > ")
+        .push(" and (w.thirty_day_end is null or w.thirty_day_end > ")
         .push_bind(now)
-        .push(") or (k.lifetime_limit_usd > 0 and w.lifetime_used_usd >= k.lifetime_limit_usd * ")
+        .push(")) or (k.lifetime_limit_usd > 0 and w.lifetime_used_usd >= k.lifetime_limit_usd * ")
         .push(ratio)
         .push("))");
 }
@@ -1804,91 +1803,6 @@ async fn load_client_key_memberships(
             .unwrap_or_default()
             .into_iter()
             .collect();
-    }
-    Ok(())
-}
-
-async fn load_client_key_today(
-    connection: &mut PgConnection,
-    records: &mut [ClientApiKeyRecord],
-    timezone: gateway_core::time::DeploymentTimeZone,
-    now: DateTime<Utc>,
-) -> StoreResult<()> {
-    if records.is_empty() {
-        return Ok(());
-    }
-    let ids = records
-        .iter()
-        .map(|item| item.id.clone())
-        .collect::<Vec<_>>();
-    let start = timezone
-        .day_start(now)
-        .ok_or_else(|| invalid("invalid business date"))?;
-    // 今日观测按请求开始日归属，与按完成时间结算的预算窗口独立。
-    // 失败、取消及中断仍累计已取得的费用；未计价、在途和外部汇总的覆盖分别保留。
-    let rows = sqlx::query(
-        "with inputs as (
-           select mr.client_api_key_ref as id, 1::numeric as requests, 1 as observations,
-             case when mr.cost_source in ('provider_reported','calculated') and mr.cost_currency='USD'
-               then mr.cost_amount end as amount,
-             (mr.completed_at is not null and not coalesce(mr.cost_source in ('provider_reported','calculated')
-               and mr.cost_currency='USD' and mr.cost_amount is not null,false))::int as unknown_count,
-             (mr.completed_at is null)::int as pending_count, 0 as contribution_count, false as missing_contribution
-           from model_requests mr where mr.client_api_key_ref=any($1::text[]) and mr.started_at >= $2 and mr.started_at < $3
-           union all
-           select a.dimensions[4], coalesce((a.counts->>'request_count')::numeric,0), 1,
-             (a.costs->>'USD')::numeric, 0, 0, 1,
-             coalesce((a.counts->>'unavailable_count')::numeric,0)>0
-               or (a.costs - array['USD','standard_usd','no_cache_usd']) <> '{}'::jsonb
-               or (coalesce((a.counts->>'request_count')::numeric,0)>0 and not a.costs ? 'USD')
-           from request_analytics_1h a where a.collection='usage_contribution' and a.dimensions[4]=any($1::text[])
-             and a.bucket_start >= $2 and a.bucket_start < $3
-         )
-         select k.id, coalesce(sum(i.requests),0)::bigint as requests,
-           case when count(i.id)=0 then '0' else trim_scale(sum(i.amount))::text end as amount,
-           coalesce(sum(i.unknown_count),0)::bigint as unknown_count,
-           coalesce(sum(i.pending_count),0)::bigint as pending_count,
-           coalesce(sum(i.contribution_count),0)::bigint as contribution_count,
-           coalesce(bool_or(i.missing_contribution),false) as missing_contribution
-         from unnest($1::text[]) k(id) left join inputs i on i.id=k.id group by k.id",
-    ).bind(&ids).bind(start).bind(now).fetch_all(connection).await
-        .map_err(|source| postgres_unavailable("read client key daily usage", source))?;
-    let mut usage = BTreeMap::new();
-    for row in rows {
-        let amount: Option<String> = row
-            .try_get("amount")
-            .map_err(|source| invalid("invalid daily key cost").with_source(source))?;
-        let count = |name: &str| -> StoreResult<u64> {
-            to_u64(
-                row.try_get(name)
-                    .map_err(|source| invalid("invalid daily key count").with_source(source))?,
-            )
-        };
-        let id: String = row
-            .try_get("id")
-            .map_err(|source| invalid("invalid daily key id").with_source(source))?;
-        usage.insert(
-            id,
-            ClientKeyToday {
-                requests: count("requests")?,
-                cost_usd: amount
-                    .map(|value| {
-                        value
-                            .parse()
-                            .map_err(|_| invalid("invalid daily key decimal"))
-                    })
-                    .transpose()?,
-                unknown_cost_count: count("unknown_count")?,
-                pending_count: count("pending_count")?,
-                contribution_count: count("contribution_count")?,
-                has_missing_contribution_cost: row.try_get("missing_contribution").map_err(
-                    |source| invalid("invalid contribution coverage").with_source(source),
-                )?,
-            },
-        );
-    }
-    for record in records {
-        record.today = usage.remove(&record.id);
     }
     Ok(())
 }

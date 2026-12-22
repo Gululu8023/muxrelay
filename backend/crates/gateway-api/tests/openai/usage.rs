@@ -35,10 +35,17 @@ async fn fixture() -> (AdminTestFixture, Router) {
     let now = Utc::now();
     key.budget = ClientBudgetStatus {
         limits: ClientBudgetLimits {
+            daily_usd: "2".parse().unwrap(),
             weekly_usd: "5".parse().unwrap(),
             thirty_day_usd: "100".parse().unwrap(),
             lifetime_usd: "500".parse().unwrap(),
         },
+        daily_used_usd: "1.25".parse().unwrap(),
+        daily_window: Some(gateway_core::engine::budget::ClientBudgetWindow {
+            start: now.into(),
+            end: (now + Duration::days(1)).into(),
+            explicit: false,
+        }),
         weekly_used_usd: "2.3500000001".parse().unwrap(),
         weekly_window: Some(gateway_core::engine::budget::ClientBudgetWindow {
             start: now.into(),
@@ -82,6 +89,10 @@ async fn usage_returns_current_key_budget_without_exposing_private_data_or_writi
         body,
         json!({
             "unit": "USD",
+            "daily": {
+                "total": "2", "used": "1.25", "remaining": "0.75",
+                "resetsAt": before.budget.daily_resets_at().map(chrono::DateTime::<Utc>::from),
+            },
             "thirtyDay": {
                 "total": "100", "used": "20", "remaining": "80",
                 "resetsAt": before.budget.thirty_day_resets_at().map(chrono::DateTime::<Utc>::from),
@@ -104,12 +115,15 @@ async fn usage_remains_readable_when_exhausted_and_never_returns_negative_remain
     {
         let mut key = fixture.client_key.lock().unwrap();
         let budget = &mut key.as_mut().unwrap().budget;
+        budget.limits.daily_usd = Default::default();
         budget.weekly_used_usd = "5.75".parse().unwrap();
     }
     let response = query(&app, "/v1/usage", Some(&format!("Bearer {KEY}"))).await;
     assert_eq!(response.status(), StatusCode::OK);
     let body = response_json(response).await;
-    assert!(body.get("daily").is_none());
+    assert!(body["daily"]["total"].is_null());
+    assert!(body["daily"]["remaining"].is_null());
+    assert_eq!(body["daily"]["used"], "1.25");
     assert_eq!(body["weekly"]["remaining"], "0");
     assert_eq!(body["weekly"]["used"], "5.75");
 }

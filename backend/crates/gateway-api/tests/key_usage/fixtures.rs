@@ -18,7 +18,6 @@ pub(super) async fn fixture() -> AdminTestFixture {
     let fixture = key_fixture().await;
     let now = Utc::now();
     *fixture.client_key.lock().unwrap() = Some(ClientKeyRecord {
-        today: None,
         live_concurrency: None,
         request_profile_overrides: Default::default(),
         id: ClientApiKeyId::new("key-42").unwrap(),
@@ -34,6 +33,7 @@ pub(super) async fn fixture() -> AdminTestFixture {
                 weekly_usd: "5".parse().unwrap(),
                 ..Default::default()
             },
+            daily_used_usd: "1.25".parse().unwrap(),
             weekly_used_usd: "2.35".parse().unwrap(),
             weekly_window: Some(gateway_core::engine::budget::ClientBudgetWindow {
                 start: now.into(),

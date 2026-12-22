@@ -1612,7 +1612,7 @@ where
             &self.request_id,
             self.engine.store().record_execution_observation(
                 &self.request_id,
-                super::history::RequestExecutionObservation::Admission(observation),
+                super::history::RequestExecutionObservation::Admission(Box::new(observation)),
             ),
         )
         .await
@@ -2634,7 +2634,9 @@ where
                         &request_id,
                         store.record_execution_observation(
                             &request_id,
-                            super::history::RequestExecutionObservation::Admission(observation),
+                            super::history::RequestExecutionObservation::Admission(Box::new(
+                                observation,
+                            )),
                         ),
                     )
                     .await;

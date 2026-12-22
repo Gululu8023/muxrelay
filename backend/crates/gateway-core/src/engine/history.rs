@@ -26,7 +26,8 @@ pub enum OutboundRouteObservation {
 
 #[derive(Debug, Clone)]
 pub enum RequestExecutionObservation {
-    Admission(AdmissionObservation),
+    // 四个预算窗口只在准入时记录，避免每次上游尝试都携带这份快照的空间。
+    Admission(Box<AdmissionObservation>),
     Attempt {
         index: NonZeroU32,
         outbound: Option<OutboundRouteObservation>,

@@ -197,6 +197,10 @@ async fn overview_scopes_every_query_and_projects_only_key_visible_fields() {
             "providerKinds",
             "maxConcurrency",
             "requestsPerMinute",
+            "dailyLimitUsd",
+            "dailyUsedUsd",
+            "dailyResetsAt",
+            "dailyResetsAtDisplay",
             "weeklyLimitUsd",
             "weeklyUsedUsd",
             "weeklyResetsAt",
@@ -212,6 +216,7 @@ async fn overview_scopes_every_query_and_projects_only_key_visible_fields() {
             "lifetimeStartedAtDisplay",
         ],
     );
+    assert_eq!(data["key"]["dailyUsedUsd"], "1.25");
     assert_eq!(data["key"]["weeklyUsedUsd"], "2.35");
     assert_eq!(data["key"]["maxConcurrency"], 0);
     assert_eq!(data["summary"]["totalTokens"], 1100);

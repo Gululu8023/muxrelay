@@ -12,7 +12,7 @@ import { fmtCompact, fmtPercent } from '@/utils/format'
  *  第二行：至多两根并排细进度条（未知用虚线；只有一个窗口时占满整行）+ 右侧并发 ⊞ used/max
  * 悬停整个单元格显示窗口名、占比、重置时间与并发。总高度控制在 56px 内。
  * billing='metered' 为按量计费账号：没有额度窗口，显示「按量计费」和一根浅色斜纹长条，Token 为累计用量。
- * 斜纹条只是计费方式的标识，不表示占比，因此不用 UProgress、不暴露为 progressbar。
+ * 斜纹条只是计费方式的标识，不表示占比，用 UProgress 的 unlimited 状态绘制，不暴露为 progressbar。
  * tokenLabel 说明 Token 的统计口径（如「每周窗口内 Token」），显示在悬停里。
  */
 const props = withDefaults(defineProps<{
@@ -44,7 +44,7 @@ const peakTone = computed(() => toneOf(peak.value?.usedPercent))
         </div>
         <div class="qc__bot">
           <div v-if="billing === 'quota'" class="qc__bars"><UProgress v-for="(w, i) in wins" :key="i" :value="w.usedPercent" auto /></div>
-          <div v-else class="qc__bars"><i class="qc__metered" aria-hidden="true" /></div>
+          <div v-else class="qc__bars"><UProgress unlimited /></div>
           <span v-if="concurrency" class="qc__cc mono"><LayoutGrid :size="11" />{{ concurrency.used ?? '—' }}/{{ concurrency.max ?? '∞' }}</span>
         </div>
       </div>
@@ -81,9 +81,6 @@ const peakTone = computed(() => toneOf(peak.value?.usedPercent))
 .qc__use b { color: var(--text-2); font-weight: 600; }
 .qc__use b.is-warn { color: var(--warn); }
 .qc__use b.is-danger { color: var(--danger); }
-/* 按量计费标识条：信息色斜纹，与额度条的青/橙/红区分，避免被读成已满的 100% */
-.qc__metered { display: block; height: 4px; border-radius: var(--radius-pill);
-  background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--info-solid) 45%, var(--progress-track)) 0 4px, color-mix(in srgb, var(--info-solid) 18%, var(--progress-track)) 4px 8px); }
 .qc__bars { flex: 1; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 4px; min-width: 0; }
 .qc__bars :deep(.u-prog) { height: 4px; }
 .qc__cc { display: inline-flex; align-items: center; gap: 3px; font-size: var(--text-xs); color: var(--text-3); flex: none; }

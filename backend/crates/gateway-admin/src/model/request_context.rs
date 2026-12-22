@@ -26,7 +26,7 @@ pub struct AdmissionContext {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BudgetContext {
-    /// 只有移除日限额前保存的准入观测才可能包含日窗口。
+    /// 未启用日窗口的版本没有此观测，保留历史缺失状态。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub daily: Option<BudgetWindowContext>,
     pub weekly: BudgetWindowContext,

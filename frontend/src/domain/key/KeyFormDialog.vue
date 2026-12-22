@@ -23,7 +23,7 @@ import { t } from '@/i18n'
 const props = defineProps<{ open: boolean, keyItem: ApiKey | null }>()
 const emit = defineEmits<{ close: [], saved: [] }>()
 const toast = useToast()
-const name = ref(''), label = ref(''), custom = ref(''), weekly = ref(''), thirtyDay = ref(''), lifetime = ref(''), conc = ref(''), rpm = ref('')
+const name = ref(''), label = ref(''), custom = ref(''), daily = ref(''), weekly = ref(''), thirtyDay = ref(''), lifetime = ref(''), conc = ref(''), rpm = ref('')
 const scope = ref('all'), groupIds = ref<string[]>([]), profiles = ref<ProviderProfiles>({})
 const advanced = ref(false), section = ref('basic')
 const baseline = ref<ApiKey | null>(null), latest = ref<ApiKey | null>(null)
@@ -33,6 +33,7 @@ function clone<T>(value: T): T { return JSON.parse(JSON.stringify(value)) as T }
 function fill(item: ApiKey | null, values = item ? savedConfig(item) : null) {
   baseline.value = item
   name.value = values?.name ?? ''; label.value = values?.label ?? ''; custom.value = ''
+  daily.value = values?.dailyLimitUsd ?? ''
   weekly.value = values?.weeklyLimitUsd ?? ''
   thirtyDay.value = values?.thirtyDayLimitUsd ?? ''
   lifetime.value = values?.lifetimeLimitUsd ?? ''
@@ -104,15 +105,16 @@ function keyValues(): KeyWrite {
   return {
     name: name.value.trim(), label: label.value.trim() || null, groupIds: scope.value === 'all' ? [] : [...groupIds.value],
     maxConcurrency: Number(conc.value || '0'), requestsPerMinute: Number(rpm.value || '0'),
+    dailyLimitUsd: daily.value.trim() || '0',
     weeklyLimitUsd: weekly.value.trim() || '0',
     thirtyDayLimitUsd: thirtyDay.value.trim() || '0',
     lifetimeLimitUsd: lifetime.value.trim() || '0',
   }
 }
-function configuration({ name, label, groupIds, maxConcurrency, requestsPerMinute, weeklyLimitUsd, thirtyDayLimitUsd, lifetimeLimitUsd }: KeyWrite, source: ProviderProfiles) {
+function configuration({ name, label, groupIds, maxConcurrency, requestsPerMinute, dailyLimitUsd, weeklyLimitUsd, thirtyDayLimitUsd, lifetimeLimitUsd }: KeyWrite, source: ProviderProfiles) {
   return {
     name: name.trim(), label: label?.trim() || null, groupIds: [...groupIds].sort(), maxConcurrency, requestsPerMinute,
-    weeklyLimitUsd: amount(weeklyLimitUsd), thirtyDayLimitUsd: amount(thirtyDayLimitUsd),
+    dailyLimitUsd: amount(dailyLimitUsd), weeklyLimitUsd: amount(weeklyLimitUsd), thirtyDayLimitUsd: amount(thirtyDayLimitUsd),
     lifetimeLimitUsd: amount(lifetimeLimitUsd), configuration: identities(source),
   }
 }
@@ -152,11 +154,11 @@ function compareItem([field]: string[], value: unknown) {
 function format(path: string[], value: unknown) {
   const field = path[0]!
   if (field === 'groupIds' && Array.isArray(value) && !value.length) return t('console.key.allAccounts')
-  if (['weeklyLimitUsd', 'thirtyDayLimitUsd', 'lifetimeLimitUsd', 'maxConcurrency', 'requestsPerMinute'].includes(field) && String(value) === '0') return t('console.unlimited')
+  if (['dailyLimitUsd', 'weeklyLimitUsd', 'thirtyDayLimitUsd', 'lifetimeLimitUsd', 'maxConcurrency', 'requestsPerMinute'].includes(field) && String(value) === '0') return t('console.unlimited')
   if (path.at(-1) === 'mode' && value === 'inherit') return t('console.key.bulk.inherit')
   if (['name', 'label'].includes(field) && typeof value === 'string') return value
 }
-const compareLabels = computed(() => ({ name: t('console.guard.ruleFields.name'), label: t('console.key.label'), groupIds: t('console.key.scope'), weeklyLimitUsd: t('console.key.weekly'), thirtyDayLimitUsd: t('console.key.thirtyDay'), lifetimeLimitUsd: t('console.key.lifetime'), maxConcurrency: t('console.key.concurrency'), requestsPerMinute: 'RPM' }))
+const compareLabels = computed(() => ({ name: t('console.guard.ruleFields.name'), label: t('console.key.label'), groupIds: t('console.key.scope'), dailyLimitUsd: t('console.key.daily'), weeklyLimitUsd: t('console.key.weekly'), thirtyDayLimitUsd: t('console.key.thirtyDay'), lifetimeLimitUsd: t('console.key.lifetime'), maxConcurrency: t('console.key.concurrency'), requestsPerMinute: 'RPM' }))
 const conflictView = computed(() => (conflict.value || unknown.value) && !!props.keyItem)
 async function checkLatest() {
   if (!props.keyItem || checking.value) return
@@ -189,7 +191,7 @@ function invalid(message: string, tab: string) { error.value = t(message); secti
 function validate() {
   if (!name.value.trim()) return invalid('console.key.nameRequired', 'basic')
   if (custom.value && !/^[\x21-\x7E]+$/.test(custom.value)) return invalid('console.key.customInvalid', 'basic')
-  if ([weekly.value, thirtyDay.value, lifetime.value].some(value => value.trim() && !/^\d{1,10}(\.\d{1,10})?$/.test(value.trim()))) return invalid('console.key.amountInvalid', 'limits')
+  if ([daily.value, weekly.value, thirtyDay.value, lifetime.value].some(value => value.trim() && !/^\d{1,10}(\.\d{1,10})?$/.test(value.trim()))) return invalid('console.key.amountInvalid', 'limits')
   if ([conc.value, rpm.value].some(value => value.trim() && (!/^\d+$/.test(value.trim()) || !Number.isSafeInteger(Number(value))))) return invalid('console.key.integerInvalid', 'limits')
   if (scope.value === 'groups' && !groupIds.value.length) return invalid('console.key.groupsRequired', 'scope')
   if (['openai', 'anthropic'].some(provider => seed(provider) && !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(seed(provider)))) return invalid('console.key.seedInvalid', 'advanced')
@@ -259,9 +261,9 @@ const identity = computed({get:() => Object.values(profiles.value).some(profile 
 }})
 // 一个种子输入只在用户修改时显式应用到两平台；读取时不合并或覆盖已有不同种子。
 const sharedSeed=computed({get:()=>seed('openai')===seed('anthropic')?seed('openai'):'',set:value=>{setSeed('openai',value);setSeed('anthropic',value)}})
-const f=reactive({name,label,custom,scope,groups:groupIds,weekly,thirtyDay,lifetime,conc,rpm,identity,seed:sharedSeed})
+const f=reactive({name,label,custom,scope,groups:groupIds,daily,weekly,thirtyDay,lifetime,conc,rpm,identity,seed:sharedSeed})
 const title=computed(()=>t(createdSecret.value?'console.key.created':props.keyItem?'console.key.edit':'console.key.create'))
-const errors=computed(()=>({name:error.value&&!name.value.trim()?error.value:undefined,custom:undefined,scope:undefined,weekly:undefined,thirtyDay:undefined,lifetime:undefined,conc:undefined,rpm:undefined,seed:undefined}))
+const errors=computed(()=>({name:error.value&&!name.value.trim()?error.value:undefined,custom:undefined,scope:undefined,daily:undefined,weekly:undefined,thirtyDay:undefined,lifetime:undefined,conc:undefined,rpm:undefined,seed:undefined}))
 const done=close
 function genSeed(){sharedSeed.value=crypto.randomUUID()}
 </script>
@@ -297,36 +299,37 @@ function genSeed(){sharedSeed.value=crypto.randomUUID()}
       </UFormSection>
 
       <UFormSection :title="t('console.key.limits')" :note="t('console.key.v42a1debee2')">
-        <UFormGrid :columns="3">
+        <UFormGrid>
+          <UField :label="t('console.key.daily')" :error="errors.daily" :hint="t('console.key.dailyHint')"><UInput v-model="f.daily" unit="USD" unlimited-hint :aria-label="t('console.key.daily')" mono /></UField>
           <UField :label="t('console.key.weekly')" :error="errors.weekly" :hint="t('console.key.weeklyHint')"><UInput v-model="f.weekly" unit="USD" unlimited-hint :aria-label="t('console.key.weekly')" mono /></UField>
           <UField :label="t('console.key.thirtyDay')" :error="errors.thirtyDay" :hint="t('console.key.thirtyDayHint')"><UInput v-model="f.thirtyDay" unit="USD" unlimited-hint :aria-label="t('console.key.thirtyDay')" mono /></UField>
           <UField :label="t('console.key.lifetime')" :error="errors.lifetime" :hint="t('console.key.lifetimeHint')"><UInput v-model="f.lifetime" unit="USD" unlimited-hint :aria-label="t('console.key.lifetime')" mono /></UField>
-        </UFormGrid>
-        <UFormGrid>
           <UField :label="t('common.v99442dfcd4')" :error="errors.conc"><UInput v-model="f.conc" unlimited-hint :aria-label="t('common.v99442dfcd4')" mono /></UField>
           <UField :label="t('console.key.vce0aa13f13')" :error="errors.rpm"><UInput v-model="f.rpm" unlimited-hint :aria-label="t('console.key.vc10809a15b')" mono /></UField>
         </UFormGrid>
       </UFormSection>
 
-      <button type="button" class="kf__adv" :aria-expanded="advanced" @click="advanced = !advanced">
-        <ChevronDown :size="14" :class="{ 'is-rot': !advanced }" />{{ t('console.key.v44455611b9') }}<span class="faint">{{ advanced ? '' : t('console.key.vd640997555', { value0: f.identity === 'global' ? t('console.key.profile.global') : t('console.key.profile.independent') }) }}</span>
-      </button>
-      <div v-if="advanced" class="kf__advbody">
-        <UField :label="t('console.dashboard.identity')" :hint="t('console.key.v83066237ce')">
-          <div class="kf__idbar">
-            <USegmented v-model="f.identity" :disabled="identityLoading || !identityCatalog" :options="[{ label: t('console.key.profile.global'), value: 'global' }, { label: t('console.key.profile.independent'), value: 'independent' }]" :aria-label="t('console.dashboard.identity')" />
-            <UButton v-if="f.identity === 'independent'" size="sm" variant="ghost" :disabled="identityLoading || !identityCatalog" @click="copyGlobal"><template #icon><CopyPlus :size="14" /></template>{{ t('console.key.v90c1b25afc') }}</UButton>
+      <section class="kf__advsec">
+        <button type="button" class="kf__adv" :aria-expanded="advanced" @click="advanced = !advanced">
+          <ChevronDown :size="14" :class="{ 'is-rot': !advanced }" />{{ t('console.key.v44455611b9') }}<span class="faint">{{ advanced ? '' : t('console.key.vd640997555', { value0: f.identity === 'global' ? t('console.key.profile.global') : t('console.key.profile.independent') }) }}</span>
+        </button>
+        <div v-if="advanced" class="kf__advbody">
+          <UField :label="t('console.dashboard.identity')" :hint="t('console.key.v83066237ce')">
+            <div class="kf__idbar">
+              <USegmented v-model="f.identity" :disabled="identityLoading || !identityCatalog" :options="[{ label: t('console.key.profile.global'), value: 'global' }, { label: t('console.key.profile.independent'), value: 'independent' }]" :aria-label="t('console.dashboard.identity')" />
+              <UButton v-if="f.identity === 'independent'" size="sm" variant="ghost" :disabled="identityLoading || !identityCatalog" @click="copyGlobal"><template #icon><CopyPlus :size="14" /></template>{{ t('console.key.v90c1b25afc') }}</UButton>
+            </div>
+          </UField>
+          <KeyProfileEditor v-if="advanced && f.identity === 'independent'" v-model="profiles" :disabled="saving" />
+          <div v-else class="kf__ids">
+            <div class="kf__idrow"><ProviderMark provider="openai" :label="false" :size="18" /><code class="mono">{{ previewText(identityCatalog?.openaiPreview) }}</code></div>
+            <div class="kf__idrow"><ProviderMark provider="anthropic" :label="false" :size="18" /><code class="mono">{{ previewText(identityCatalog?.anthropicPreview) }}</code></div>
           </div>
-        </UField>
-        <KeyProfileEditor v-if="advanced && f.identity === 'independent'" v-model="profiles" :disabled="saving" />
-        <div v-else class="kf__ids">
-          <div class="kf__idrow"><ProviderMark provider="openai" :label="false" :size="18" /><code class="mono">{{ previewText(identityCatalog?.openaiPreview) }}</code></div>
-          <div class="kf__idrow"><ProviderMark provider="anthropic" :label="false" :size="18" /><code class="mono">{{ previewText(identityCatalog?.anthropicPreview) }}</code></div>
+          <UField :label="t('console.key.seed')" :hint="t('console.key.v0441043275')" :error="errors.seed">
+            <div class="kf__seed"><UInput v-model="f.seed" :placeholder="t('console.key.ve0907cd1e6')" :aria-label="t('console.key.seed')" mono /><UButton variant="ghost" :aria-label="t('console.key.v47b50c1438')" @click="genSeed"><Dices :size="15" /></UButton></div>
+          </UField>
         </div>
-        <UField :label="t('console.key.seed')" :hint="t('console.key.v0441043275')" :error="errors.seed">
-          <div class="kf__seed"><UInput v-model="f.seed" :placeholder="t('console.key.ve0907cd1e6')" :aria-label="t('console.key.seed')" mono /><UButton variant="ghost" :aria-label="t('console.key.v47b50c1438')" @click="genSeed"><Dices :size="15" /></UButton></div>
-        </UField>
-      </div>
+      </section>
     </div>
 
     <template #footer>
@@ -352,8 +355,11 @@ function genSeed(){sharedSeed.value=crypto.randomUUID()}
 .kf__group.is-on { border-color: var(--accent); background: var(--accent-soft); }
 .kf__groups.is-off .kf__group { cursor: not-allowed; }
 .kf__sw { flex: none; width: 14px; height: 14px; border-radius: 4px; background: color-mix(in srgb, var(--g) 45%, var(--surface)); }
-.kf__adv { display: flex; align-items: center; gap: 6px; width: 100%; padding: 8px 0; border: 0; border-top: 1px solid var(--line); background: none; color: var(--text-2); font-weight: 550; cursor: pointer; text-align: left; }
-.kf__adv .faint { font-weight: 400; font-size: var(--text-sm); }
+/* 与 UFormSection 的分区间距一致：分割线下 space-4，标题与内容间 space-3 */
+.kf__advsec { display: grid; gap: var(--space-3); padding-top: var(--space-4); border-top: 1px solid var(--line); }
+.kf__adv { display: flex; align-items: baseline; gap: 6px; width: 100%; padding: 0; border: 0; background: none; color: var(--text); font-size: var(--fs-section); font-weight: var(--fw-title); cursor: pointer; text-align: left; }
+.kf__adv svg { align-self: center; }
+.kf__adv .faint { margin-left: 2px; font-weight: 400; font-size: var(--fs-hint); color: var(--text-3); }
 .kf__adv .is-rot { transform: rotate(-90deg); }
 .kf__advbody { display: grid; gap: var(--space-4); }
 .kf__idbar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }

@@ -206,6 +206,7 @@ async fn client_key_names_are_checked_atomically_on_create_and_rename() {
         label: None,
         group_ids: Vec::new(),
         limits: RateLimits::unlimited(),
+        daily_limit_usd: None,
         weekly_limit_usd: None,
         thirty_day_limit_usd: None,
         lifetime_limit_usd: None,
@@ -321,7 +322,6 @@ async fn client_key_search_matches_names_and_labels_but_never_credential_values(
                     sort: ClientApiKeySort::default(),
                 },
                 &super::observability_query_budget(),
-                Default::default(),
             )
             .await
             .unwrap();
@@ -371,7 +371,6 @@ async fn client_key_list_uses_page_number_search_and_filtered_total() {
                 sort: ClientApiKeySort::default(),
             },
             &super::observability_query_budget(),
-            Default::default(),
         )
         .await
         .expect("first client key page");
@@ -392,7 +391,6 @@ async fn client_key_list_uses_page_number_search_and_filtered_total() {
                 sort: ClientApiKeySort::default(),
             },
             &super::observability_query_budget(),
-            Default::default(),
         )
         .await
         .expect("second client key page");
@@ -412,7 +410,6 @@ async fn client_key_list_uses_page_number_search_and_filtered_total() {
                 sort: ClientApiKeySort::default(),
             },
             &super::observability_query_budget(),
-            Default::default(),
         )
         .await
         .expect("searched client key page");
@@ -571,7 +568,6 @@ async fn client_key_database_sort_is_stable_and_keeps_null_last_used_at_last() {
                         sort,
                     },
                     &super::observability_query_budget(),
-                    Default::default(),
                 )
                 .await
                 .expect("sorted client key page");
@@ -806,6 +802,7 @@ async fn key_profile_override_roundtrips_and_explicit_clear_restores_inheritance
             label: None,
             group_ids: vec![],
             limits: RateLimits::unlimited(),
+            daily_limit_usd: None,
             weekly_limit_usd: None,
             thirty_day_limit_usd: None,
             lifetime_limit_usd: None,

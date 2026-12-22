@@ -105,22 +105,10 @@ pub struct ClientKeyRecord {
     pub enabled: bool,
     pub limits: RateLimits,
     pub budget: ClientBudgetStatus,
-    pub today: Option<ClientKeyToday>,
     pub live_concurrency: Option<u64>,
     pub last_used_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
-}
-
-/// 自然日请求观测；已知费用小计与缺失计价分别返回，不用预算账本代替。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClientKeyToday {
-    pub requests: u64,
-    pub cost_usd: Option<super::observability::DecimalAmount>,
-    pub unknown_cost_count: u64,
-    pub pending_count: u64,
-    pub contribution_count: u64,
-    pub has_missing_contribution_cost: bool,
 }
 
 /// Client Key 列表页
@@ -213,6 +201,7 @@ pub struct UpdateClientKey {
     pub label: Option<String>,
     pub group_ids: Vec<AccountGroupId>,
     pub limits: RateLimits,
+    pub daily_limit_usd: Option<gateway_core::metering::Decimal>,
     pub weekly_limit_usd: Option<gateway_core::metering::Decimal>,
     pub thirty_day_limit_usd: Option<gateway_core::metering::Decimal>,
     pub lifetime_limit_usd: Option<gateway_core::metering::Decimal>,
@@ -227,6 +216,7 @@ pub struct BatchUpdateClientKeys {
     pub enabled: Option<bool>,
     pub max_concurrency: Option<u64>,
     pub requests_per_minute: Option<u64>,
+    pub daily_limit_usd: Option<gateway_core::metering::Decimal>,
     pub weekly_limit_usd: Option<gateway_core::metering::Decimal>,
     pub thirty_day_limit_usd: Option<gateway_core::metering::Decimal>,
     pub lifetime_limit_usd: Option<gateway_core::metering::Decimal>,
@@ -241,6 +231,7 @@ impl BatchUpdateClientKeys {
             || self.enabled.is_some()
             || self.max_concurrency.is_some()
             || self.requests_per_minute.is_some()
+            || self.daily_limit_usd.is_some()
             || self.weekly_limit_usd.is_some()
             || self.thirty_day_limit_usd.is_some()
             || self.lifetime_limit_usd.is_some()
@@ -259,6 +250,7 @@ pub struct SetClientKeyEnabled {
 /// 管理员选择的金额重置范围
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClientKeyBudgetPeriod {
+    Daily,
     Weekly,
     ThirtyDay,
     Lifetime,
@@ -317,6 +309,7 @@ pub struct SetClientKeyBudgetWindow {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateClientKeyBudgetLimits {
     pub id: ClientApiKeyId,
+    pub daily_limit_usd: Option<gateway_core::metering::Decimal>,
     pub weekly_limit_usd: Option<gateway_core::metering::Decimal>,
     pub thirty_day_limit_usd: Option<gateway_core::metering::Decimal>,
     pub lifetime_limit_usd: Option<gateway_core::metering::Decimal>,
@@ -380,6 +373,9 @@ impl ClientKeyRecord {
             ClientKeyAvailabilityKind::Limited
         };
         let mut reasons = Vec::new();
+        if access.daily_limit_reached {
+            reasons.push("daily_limit".to_owned());
+        }
         if access.weekly_limit_reached {
             reasons.push("weekly_limit".to_owned());
         }

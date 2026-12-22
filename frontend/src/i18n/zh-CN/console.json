@@ -490,13 +490,13 @@
       "reconcileCustom": "独立配置",
       "resetScope": "重置范围",
       "resetHints": {
+        "daily": "仅清零今日已用金额，仍在次日零点重置",
         "weekly": "仅清零 7 日用量，退出自定义窗口，下次使用重新计时",
         "thirtyDay": "仅清零 30 日用量，下次使用重新计时",
         "lifetime": "清零累计用量并恢复累计限额的全部可用金额，保留历史费用和其他窗口",
         "all": "清零所有用量，包括累计用量，恢复全部限额并退出自定义窗口，历史费用保留"
       },
       "stop": "停止后续操作",
-      "requestCount": "{count} 次",
       "callable": "可调用",
       "thirtyDay": "30 日限额",
       "lifetime": "累计限额",
@@ -506,15 +506,13 @@
       "lifetimeHint": "持续累计，只有手动重置才会清零",
       "neverResets": "不自动重置",
       "lifetimeSince": "自 {at} 起累计 · 不自动重置",
+      "daily": "日限额",
+      "dailyShort": "今日",
       "weeklyShort": "7 日",
       "weekly": "7 日限额",
       "unlimited": "不限额",
-      "resetsAt": "窗口结束：{at}",
-      "windowNotOpened": "窗口尚未开启",
-      "todayHint": "按部署时区自然日和请求开始时间统计，与限额窗口用量分别计算",
-      "missingCost": "部分费用未知，只展示已知小计；失败或取消也可能产生费用。",
-      "pendingCost": "仍有在途请求，费用可能继续变化。",
-      "contributedCost": "包含外部用量汇总；汇总无法提供完整逐请求计价覆盖。",
+      "resetsAt": "重置时间：{at}",
+      "windowNotOpened": "尚未开始计时",
       "useTitle": "使用密钥 {name}",
       "client": "客户端",
       "system": "系统",
@@ -544,6 +542,7 @@
       "customHint": "留空自动生成，创建后不能修改",
       "nameHint": "必填，忽略大小写及首尾空格后不能重名",
       "zeroHint": "留空或 0 表示不限，修改限额会保留已用金额",
+      "dailyHint": "按请求完成时间结算，每天按部署时区零点重置",
       "weeklyHint": "默认从窗口开启当天起算 7 个日历日，到期后下次使用重新开启，自定义窗口以指定时间为准",
       "concurrencyHint": "每个执行中请求占一个名额；空闲 WebSocket 不占用。",
       "scopeHint": "全部账号包括未分组及未来新增账号；指定分组使用已启用组的成员并集。",
@@ -711,6 +710,7 @@
         "limitReasons": {
           "thirty_day_limit": "30 日限额用尽",
           "lifetime_limit": "累计限额用尽",
+          "daily_limit": "日限额用尽",
           "weekly_limit": "7 日限额用尽",
           "weekly_not_started": "7 日窗口未开始",
           "weekly_expired": "7 日窗口已到期"
@@ -720,7 +720,7 @@
         "limits": "调用限制",
         "limitsHint": "超过限制的请求会排队或被拒绝",
         "budgetTitle": "限额用量",
-        "windowExpires": "窗口到期：{at}（不自动续期）"
+        "windowExpires": "到期时间：{at}（不自动续期）"
       }
     },
     "copied": "已复制",
@@ -730,6 +730,11 @@
         "tokens": "Token 明细"
       },
       "rpm": "每分钟请求",
+      "providers": "可用平台",
+      "available": "当前可用",
+      "bindingWindow": "最先用尽：{label}",
+      "lifetimeStarted": "自 {at} 起累计",
+      "lifetimeNotStarted": "尚未开始累计",
       "title": "密钥自助端",
       "configure": "客户端配置",
       "range": "统计范围",
@@ -746,7 +751,7 @@
       "timeHint": "日期范围按部署时区；时间戳按浏览器时区显示",
       "generatedAt": "统计生成于 {at}",
       "budget": "当前限额用量",
-      "budgetHint": "各限额的已用金额，与所选时段的费用分开计算",
+      "budgetHint": "限额按请求完成时间结算，下方趋势按请求开始时间统计",
       "limitsTitle": "额度与限制",
       "usage": "用量",
       "requests": "请求数",
@@ -941,6 +946,15 @@
       "clientKey": "密钥",
       "startedAt": "开始时间",
       "downloadCatalog": "下载模型目录",
+      "modelCatalog": {
+        "count": "共 {count} 个模型",
+        "observedAt": "更新于 {time}",
+        "search": "搜索模型",
+        "empty": "还没有模型数据",
+        "emptyHint": "点击刷新，从上游读取该账号可用的模型",
+        "noMatch": "没有匹配的模型",
+        "other": "其他"
+      },
       "subscription": "订阅",
       "subscriptionExpiresAt": "订阅到期时间",
       "subscriptionObservedAt": "最近成功观测：{time}",
@@ -3096,8 +3110,8 @@
         "weekly": "7 日限额",
         "usedUsd": "当时已用",
         "limitUsd": "当时限额",
-        "windowStart": "窗口开始",
-        "windowEnd": "窗口结束"
+        "windowStart": "周期开始",
+        "windowEnd": "周期结束"
       },
       "phaseCoverage": "累计账号选择包含各次尝试，末次排队已包含在末次选择中。网关预处理包含密钥排队，与总耗时起点不同；各阶段不能直接相加。未采集项显示 —。",
       "timingGroups": { "gateway": "网关", "schedule": "调度", "upstream": "上游", "reported": "上游上报" },

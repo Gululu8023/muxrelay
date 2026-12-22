@@ -206,6 +206,7 @@ async fn classified_capacity_error_without_special_code_returns_retryable_http_s
 #[tokio::test]
 async fn key_budget_errors_use_the_official_quota_type_and_preserve_limit_details() {
     for code in [
+        "key_daily_budget_exceeded",
         "key_weekly_budget_exceeded",
         "key_thirty_day_budget_exceeded",
         "key_lifetime_budget_exceeded",

@@ -619,6 +619,11 @@ impl ErrorScope {
     }
 }
 
+pub(crate) fn schema_compilation_limited(error: &Value) -> bool {
+    error["type"] == "rate_limit_error"
+        && error["details"]["error_code"] == "schema_compilation_rate_limit_exceeded"
+}
+
 pub(crate) fn error_scope(
     status: u16,
     headers: &reqwest::header::HeaderMap,
@@ -634,13 +639,18 @@ pub(crate) fn error_scope(
             ErrorScope::Request
         };
     }
+    let value = serde_json::from_slice::<Value>(body).unwrap_or_default();
+    let error = &value["error"];
+    // 编译 JSON Schema 消耗组织共享的编译时间，不能据此冷却账号、模型或换号重放。
+    if schema_compilation_limited(error) {
+        return ErrorScope::Request;
+    }
     if !model_only(headers) {
         return ErrorScope::Account;
     }
-    let message = serde_json::from_slice::<Value>(body)
-        .ok()
-        .and_then(|value| value["error"]["message"].as_str().map(str::to_owned))
-        .unwrap_or_else(|| String::from_utf8_lossy(body).into_owned())
+    let message = error["message"]
+        .as_str()
+        .map_or_else(|| String::from_utf8_lossy(body), std::borrow::Cow::Borrowed)
         .to_ascii_lowercase();
     if message.contains("fast request rejected")
         || (message.contains("fast")

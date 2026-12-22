@@ -5,11 +5,14 @@ import request from '../request'
 export type ProviderProfiles = Record<string, Record<string, unknown>>
 export interface KeyAvailability { kind: 'ok' | 'limited' | 'disabled', reasons: string[], resumesAt: string | null }
 export interface KeyBudgetLimits {
+  dailyLimitUsd: string
   weeklyLimitUsd: string
   thirtyDayLimitUsd: string
   lifetimeLimitUsd: string
 }
 export interface KeyBudget extends KeyBudgetLimits {
+  dailyUsedUsd: string
+  dailyResetsAt: string | null
   weeklyUsedUsd: string
   weeklyWindowExplicit: boolean
   weeklyResetsAt: string | null
@@ -18,7 +21,7 @@ export interface KeyBudget extends KeyBudgetLimits {
   lifetimeUsedUsd: string
   lifetimeStartedAt: string | null
 }
-export type BudgetPeriod = 'weekly' | 'thirtyDay' | 'lifetime' | 'all'
+export type BudgetPeriod = 'daily' | 'weekly' | 'thirtyDay' | 'lifetime' | 'all'
 export interface ApiKey extends KeyBudget {
   availability: KeyAvailability
   id: string
@@ -32,14 +35,6 @@ export interface ApiKey extends KeyBudget {
   maxConcurrency: number
   requestsPerMinute: number
   liveConcurrency: number | null
-  today: {
-    requests: number
-    costUsd: string | null
-    unknownCostCount: number
-    pendingCount: number
-    contributionCount: number
-    hasMissingContributionCost: boolean
-  } | null
   lastUsedAt: string | null
   createdAt: string
   updatedAt: string

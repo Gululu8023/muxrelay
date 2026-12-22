@@ -23,14 +23,14 @@ import { t } from '@/i18n'
  */
 const props = defineProps<{ items: ApiKey[] | null }>()
 const emit = defineEmits<{ close: [], saved: [ids: string[]] }>()
-const amounts = ['weeklyLimitUsd', 'thirtyDayLimitUsd', 'lifetimeLimitUsd'] as const
+const amounts = ['dailyLimitUsd', 'weeklyLimitUsd', 'thirtyDayLimitUsd', 'lifetimeLimitUsd'] as const
 const rates = ['maxConcurrency', 'requestsPerMinute'] as const
 const limits = [...amounts, ...rates] as const
 type Limit = typeof limits[number]
-const limitLabels: Record<Limit, string> = { weeklyLimitUsd: 'weekly', thirtyDayLimitUsd: 'thirtyDay', lifetimeLimitUsd: 'lifetime', maxConcurrency: 'concurrency', requestsPerMinute: 'rpm' }
+const limitLabels: Record<Limit, string> = { dailyLimitUsd: 'daily', weeklyLimitUsd: 'weekly', thirtyDayLimitUsd: 'thirtyDay', lifetimeLimitUsd: 'lifetime', maxConcurrency: 'concurrency', requestsPerMinute: 'rpm' }
 const providers = ['openai', 'anthropic'] as const
 type Provider = typeof providers[number]
-const values = ref<Record<Limit, string>>({ weeklyLimitUsd: '', thirtyDayLimitUsd: '', lifetimeLimitUsd: '', maxConcurrency: '', requestsPerMinute: '' })
+const values = ref<Record<Limit, string>>({ dailyLimitUsd: '', weeklyLimitUsd: '', thirtyDayLimitUsd: '', lifetimeLimitUsd: '', maxConcurrency: '', requestsPerMinute: '' })
 const scope = ref<'preserve' | 'all' | 'groups'>('preserve'), groups = ref<string[]>([])
 const pickedGroups = ref<Array<{ id: string, name: string, color?: string }>>([])
 const identity = ref<Record<Provider, 'preserve' | 'inherit'>>({ openai: 'preserve', anthropic: 'preserve' })
@@ -63,7 +63,7 @@ watch(() => props.items, items => {
   queue.reset(items ?? [])
   pickedGroups.value = []
   if (!items) return
-  values.value = { weeklyLimitUsd: '', thirtyDayLimitUsd: '', lifetimeLimitUsd: '', maxConcurrency: '', requestsPerMinute: '' }
+  values.value = { dailyLimitUsd: '', weeklyLimitUsd: '', thirtyDayLimitUsd: '', lifetimeLimitUsd: '', maxConcurrency: '', requestsPerMinute: '' }
   scope.value = 'preserve'; groups.value = []; identity.value = { openai: 'preserve', anthropic: 'preserve' }
   error.value = ''
 }, { immediate: true })
@@ -167,8 +167,9 @@ async function save() {
         <!-- 与单项编辑同一结构：分区标题 + 标签在上的网格 -->
         <fieldset :disabled="busy" class="kb__form">
           <UFormSection :title="t('console.key.bulk.sections.limits')">
-            <UFormGrid v-for="group in [amounts, rates]" :key="group[0]" :columns="group.length">
-              <UField v-for="field in group" :key="field" :label="t('console.key.' + limitLabels[field])">
+            <!-- 金额与速率放在同一网格，行距一致；分成两个网格时组间距会比行距小 -->
+            <UFormGrid>
+              <UField v-for="field in [...amounts, ...rates]" :key="field" :label="t('console.key.' + limitLabels[field])">
                 <UInput v-model="values[field]" :aria-label="t('console.key.' + limitLabels[field])" :placeholder="t('console.key.bulk.keepPlaceholder')" mono>
                   <template v-if="field !== 'maxConcurrency' && field !== 'requestsPerMinute'" #icon><span class="kb__unit">$</span></template>
                 </UInput>

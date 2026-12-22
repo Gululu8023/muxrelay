@@ -146,5 +146,7 @@ const limits = computed(() => data.value ? keyBudgetWindows(data.value.budget) :
 .ks__lrow { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); white-space: nowrap; font-size: var(--text-sm); color: var(--text-2); }
 .ks__lrow b { color: var(--text); font-weight: 650; }
 .ks__reset { font-size: var(--text-xs); }
-.ks__models { display: grid; gap: var(--space-2); --table-edge: 0px; }
+/* 首尾列留出与上方面板相同的 space-4 内边距，行底色不再贴着文字；小标题同步缩进，与列内容对齐 */
+.ks__models { display: grid; gap: var(--space-2); --table-edge: var(--space-4); }
+.ks__models h4 { padding-inline: var(--space-4); }
 </style>

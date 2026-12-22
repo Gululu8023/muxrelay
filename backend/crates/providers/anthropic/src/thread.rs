@@ -293,9 +293,10 @@ fn random_uuid() -> Result<String, ProviderError> {
 }
 
 pub(crate) fn eligible(message: &Value) -> bool {
+    // Schema 校验失败仍会返回完整用量，但上游可能未保存该轮，或保存了不符合约束的输出。
     message["stop_reason"]
         .as_str()
-        .is_some_and(|reason| reason != "refusal")
+        .is_some_and(|reason| !matches!(reason, "refusal" | "schema_enforcement_failed"))
         && !message["usage"]["iterations"]
             .as_array()
             .is_some_and(|items| items.iter().any(|item| item["type"] == "fallback_message"))

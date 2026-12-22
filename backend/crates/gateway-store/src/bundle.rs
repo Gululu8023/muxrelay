@@ -89,7 +89,7 @@ async fn connect(mut config: StoreConfig, read_only: bool) -> StoreResult<StoreB
     let pool = if read_only {
         postgres::connect_read_only(&database_url, config.pool).await?
     } else {
-        postgres::connect_and_migrate(&database_url, config.pool).await?
+        postgres::connect_and_migrate(&database_url, config.pool, config.timezone).await?
     };
     let observability_query_budget = postgres::ObservabilityQueryBudget::try_new(
         config.pool.observability_max_connections(),
@@ -171,13 +171,10 @@ async fn connect(mut config: StoreConfig, read_only: bool) -> StoreResult<StoreB
         }),
         Arc::new(
             postgres::PgAdminClientKeyStore::new(pool.clone(), observability_query_budget.clone())
-                .with_runtime(
-                    redis::RedisClientAdmissionRepository::new(
-                        redis_connection.clone(),
-                        REDIS_NAMESPACE,
-                    )?,
-                    config.timezone,
-                ),
+                .with_runtime(redis::RedisClientAdmissionRepository::new(
+                    redis_connection.clone(),
+                    REDIS_NAMESPACE,
+                )?),
         ),
         Arc::new(
             postgres::PgAdminObservabilityStore::new(

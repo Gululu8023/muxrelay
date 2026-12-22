@@ -12,7 +12,7 @@ import StatusText from '@/domain/shared/StatusText.vue'
 import EnumChip from '@/domain/shared/EnumChip.vue'
 import GroupSwatches from '@/domain/shared/GroupSwatches.vue'
 import { useToast } from '@/composables/useToast'
-import { fmtCompact, fmtRelative } from '@/utils/format'
+import { fmtRelative } from '@/utils/format'
 import KeyFormDialog from '@/domain/key/KeyFormDialog.vue'
 import KeyUseDialog from '@/domain/key/KeyUseDialog.vue'
 import KeyQuotaInline from '@/domain/key/KeyQuotaInline.vue'
@@ -30,7 +30,7 @@ import { ApiError } from '@/api/request'
 import { getApiKeys, mutateApiKey, revealApiKey } from '@/api/modules/keys'
 import type { ApiKey, BudgetPeriod, KeyAction } from '@/api/modules/keys'
 import { operationError } from '@/utils/errors'
-import { formatDate, formatNumber, formatUsd, t } from '@/i18n'
+import { formatDate, formatNumber, t } from '@/i18n'
 
 const route = useRoute()
 const search = usePageState('keys.search', ''), status = usePageState('keys.status', 'all'), sort = usePageState('keys.sort', 'createdAt')
@@ -75,14 +75,13 @@ const allColumns = computed<TableColumn[]>(() => [
   // 限流时第二行显示「预计 <日期时间> 恢复」，需容下完整时间
   { key: 'status', label: t('console.key.status'), width: '220px' },
   { key: 'groups', label: t('console.key.scope'), width: '200px' },
-  { key: 'quota', label: t('console.key.quota'), width: '280px' },
+  { key: 'quota', label: t('console.key.quota'), width: '340px' },
   { key: 'limits', label: t('console.key.liveConcurrency'), width: '110px', kind: 'number' },
-  { key: 'today', label: t('console.key.today'), width: '120px', kind: 'number' },
   { key: 'lastUsedAt', label: t('console.key.lastUsedAt'), width: '100px', kind: 'time' },
   { key: 'createdAt', label: t('console.key.createdAt'), width: '190px', kind: 'time' },
   { key: 'actions', label: t('console.actions'), width: '150px', kind: 'actions' },
 ])
-const { columns, options: columnOptions, toggle: toggleColumn, reset: resetColumns } = useColumnVisibility('keys', () => allColumns.value, ['name', 'prefix', 'status', 'groups', 'quota', 'limits', 'today', 'lastUsedAt', 'actions'], ['name'])
+const { columns, options: columnOptions, toggle: toggleColumn, reset: resetColumns } = useColumnVisibility('keys', () => allColumns.value, ['name', 'prefix', 'status', 'groups', 'quota', 'limits', 'lastUsedAt', 'actions'], ['name'])
 const form = ref<{ open: boolean, key: ApiKey | null }>({ open: false, key: null })
 const using = ref<ApiKey | null>(null)
 const statistics = ref<ApiKey | null>(null), batch = ref<ApiKey[] | null>(null)
@@ -93,7 +92,7 @@ const menu = (): MenuItem[] => [
 ]
 const pending = ref<{ action: KeyAction, items: ApiKey[] } | null>(null)
 const resetPeriod = ref<BudgetPeriod>('weekly')
-const resetOptions = computed(() => (['weekly', 'thirtyDay', 'lifetime', 'all'] as const)
+const resetOptions = computed(() => (['daily', 'weekly', 'thirtyDay', 'lifetime', 'all'] as const)
   .map(value => ({ value, label: t(value === 'all' ? 'console.all' : 'console.key.' + value + 'Short') })))
 const busy = ref(false), stopped = ref(false)
 type Outcome = { id: string, label: string, state: 'pending' | 'success' | 'failed' | 'skipped' | 'unknown', message?: string, active?: boolean }
@@ -172,7 +171,6 @@ function saved() { if (form.value.key) selection.value.delete(form.value.key.id)
         <template #cell-groups="{ row }"><GroupSwatches v-if="row.groups.length" :groups="row.groups" labeled /><EnumChip v-else :label="t('console.key.allAccounts')" :title="t('console.key.v5a4901b0a6')" /></template>
         <template #cell-quota="{ row }"><KeyQuotaInline :key-item="row" /></template>
         <template #cell-limits="{ row }"><div class="keys__stack mono"><span>{{ row.liveConcurrency === null ? t('console.unknown') : formatNumber(row.liveConcurrency) }} / <UUnlimited v-if="row.maxConcurrency === 0" /><template v-else>{{ formatNumber(row.maxConcurrency) }}</template></span><span class="faint">RPM {{ row.requestsPerMinute === 0 ? '∞' : formatNumber(row.requestsPerMinute) }}</span></div></template>
-        <template #cell-today="{ row }"><div class="keys__stack" :title="t('console.key.todayHint')"><span>{{ row.today ? t('console.key.requestCount', { count: fmtCompact(row.today.requests) }) : t('console.unknown') }}</span><span class="faint" :title="formatUsd(row.today?.costUsd ?? null, 'exact')">{{ formatUsd(row.today?.costUsd ?? null) }}<small v-if="row.today?.unknownCostCount || row.today?.hasMissingContributionCost" class="is-warnc" :title="t('console.key.missingCost')"> †</small><small v-if="row.today?.pendingCount" :title="t('console.key.pendingCost')"> …</small><small v-if="row.today?.contributionCount" :title="t('console.key.contributedCost')"> ‡</small></span></div></template>
         <template #cell-lastUsedAt="{ row }"><span :title="row.lastUsedAt ? formatDate(row.lastUsedAt) : undefined">{{ row.lastUsedAt ? fmtRelative(Date.parse(row.lastUsedAt)) : t('console.key.never') }}</span></template>
         <template #cell-createdAt="{ row }"><span class="mono">{{ formatDate(row.createdAt) }}</span></template>
         <template #cell-actions="{ row }"><div class="row-actions" @click.stop>

@@ -194,6 +194,11 @@ async fn client_key_validation_should_identify_the_invalid_field_without_echoing
             "累计美元限额须非负，整数和小数各最多 10 位",
         ),
         (
+            "dailyLimitUsd",
+            json!("-1"),
+            "每日美元限额须非负，整数和小数各最多 10 位",
+        ),
+        (
             "weeklyLimitUsd",
             json!("0.00000000001"),
             "每周美元限额须非负，整数和小数各最多 10 位",

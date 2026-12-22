@@ -77,6 +77,15 @@ pub(super) fn admin_account_store(pool: &PgPool) -> PgAdminAccountStore {
 
 impl TestDatabase {
     pub(super) async fn create(label: &str) -> Option<Self> {
+        let db = Self::empty(label).await?;
+        TEST_MIGRATOR
+            .run(&db.pool)
+            .await
+            .expect("apply test migrations");
+        Some(db)
+    }
+
+    async fn empty(label: &str) -> Option<Self> {
         let database_url = crate::support::test_env("MUXRELAY_TEST_DATABASE_URL")?;
         // UUID 放在前面，长标签被 PostgreSQL 截断时仍保留完整隔离标识
         let schema = format!("muxrelay_store_{}_{label}", Uuid::new_v4().simple());
@@ -99,10 +108,6 @@ impl TestDatabase {
             .connect_with(options.options([("search_path", schema.as_str())]))
             .await
             .expect("connect isolated test schema");
-        TEST_MIGRATOR
-            .run(&pool)
-            .await
-            .expect("apply test migrations");
         Some(Self {
             admin,
             pool,

@@ -221,8 +221,8 @@ pub(crate) struct Profiles {
 
 impl Profiles {
     pub fn new(cache: Arc<dyn ProviderArtifactProfileCachePort>) -> Self {
-        // 2026-11-12 官方发布基线；离线使用时明确标为 baseline，不能冒充已同步。
-        let releases = [("latest", "2.1.323"), ("stable", "2.1.311")]
+        // 2026-12-21 官方发布基线；离线使用时明确标为 baseline，不能冒充已同步。
+        let releases = [("latest", "2.1.354"), ("stable", "2.1.352")]
             .into_iter()
             .map(|(channel, version)| {
                 (
@@ -407,7 +407,7 @@ impl Profiles {
             } else if release.verified_at.is_some() {
                 "official"
             } else {
-                "baseline-2026-11-12"
+                "baseline-2026-12-21"
             }
             .into(),
             verified_at: selection

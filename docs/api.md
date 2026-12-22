@@ -249,7 +249,7 @@ WebSocket message 和 frame 不设置网关私有长度上限；请求字段与�
 | `GET` | `/v1/models/{model_id}` | 返回 OpenAI 兼容的单模型详情 |
 | `POST` | `/v1/providers/{provider}/models/{model}/count_tokens` | 调用指定 Provider/model 声明的精确 Token 计数；请求和响应均为 JSON |
 | `GET` / `POST` | `/v1/providers/{provider}/http/{endpoint}` | 调用指定 Provider 预先声明的固定 HTTP 操作；不是任意 URL 代理 |
-| `GET` | `/v1/usage` | 查询当前 Client Key 的 7 日、30 日和累计额度，仅使用网关已结算的 USD 账本 |
+| `GET` | `/v1/usage` | 查询当前 Client Key 的每日、7 日、30 日和累计额度，仅使用网关已结算的 USD 账本 |
 
 ### Chat Completions 请求
 
@@ -799,10 +799,11 @@ Client Key 达到任一金额限额时返回 `429`，`error.type` 为 `usage_lim
 | 耗尽项 | `error.code` | 恢复条件 |
 | --- | --- | --- |
 | 累计 | `key_lifetime_budget_exceeded` | 管理员重置或调整上限 |
-| 30 日 | `key_thirty_day_budget_exceeded` | 当前 720 小时周期结束 |
+| 30 日 | `key_thirty_day_budget_exceeded` | 当前 720 小时周期结束，首期未开启时需管理员重置或调高上限 |
 | 7 日 | `key_weekly_budget_exceeded` | 原生窗口结束，显式窗口需管理员处理 |
+| 每日 | `key_daily_budget_exceeded` | 部署时区次日零点 |
 
-所有限制都能自动解除时，`Retry-After` 按最晚恢复时间计算。累计限额耗尽或显式窗口阻止自动恢复时省略此响应头。
+所有限制都能自动解除时，`Retry-After` 按最晚恢复时间计算。累计限额耗尽、首期未开启时结转费用已达 30 日上限或显式窗口阻止自动恢复时省略此响应头。
 普通 429 限流仍独立处理
 
 OpenAI 选号阶段确认本次可选账号全部额度耗尽时，HTTP 返回 `429`，WebSocket 错误帧返回
@@ -825,7 +826,7 @@ OpenAI 选号阶段确认本次可选账号全部额度耗尽时，HTTP 返回 `
 
 `GET /v1/usage` 使用同一数据面入口认证，默认传入 `Authorization: Bearer <Client Key>`；
 不接受会话 Cookie、管理 API Key 或查询参数。
-只返回当前 Key 的 7 日、30 日和累计额度，不包含明文 Key、账号资料或其他 Key 的数据。查询本身不执行模型推理、扣费或占用推理并发/RPM，
+只返回当前 Key 的每日、7 日、30 日和累计额度，不包含明文 Key、账号资料或其他 Key 的数据。查询本身不执行模型推理、扣费或占用推理并发/RPM，
 不更新最近使用时间或开启预算窗口；额度耗尽后仍可查询。已配置的入口认证和 request 中间件仍按授权执行
 
 成功响应直接返回以下 JSON，不使用管理接口信封，所有响应带 `Cache-Control: no-store`：
@@ -833,6 +834,7 @@ OpenAI 选号阶段确认本次可选账号全部额度耗尽时，HTTP 返回 `
 ```json
 {
   "unit": "USD",
+  "daily": { "total": "2", "used": "1.25", "remaining": "0.75", "resetsAt": "2026-09-22T16:00:00Z" },
   "weekly": { "total": "5", "used": "2.35", "remaining": "2.65", "resetsAt": "2026-09-27T16:00:00Z" },
   "thirtyDay": { "total": "20", "used": "8", "remaining": "12", "resetsAt": "2026-10-10T08:15:00Z" },
   "lifetime": { "total": null, "used": "32.1", "remaining": null, "resetsAt": null }
@@ -841,7 +843,7 @@ OpenAI 选号阶段确认本次可选账号全部额度耗尽时，HTTP 返回 `
 
 金额使用十进制字符串，`total` 为当前周期限额，`used` 为该周期已结算金额，`remaining` 为限额减已用且最低为零。
 不限额时 `total`、`remaining` 均为 `null`，仍返回已用金额。`resetsAt` 为 RFC3339 窗口结束时间。
-7 日和 30 日窗口尚未开启时，`resetsAt` 为 `null`，`used` 为 `"0"`。
+每日、7 日和 30 日窗口尚未开启时，`resetsAt` 为 `null`。旧密钥的 `thirtyDay.used` 可以包含升级时结转的用量，其余未开启窗口的 `used` 为 `"0"`。
 原生 7 日窗口到期后等待下次使用，显式 7 日窗口到期后仍返回已结算金额和结束时间。
 30 日窗口开启后连续顺延，跨期查询返回当前周期的结束时间。累计用量不自动清零，`lifetime.resetsAt` 始终为 `null`。
 修改限额、管理员重置和费用结算均复用现有 Key 账本，不从请求日志重算余额
@@ -915,6 +917,11 @@ veil 未就绪时，有效 Claude 推理、计数、目录、诊断与后台请�
 
 Claude 使用原生 Messages/count_tokens 终端，保持 JSON/SSE 的协议语义和一次性响应恢复。
 
+Claude 5.6 使用 `claude-opus-5-6` 或 `claude-sonnet-5-6`，可用性以当前 Key 的账号目录为准。
+Claude Code 从 `2.1.354` 起支持这两个 ID。回传带签名的思考块时要保留此前的消息、系统提示和工具定义，
+网关不会自动启用 `drop_block`。客户端参数限制见 [Opus 迁移指南](https://platform.claude.com/docs/en/models/opus-5-6/migration-guide)
+和 [Sonnet 迁移指南](https://platform.claude.com/docs/en/models/sonnet-5-6/migration-guide)。
+
 账号级限额在尚未交付内容且允许安全重放时触发内部换号；仍有可用账号时立即继续调度，
 失败账号的长 `Retry-After` 不延迟其他账号，也不进入换号成功的响应。
 本地调度确认本次请求范围内所有账号额度均耗尽时，返回 `429 rate_limit_error`，
@@ -925,6 +932,9 @@ Claude 使用原生 Messages/count_tokens 终端，保持 JSON/SSE 的协议语�
 保持各自终态语义，不推断为全池额度耗尽。客户端是否遵循停止重试头由其实现决定。
 请求记录将上述本地账号池拒绝归为网关错误，不伪造上游 HTTP 状态码。
 
+上游 `429 rate_limit_error` 的 `error.details.error_code` 为 `schema_compilation_rate_limit_exceeded` 时，
+组织的 JSON Schema 编译时间已用尽。网关返回原始错误并保留上游提供的 `Retry-After`，不换号、不冷却账号或模型。
+
 Messages 和 count_tokens 保留原始 query 的编码、顺序与重复参数，固定转发到各自上游端点。
 本次支持原生 HTTP JSON/SSE 与 Messages Thread；不提供透明 tunnel，也不将 Responses WebSocket 转成 Claude。
 
@@ -934,7 +944,8 @@ Thread 使用 `message-threads-2026-08-12` beta；`{"thread":{"type":"create"}}`
 跨 Key/权限拒绝返回 403，身份配置、协议或 veil 状态变化返回 409，检查点存储不可用返回 503。
 稳定错误码在 `error.details.error_code` 中；409 后需携带完整历史创建新 Thread。
 成功终态须先提交符合条件的检查点；存储失败发生在流开始后时返回原生 SSE `error`，不再发送成功终止。
-`refusal` 或含 `fallback_message` iteration 的完整响应仍正常返回，但不登记为可续接检查点。
+`stop_reason` 为 `refusal`、`schema_enforcement_failed` 或含 `fallback_message` iteration 的完整响应正常返回，但不登记为可续接检查点。
+结构化输出未通过校验时，HTTP 200 和正常结束的 SSE 仍按返回的用量计费。客户端应忽略该轮工具调用，去掉该轮输出后重建 Thread。
 Redis 记录沿用现有 TTL/容量边界；到期或淘汰后客户端须以完整历史重新创建。
 
 Messages 要求 JSON object、有效的 `model` 和正整数 `max_tokens`。
@@ -1050,7 +1061,7 @@ profile 或账号事务失败后，同一 owner 可在原有效期内继续提�
 全部还包括取消与进行中的请求；一次请求只占一条记录。分页响应为 `{ items, currentPage, pageSize, total }`
 
 overview 返回 `analytics`、`asOf`、`asOfDisplay`、`startTime`、`endTime`、`key`、`summary`、`trend`、`healthTimeline`。
-`key` 包含名称、掩码前缀、可用平台 `providerKinds`、并发/RPM、实时 `liveConcurrency`、7 日、30 日和累计限额、已用 USD、窗口边界与累计起点。零限额表示不限，
+`key` 包含名称、掩码前缀、可用平台 `providerKinds`、并发/RPM、实时 `liveConcurrency`、每日、7 日、30 日和累计限额、已用 USD、窗口边界与累计起点。零限额表示不限，
 未启动窗口的重置时间为 null。额度使用现有结算账本，不受日志日期或模型筛选影响。
 `availability={kind,reasons,resumesAt}` 按启停和真实预算窗口判定，`kind` 为 `ok/limited/disabled`，不保证上游账号池可用。
 `weeklyWindowExplicit` 为 true 时，`weeklyResetsAt` 是停止准入的到期边界，到期后不自动续期。
@@ -1968,13 +1979,13 @@ Key 列表还支持 `groupId`，用于分组绑定名单的服务端筛选与分
 | `POST` | `/api/admin/client-keys/batch-update` | `ids`、`expectedUpdatedAt` 及局部更新字段 | 原子编辑 1～1000 把不同的 Key，返回 `{ updated, configRevision }` |
 | `GET` | `/api/admin/client-keys/statistics` | `id`、`period?`、`metric?`、`asOf?`、`includeModels?`、`pageSize?` | 只读预算、按日模型趋势及总计；`includeModels=true` 时同一次日/模型聚合附带 `models` 第一页，默认 20、上限 100 |
 | `GET` | `/api/admin/client-keys/statistics/models` | `id`、`period?`、`asOf?`、`page?`、`pageSize?`、`sortBy?` | 同周期的模型分页总计、活跃天数与单日峰值请求数 |
-| `POST` | `/api/admin/client-keys/reset-budget` | `{ id, period }` | 管理员清零指定用量，`period` 为 `weekly`、`thirtyDay`、`lifetime` 或 `all` |
+| `POST` | `/api/admin/client-keys/reset-budget` | `{ id, period }` | 管理员清零指定用量，`period` 为 `daily`、`weekly`、`thirtyDay`、`lifetime` 或 `all` |
 | `POST` | `/api/admin/client-keys/enable` | `{ id }` | 启用 |
 | `POST` | `/api/admin/client-keys/disable` | `{ id }` | 禁用 |
 | `POST` | `/api/admin/client-keys/delete` | `{ id }` | 删除 |
 
 创建字段为 `name`、可选 `label`、`groupIds`、`maxConcurrency`、`requestsPerMinute`、可选
-`weeklyLimitUsd`、`thirtyDayLimitUsd`、`lifetimeLimitUsd`、`customKey`、`providerRequestProfileOverrides`。更新请求携带 `id` 和详情返回的 `expectedUpdatedAt`，不接受 `customKey`。
+`dailyLimitUsd`、`weeklyLimitUsd`、`thirtyDayLimitUsd`、`lifetimeLimitUsd`、`customKey`、`providerRequestProfileOverrides`。更新请求携带 `id` 和详情返回的 `expectedUpdatedAt`，不接受 `customKey`。
 `groupIds` 必须显式提交：空数组派生 `routingScope: "all"`，非空数组派生
 `routingScope: "groups"`。响应同时返回分组引用 `groups`，以及从当前有效账号池派生、仅供展示的
 `providerKinds`。创建和 reveal 响应会返回完整明文 Key，调用方
@@ -1984,23 +1995,18 @@ Key 列表还支持 `groupId`，用于分组绑定名单的服务端筛选与分
 
 `page` 从 1 开始，`pageSize` 为 1–200（默认 50）。返回 `{ items, total, page, pageSize, asOf }`；不接受旧 `cursor` / `limit`。
 `enabled` 筛选启停，`nearLimit=true` 筛选任一可见限额用量达到 90% 的密钥，包含已用尽密钥，零限额不参与。
-筛选、排序和总数在数据库执行；总数、页记录、预算和今日费用共用 repeatable-read 快照与 `asOf`。
+筛选、排序和总数在数据库执行；总数、页记录和预算共用 repeatable-read 快照与 `asOf`。
 排序支持 `name`、`enabled`、`createdAt`、`lastUsedAt`，默认创建时间倒序；最近使用的未知值始终排在末尾。
 
 `liveConcurrency` 读取 Redis 时钟下尚未过期的请求准入租约，空闲 WebSocket 不占用名额；它是列表读取期间的实时值。
-`today` 按部署时区和请求开始时间统计自然日，独立于按完成时间结算的预算账本：
+列表和详情的今日用量读 `dailyUsedUsd`，不再返回独立的 `today` 对象。按模型和时段查看的历史趋势仍按请求开始时间统计。
 
-- `requests`：实际请求数，包含导入用量汇总。
-- `costUsd`：可空十进制字符串；无任何观测为零，有观测但没有已知金额为未知。部分计价只汇总已知部分。
-- `unknownCostCount`、`pendingCount`：原生终态未计价数与在途数；失败、取消、中断不直接等于零费用。
-- `contributionCount`、`hasMissingContributionCost`：外部汇总数量与缺失费用标记；汇总按桶起始时间归属，不伪造逐请求覆盖。
-
-普通详情不执行列表用量统计，`today` 与 `liveConcurrency` 为 `null`。编辑在控制面版本锁和 Key 行锁内检查 `expectedUpdatedAt`；
+普通详情的 `liveConcurrency` 为 `null`。编辑在控制面版本锁和 Key 行锁内检查 `expectedUpdatedAt`；
 不一致返回 HTTP 409（`40902`）。单把编辑按 Provider 分别核对身份配置和安装种子。同一平台的身份配置整体取舍，种子单独合并。最近使用和预算结算不改变此配置版本。
 
 ### 批量编辑与模型统计
 
-批量更新接受 `groupIds`、`enabled`、`maxConcurrency`、`requestsPerMinute`、`weeklyLimitUsd`、`thirtyDayLimitUsd`、`lifetimeLimitUsd`、
+批量更新接受 `groupIds`、`enabled`、`maxConcurrency`、`requestsPerMinute`、`dailyLimitUsd`、`weeklyLimitUsd`、`thirtyDayLimitUsd`、`lifetimeLimitUsd`、
 `providerRequestProfileOverrides`、`installationSeed`。省略字段逐把保留；显式零限额表示不限。
 `groupIds: []` 切为全部账号。每把 Key 的最终分组和画像均须合法，任一 Key 不存在或校验失败则整批回滚。
 批量画像沿用各把 Key、各 Provider 的安装种子；画像内不接受 `installationSeed`，独立顶层种子为带连字符 UUID，
@@ -2076,17 +2082,20 @@ Anthropic 的画像与安装种子同样保存在 `providerRequestProfileOverrid
 
 | 限额 | 上限 | 已用金额 | 时间 |
 | --- | --- | --- | --- |
+| 每日 | `dailyLimitUsd` | `dailyUsedUsd` | `dailyResetsAt` 为部署时区次日零点 |
 | 7 日 | `weeklyLimitUsd` | `weeklyUsedUsd` | `weeklyResetsAt` 为窗口结束时间 |
 | 30 日 | `thirtyDayLimitUsd` | `thirtyDayUsedUsd` | `thirtyDayResetsAt` 为下一次重置时间 |
 | 累计 | `lifetimeLimitUsd` | `lifetimeUsedUsd` | `lifetimeStartedAt` 为累计起点 |
 
+- 日窗口按部署时区的自然日划分。跨午夜请求计入完成日，恰好在零点完成的计入新一天。外部汇总不计入限额。日限额耗尽时，`availability.reasons` 包含 `daily_limit`。
 - 原生 7 日窗口从首次准入当天的部署时区日界起持续七个日历日，到期后在下一次使用时重新开启。切换部署时区保留当前窗口的起止点和金额，新窗口与旧窗口不重叠。
 - 仅 7 日限额支持显式窗口。指定的窗口未开始或已到期时拒绝准入，零限额也不例外。到期后保留已用金额与结束时间，等待管理员处理。
 - 30 日窗口从首次通过预算检查的时刻起每 720 小时重置。即使停用或跨过多个周期，重置时间也按原起点顺延。例如首次准入为 1 月 15 日 10:00 UTC，下一次重置为 2 月 14 日 10:00 UTC。
+  旧密钥首期的 `thirtyDayUsedUsd` 包含升级时结转的费用，结转不会开启窗口或改变已有重置时间。7 日和 30 日周期独立，换期或单独重置后，30 日用量可能小于 7 日用量。
 - 累计用量从密钥创建或最近一次手动重置开始，不自动清零。升级时从完整的费用事件回填，历史不完整的密钥从升级时开始累计。
 
-手动重置返回 `{ id }`，仅清零指定项，保留上限和历史费用。重置 7 日限额会退出显式模式，重置 30 日限额会清除原周期起点，两者均在下次使用时重新开启。
-重置累计限额会将累计起点更新为重置时刻。`all` 同时重置三项。操作写入管理员审计，不改变上游账号额度。
+手动重置返回 `{ id }`，仅清零指定项，保留上限和历史费用。重置日限额后从重置时刻重新计费，仍在次日零点结束。重置 7 日限额会退出显式模式，重置 30 日限额会清除原周期起点，两者均在下次使用时重新开启。
+重置累计限额会将累计起点更新为重置时刻。`all` 同时重置四项。操作写入管理员审计，不改变上游账号额度。
 重置前完成的迟到费用不会计入新周期或开启窗口。重置后完成的在途请求仍会计费，若先于下一次准入结算，可从完成时间开启新的 30 日窗口。
 
 费用按请求完成时间归属窗口。并发按同一 Key 的执行中请求累计，包含 SSE 与每个 WebSocket
@@ -2511,8 +2520,9 @@ Chat Completions 和 Responses 通过原生 OpenAI Provider 选号时，缺少�
 Token，范围 0～1000000、最多四位小数。`"0"` 表示免费，缺少整个档位表示继承；不能只缺少部分单价
 
 `bands` 可用键为 `standard`、`fast`、`ultrafast`、`flex`、`long_standard`、`long_fast`、`long_ultrafast`、`long_flex`、`image`。
-OpenAI 长上下文为输入超过 272000 Token，Anthropic 已知 Sonnet 模型为输入超过 200000 Token；仍按 Provider 支持的
-模型与服务档位判断是否能估算。OpenAI 内置 Ultrafast 价目覆盖 `gpt-6.2-astra`、`gpt-6.2-sol`、`gpt-6-astra` 与 `gpt-6.1-sol`。
+OpenAI 长上下文为输入超过 272000 Token。Anthropic 仅在内置或自定义价格包含对应长上下文档时切档，
+Haiku 5.5 的阈值为输入超过 100000 Token，其他模型为超过 200000 Token，输入含缓存读取和写入。
+OpenAI 内置 Ultrafast 价目覆盖 `gpt-6.2-astra`、`gpt-6.2-sol`、`gpt-6-astra` 与 `gpt-6.1-sol`。
 Anthropic 不接受 `flex`、`long_flex`、`ultrafast`、`long_ultrafast`、`image`。图像端点的 `standard`
 用于文本输入，`image` 用于图像 Token；不能用文本输出单价替代图像输出单价。用量无法完整拆分时不估算
 
@@ -2523,6 +2533,14 @@ Anthropic 请求费用仍是公开 API 等价估算，不代表订阅扣费或 P
 实际服务档位与速度分别来自响应 `usage.service_tier`、`usage.speed`；Priority 不等于 Fast，
 请求 `service_tier=auto` 也不代表实际档位。响应速度优先于请求速度；普通请求缺少速度时按标准价估算，
 请求 Fast 却没有响应速度、缺少对应价格档位、Batch 或包含未计价服务端工具时保持费用未知。
+按[官方价目](https://platform.claude.com/docs/en/about-claude/pricing)，Claude 5.6 内置标准价全上下文同价，单位为 USD / 百万 Token。
+直连不套用 Google Cloud 的 Fast 价格。
+
+| 模型 | 输入 | 输出 | 缓存读取 | 5 分钟写入 | 1 小时写入 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `claude-opus-5-6` | 4 | 20 | 0.20 | 5 | 8 |
+| `claude-sonnet-5-6` | 2 | 10 | 0.10 | 2.50 | 4 |
+
 内置目录包含 `claude-fable-5-2`、`claude-mythos-5-2`：标准输入 / 输出 / 缓存读取为 8 / 40 / 0.20，
 Fast 为 16 / 80 / 0.40 USD / 百万 Token；5 分钟 / 1 小时缓存写入分别为标准 10 / 16、Fast 20 / 32。
 内置 Fast 价还覆盖 `claude-opus-5-5`、`claude-opus-5`、`claude-opus-4-8`，全上下文同价；
@@ -2961,10 +2979,10 @@ Key 自助页的 Key 范围由服务端固定，不开放账号文本搜索。`m
 | `admission.observedAt` | 本次限额准入观测时间，UTC 时间戳 |
 | `admission.keyQueueWaitMs` | 密钥并发队列的实际等待毫秒数；已观测且未排队为 0 |
 | `admission.gatewayPreparationMs` | 从准入开始到首次交给 Provider 的毫秒数，含密钥排队、路由及前置处理，不含 Provider 内部账号选择及上游执行 |
+| `admission.budget.daily` | 此次准入使用的日限额与用量窗口，旧请求未记录时省略 |
 | `admission.budget.weekly` | 此次准入判断使用的 7 日限额与用量窗口 |
 | `admission.budget.thirtyDay` | 此次准入使用的 30 日限额与用量窗口，旧请求未记录时省略 |
 | `admission.budget.lifetime` | 当时的累计限额、用量和累计起点，`windowEnd` 为 `null`，旧请求未记录时省略 |
-| `admission.budget.daily` | 仅在历史请求实际记录了日限额时返回 |
 | `attempts` | 以尝试序号为 JSON 对象键的历史观测，可能仅包含部分尝试 |
 | `attempts[n].outbound` | `{ "kind": "direct" }` 表示本次尝试直连；`{ "kind": "proxy", "endpoint": "..." }` 表示已移除用户名、密码的代理端点；缺失不能解释为直连 |
 | `attempts[n].accountSelectionMs` | 本次账号选择总耗时，包含账号并发排队 |

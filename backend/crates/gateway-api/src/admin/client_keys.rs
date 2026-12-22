@@ -160,6 +160,7 @@ pub struct CreateClientKeyRequest {
     group_ids: Vec<String>,
     max_concurrency: u64,
     requests_per_minute: u64,
+    daily_limit_usd: Option<String>,
     weekly_limit_usd: Option<String>,
     thirty_day_limit_usd: Option<String>,
     lifetime_limit_usd: Option<String>,
@@ -197,6 +198,7 @@ impl CreateClientKeyRequest {
             label: self.label,
             group_ids,
             budget: ClientBudgetLimits {
+                daily_usd: parse_budget(self.daily_limit_usd, "dailyLimitUsd")?.unwrap_or_default(),
                 weekly_usd: parse_budget(self.weekly_limit_usd, "weeklyLimitUsd")?
                     .unwrap_or_default(),
                 thirty_day_usd: parse_budget(self.thirty_day_limit_usd, "thirtyDayLimitUsd")?
@@ -225,6 +227,7 @@ pub struct UpdateClientKeyRequest {
     group_ids: Vec<String>,
     max_concurrency: u64,
     requests_per_minute: u64,
+    daily_limit_usd: Option<String>,
     weekly_limit_usd: Option<String>,
     thirty_day_limit_usd: Option<String>,
     lifetime_limit_usd: Option<String>,
@@ -248,6 +251,7 @@ impl UpdateClientKeyRequest {
             name: self.name,
             label: self.label,
             group_ids,
+            daily_limit_usd: parse_budget(self.daily_limit_usd, "dailyLimitUsd")?,
             weekly_limit_usd: parse_budget(self.weekly_limit_usd, "weeklyLimitUsd")?,
             thirty_day_limit_usd: parse_budget(self.thirty_day_limit_usd, "thirtyDayLimitUsd")?,
             lifetime_limit_usd: parse_budget(self.lifetime_limit_usd, "lifetimeLimitUsd")?,
@@ -270,6 +274,7 @@ pub struct ResetClientKeyBudgetRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum BudgetResetPeriod {
+    Daily,
     Weekly,
     ThirtyDay,
     Lifetime,
@@ -282,6 +287,7 @@ impl ResetClientKeyBudgetRequest {
         Ok(ResetClientKeyBudget {
             id: client_key_id(self.id, "clientKeyMutationNotFound")?,
             period: match self.period {
+                BudgetResetPeriod::Daily => ClientKeyBudgetPeriod::Daily,
                 BudgetResetPeriod::Weekly => ClientKeyBudgetPeriod::Weekly,
                 BudgetResetPeriod::ThirtyDay => ClientKeyBudgetPeriod::ThirtyDay,
                 BudgetResetPeriod::Lifetime => ClientKeyBudgetPeriod::Lifetime,
@@ -331,15 +337,19 @@ impl ClientKeyMutationRequest {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ClientBudgetView {
+    daily_limit_usd: String,
     weekly_limit_usd: String,
     thirty_day_limit_usd: String,
     lifetime_limit_usd: String,
+    daily_used_usd: String,
     weekly_used_usd: String,
     thirty_day_used_usd: String,
     lifetime_used_usd: String,
     // 显式窗口在结束时停止准入，不能把这个边界解释为自动续期。
     weekly_window_explicit: bool,
+    daily_resets_at: Option<DateTime<Utc>>,
     weekly_resets_at: Option<DateTime<Utc>>,
+    daily_resets_at_display: Option<String>,
     weekly_resets_at_display: Option<String>,
     thirty_day_resets_at: Option<DateTime<Utc>>,
     thirty_day_resets_at_display: Option<String>,
@@ -360,16 +370,22 @@ impl
         ),
     ) -> Self {
         Self {
+            daily_limit_usd: budget.limits.daily_usd.canonical(),
             weekly_limit_usd: budget.limits.weekly_usd.canonical(),
             thirty_day_limit_usd: budget.limits.thirty_day_usd.canonical(),
             lifetime_limit_usd: budget.limits.lifetime_usd.canonical(),
+            daily_used_usd: budget.daily_used_usd.canonical(),
             weekly_used_usd: budget.weekly_used_usd.canonical(),
             thirty_day_used_usd: budget.thirty_day_used_usd.canonical(),
             lifetime_used_usd: budget.lifetime_used_usd.canonical(),
+            daily_resets_at_display: budget
+                .daily_resets_at()
+                .map(|value| time.datetime(&value.into())),
             weekly_resets_at_display: budget
                 .weekly_resets_at()
                 .map(|value| time.datetime(&value.into())),
             weekly_window_explicit: budget.weekly_window.is_some_and(|window| window.explicit),
+            daily_resets_at: budget.daily_resets_at().map(DateTime::from),
             weekly_resets_at: budget.weekly_resets_at().map(DateTime::from),
             thirty_day_resets_at: budget.thirty_day_resets_at().map(DateTime::from),
             thirty_day_resets_at_display: budget
@@ -379,17 +395,6 @@ impl
             lifetime_started_at_display: budget.lifetime_start.map(|v| time.datetime(&v.into())),
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ClientKeyTodayView {
-    requests: u64,
-    cost_usd: Option<String>,
-    unknown_cost_count: u64,
-    pending_count: u64,
-    contribution_count: u64,
-    has_missing_contribution_cost: bool,
 }
 
 /// 不含完整 Key 的管理端安全视图
@@ -406,7 +411,6 @@ pub struct ClientKeyView {
     provider_kinds: Vec<String>,
     prefix: String,
     live_concurrency: Option<u64>,
-    today: Option<ClientKeyTodayView>,
     enabled: bool,
     max_concurrency: u64,
     requests_per_minute: u64,
@@ -453,14 +457,6 @@ impl From<(ClientKeyRecord, crate::time::TimePresenter)> for ClientKeyView {
                 .collect(),
             prefix: record.prefix,
             live_concurrency: record.live_concurrency,
-            today: record.today.map(|value| ClientKeyTodayView {
-                requests: value.requests,
-                cost_usd: value.cost_usd.map(|amount| amount.as_str().to_owned()),
-                unknown_cost_count: value.unknown_cost_count,
-                pending_count: value.pending_count,
-                contribution_count: value.contribution_count,
-                has_missing_contribution_cost: value.has_missing_contribution_cost,
-            }),
             enabled: record.enabled,
             max_concurrency: record.limits.max_concurrency,
             requests_per_minute: record.limits.requests_per_minute,
@@ -803,6 +799,7 @@ pub struct BatchUpdateClientKeysRequest {
     enabled: Option<bool>,
     max_concurrency: Option<u64>,
     requests_per_minute: Option<u64>,
+    daily_limit_usd: Option<String>,
     weekly_limit_usd: Option<String>,
     thirty_day_limit_usd: Option<String>,
     lifetime_limit_usd: Option<String>,
@@ -845,6 +842,7 @@ impl BatchUpdateClientKeysRequest {
             enabled: self.enabled,
             max_concurrency: self.max_concurrency,
             requests_per_minute: self.requests_per_minute,
+            daily_limit_usd: parse_budget(self.daily_limit_usd, "dailyLimitUsd")?,
             weekly_limit_usd: parse_budget(self.weekly_limit_usd, "weeklyLimitUsd")?,
             thirty_day_limit_usd: parse_budget(self.thirty_day_limit_usd, "thirtyDayLimitUsd")?,
             lifetime_limit_usd: parse_budget(self.lifetime_limit_usd, "lifetimeLimitUsd")?,
@@ -1059,6 +1057,7 @@ fn map_wire_error(error: WireValidationError) -> AdminError {
         "groupIds" => "账号分组无效、重复或数量超限",
         "maxConcurrency" => "并发请求上限超出支持范围",
         "requestsPerMinute" => "每分钟请求上限超出支持范围",
+        "dailyLimitUsd" => "每日美元限额须非负，整数和小数各最多 10 位",
         "weeklyLimitUsd" => "每周美元限额须非负，整数和小数各最多 10 位",
         "thirtyDayLimitUsd" => "30 日美元限额须非负，整数和小数各最多 10 位",
         "lifetimeLimitUsd" => "累计美元限额须非负，整数和小数各最多 10 位",

@@ -26,21 +26,26 @@ export function keyBudgetWindows(key: KeyBudget) {
     : t('console.key.windowNotOpened')
   return [
     {
-      label: t('console.key.weekly'), shortLabel: t('console.key.weeklyShort'),
+      period: 'daily', label: t('console.key.daily'), shortLabel: t('console.key.today'),
+      ...spending(key.dailyUsedUsd, key.dailyLimitUsd),
+      timing: reset(key.dailyResetsAt),
+    },
+    {
+      period: 'weekly', label: t('console.key.weekly'), shortLabel: t('console.key.weeklyShort'),
       ...spending(key.weeklyUsedUsd, key.weeklyLimitUsd),
       timing: reset(key.weeklyResetsAt, key.weeklyWindowExplicit),
     },
     {
-      label: t('console.key.thirtyDay'), shortLabel: t('console.key.thirtyDayShort'),
+      period: 'thirtyDay', label: t('console.key.thirtyDay'), shortLabel: t('console.key.thirtyDayShort'),
       ...spending(key.thirtyDayUsedUsd, key.thirtyDayLimitUsd),
       timing: reset(key.thirtyDayResetsAt),
     },
     {
-      label: t('console.key.lifetime'), shortLabel: t('console.key.lifetimeShort'),
+      period: 'lifetime', label: t('console.key.lifetime'), shortLabel: t('console.key.lifetimeShort'),
       ...spending(key.lifetimeUsedUsd, key.lifetimeLimitUsd),
       timing: key.lifetimeStartedAt
         ? t('console.key.lifetimeSince', { at: formatDate(key.lifetimeStartedAt) })
         : t('console.key.neverResets'),
     },
-  ]
+  ] as const
 }

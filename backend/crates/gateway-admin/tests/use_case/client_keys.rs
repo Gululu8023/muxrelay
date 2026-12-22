@@ -132,7 +132,6 @@ impl ClientKeyStore for TestClientKeyStore {
         }
         self.plaintexts.lock().unwrap().push(key.plaintext);
         let record = ClientKeyRecord {
-            today: None,
             live_concurrency: None,
             request_profile_overrides: Default::default(),
             id: key.id,
@@ -331,6 +330,7 @@ async fn duplicate_names_report_the_same_actionable_conflict_on_create_and_updat
                 label: None,
                 group_ids: Vec::new(),
                 limits: RateLimits::unlimited(),
+                daily_limit_usd: None,
                 weekly_limit_usd: None,
                 thirty_day_limit_usd: None,
                 lifetime_limit_usd: None,
@@ -406,6 +406,7 @@ async fn duplicate_group_ids_are_rejected_before_key_creation_or_update() {
                 label: None,
                 group_ids: vec![group.clone(), group],
                 limits: RateLimits::unlimited(),
+                daily_limit_usd: None,
                 weekly_limit_usd: None,
                 thirty_day_limit_usd: None,
                 lifetime_limit_usd: None,

@@ -19,6 +19,7 @@ static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../migrations");
 pub async fn connect_and_migrate(
     database_url: &str,
     pool_config: StorePoolConfig,
+    timezone: gateway_core::time::DeploymentTimeZone,
 ) -> StoreResult<PgPool> {
     if database_url.trim().is_empty() {
         return Err(StoreError::InvalidData {
@@ -33,6 +34,27 @@ pub async fn connect_and_migrate(
         .map_err(|source| postgres_unavailable("parse PostgreSQL connection options", source))?;
     let migration_pool = PgPoolOptions::new()
         .max_connections(1)
+        // 0008 回填当日账本时沿用网关的日界（含夏令时），不依赖数据库会话时区。
+        .after_connect(move |connection, _| {
+            Box::pin(async move {
+                let now = chrono::Utc::now();
+                let start = timezone
+                    .day_start(now)
+                    .ok_or_else(|| sqlx::Error::Protocol("invalid budget day".to_owned()))?;
+                let end = timezone
+                    .days_after(now, 1)
+                    .ok_or_else(|| sqlx::Error::Protocol("invalid budget day end".to_owned()))?;
+                sqlx::query(
+                    "select set_config('muxrelay.day_start', $1, false),
+                            set_config('muxrelay.day_end', $2, false)",
+                )
+                .bind(start.to_rfc3339())
+                .bind(end.to_rfc3339())
+                .execute(connection)
+                .await?;
+                Ok(())
+            })
+        })
         .connect_with(
             connect_options
                 .clone()

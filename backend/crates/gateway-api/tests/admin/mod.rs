@@ -1167,6 +1167,9 @@ impl ClientKeyStore for MemoryClientKeyStore {
             })?;
         use gateway_admin::model::client_keys::ClientKeyBudgetPeriod as Period;
         use gateway_core::metering::Decimal;
+        if matches!(command.period, Period::Daily | Period::All) {
+            record.budget.daily_used_usd = Decimal::ZERO;
+        }
         if matches!(command.period, Period::Weekly | Period::All) {
             record.budget.weekly_used_usd = Decimal::ZERO;
         }
@@ -1213,7 +1216,6 @@ impl ClientKeyStore for MemoryClientKeyStore {
         let now = Utc::now();
         Ok(Some(ClientKeySecret::new(
             ClientKeyRecord {
-                today: None,
                 live_concurrency: None,
                 request_profile_overrides: Default::default(),
                 budget: Default::default(),

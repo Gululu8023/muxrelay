@@ -72,10 +72,11 @@ function buildUsageScript(apiKey: string, baseUrl: string) {
   },
   extractor: function(response) {
     return [
+      ["daily", ${JSON.stringify(t('console.key.daily'))}],
       ["weekly", ${JSON.stringify(t('console.key.weekly'))}],
       ["thirtyDay", ${JSON.stringify(t('console.key.thirtyDay'))}],
       ["lifetime", ${JSON.stringify(t('console.key.lifetime'))}]
-    ].map(function(entry) {
+    ].filter(function(entry) { return response[entry[0]] != null; }).map(function(entry) {
       var budget = response[entry[0]];
       var result = {
         planName: entry[1],

@@ -43,7 +43,7 @@ use gateway_core::{
         ModelCapabilities, ProviderCatalogGeneration, ProviderCatalogUnavailable,
         ProviderModelCapabilities, ProviderModelContent, ProviderModelDescriptor, UpstreamModelId,
     },
-    upstream::{UpstreamSendState, UpstreamTransport},
+    upstream::{UpstreamFailureFields, UpstreamSendState, UpstreamTransport},
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -997,11 +997,8 @@ impl Provider for AnthropicProvider {
                 let content_type = response.headers().get("content-type").map(|value| value.as_bytes().to_vec());
                 let bytes = read_body(&mut response, &execution_context).await?;
                 let scope = crate::quota::error_scope(status, response.headers(), &bytes);
-                let raw_error = serde_json::from_slice::<Value>(&bytes).ok();
-                let raw_fields = gateway_core::upstream::UpstreamFailureFields { status:Some(status), codex_error_info: None,
-                    code:raw_error.as_ref().and_then(|value|value["error"]["code"].as_str()).map(str::to_owned),
-                    error_type:raw_error.as_ref().and_then(|value|value["error"]["type"].as_str()).map(str::to_owned),
-                    message:raw_error.as_ref().and_then(|value|value["error"]["message"].as_str()).map(str::to_owned) };
+                let raw_error = serde_json::from_slice::<Value>(&bytes).unwrap_or_default();
+                let raw_fields = upstream_failure_fields(status, &raw_error["error"]);
                 let policy_rejection = gateway_core::engine::prompt_guard::upstream_policy_code_from_fields(&raw_fields).is_some();
                 // 明确的内容拒绝不参与账号冷却或 OAuth 恢复。
                 let rejection = (!policy_rejection && status == 429 && scope != crate::quota::ErrorScope::Request).then(|| crate::quota::rejection(response.headers())).flatten();
@@ -1042,7 +1039,7 @@ impl Provider for AnthropicProvider {
                 error = error.with_diagnostic(gateway_core::error::ProviderDiagnostic::new("Anthropic upstream refusal")
                     .with_classification("anthropic_upstream", scope.code()));
                 // 仅明确的过期 401 允许一次同账号恢复，发送后不能内部隐藏重放
-                let expired = serde_json::from_slice::<Value>(&bytes).ok().and_then(|value| value["error"]["message"].as_str().map(str::to_owned))
+                let expired = status == 401 && serde_json::from_slice::<Value>(&bytes).ok().and_then(|value| value["error"]["message"].as_str().map(str::to_owned))
                     .is_some_and(|message| message.to_ascii_lowercase().contains("expired"));
                 // 冻结恢复探测只观察原始拒绝，不能通过刷新提前解除冻结
                 if !policy_rejection && status == 401 && expired && !execution_context.credential_recovery_attempted()
@@ -1160,14 +1157,14 @@ impl Provider for AnthropicProvider {
                         let raw = Bytes::from(restored);
                         if let Some(value) = &value {
                             if value["type"] == "error" {
-                                let (kind, scope) = stream_error_classification(value["error"]["type"].as_str());
+                                let failure = &value["error"];
+                                let (kind, scope) = if crate::quota::schema_compilation_limited(failure) {
+                                    (ProviderErrorKind::RateLimited, "request")
+                                } else {
+                                    stream_error_classification(failure["type"].as_str())
+                                };
                                 Err(sent(kind).with_diagnostic(gateway_core::error::ProviderDiagnostic::new("Anthropic SSE error").with_classification("anthropic_upstream", scope))
-                                    .with_upstream_failure_fields(gateway_core::upstream::UpstreamFailureFields {
-                                        codex_error_info: None,
-                                        status: Some(status), code: value["error"]["code"].as_str().map(str::to_owned),
-                                        error_type: value["error"]["type"].as_str().map(str::to_owned),
-                                        message: value["error"]["message"].as_str().map(str::to_owned),
-                                    })
+                                    .with_upstream_failure_fields(upstream_failure_fields(status, failure))
                                     .with_atomic_client_events(vec![ProviderEvent::wire(ProtocolWireEvent::raw_sse(NAME, raw.clone()).expect("protocol"))]))?;
                             }
                             if value["type"] == "message_stop" {
@@ -1482,9 +1479,20 @@ fn protocol_headers(
     Ok(headers)
 }
 
-fn rejected_credential_state(
-    fields: &gateway_core::upstream::UpstreamFailureFields,
-) -> Option<CredentialState> {
+fn upstream_failure_fields(status: u16, error: &Value) -> UpstreamFailureFields {
+    UpstreamFailureFields {
+        status: Some(status),
+        code: error["details"]["error_code"]
+            .as_str()
+            .or_else(|| error["code"].as_str())
+            .map(str::to_owned),
+        error_type: error["type"].as_str().map(str::to_owned),
+        message: error["message"].as_str().map(str::to_owned),
+        codex_error_info: None,
+    }
+}
+
+fn rejected_credential_state(fields: &UpstreamFailureFields) -> Option<CredentialState> {
     let message = fields
         .message
         .as_deref()

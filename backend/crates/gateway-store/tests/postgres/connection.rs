@@ -93,6 +93,7 @@ async fn invalid_postgres_options_preserve_the_sqlx_source() {
     let error = gateway_store::postgres::connect_and_migrate(
         "postgres://localhost:invalid-port/test",
         gateway_store::StorePoolConfig::default(),
+        Default::default(),
     )
     .await
     .unwrap_err();
@@ -132,7 +133,7 @@ async fn connection_initialization_preserves_settings_when_reopened() {
         .to_url_lossy()
         .to_string();
     let pool_config = gateway_store::StorePoolConfig::default();
-    let first = connect_and_migrate(&isolated_url, pool_config)
+    let first = connect_and_migrate(&isolated_url, pool_config, Default::default())
         .await
         .expect("initialize production connection");
     let session_settings = sqlx::query_as::<_, (String, i64, i64, i64)>(
@@ -160,7 +161,7 @@ async fn connection_initialization_preserves_settings_when_reopened() {
         .expect("save custom runtime setting");
     first.close().await;
 
-    let second = connect_and_migrate(&isolated_url, pool_config)
+    let second = connect_and_migrate(&isolated_url, pool_config, Default::default())
         .await
         .expect("reopen production connection");
     let refresh_margin: i64 =

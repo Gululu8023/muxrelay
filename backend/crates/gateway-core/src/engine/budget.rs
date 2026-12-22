@@ -10,6 +10,7 @@ use super::ModelRequestId;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ClientBudgetLimits {
+    pub daily_usd: Decimal,
     pub weekly_usd: Decimal,
     pub thirty_day_usd: Decimal,
     pub lifetime_usd: Decimal,
@@ -18,7 +19,8 @@ pub struct ClientBudgetLimits {
 impl ClientBudgetLimits {
     #[must_use]
     pub fn is_limited(self) -> bool {
-        self.weekly_usd != Decimal::ZERO
+        self.daily_usd != Decimal::ZERO
+            || self.weekly_usd != Decimal::ZERO
             || self.thirty_day_usd != Decimal::ZERO
             || self.lifetime_usd != Decimal::ZERO
     }
@@ -27,6 +29,7 @@ impl ClientBudgetLimits {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClientBudgetAccess {
     pub window_inactive: bool,
+    pub daily_limit_reached: bool,
     pub weekly_limit_reached: bool,
     pub thirty_day_limit_reached: bool,
     pub lifetime_limit_reached: bool,
@@ -36,6 +39,7 @@ impl ClientBudgetAccess {
     #[must_use]
     pub const fn allowed(self) -> bool {
         !self.window_inactive
+            && !self.daily_limit_reached
             && !self.weekly_limit_reached
             && !self.thirty_day_limit_reached
             && !self.lifetime_limit_reached
@@ -45,7 +49,9 @@ impl ClientBudgetAccess {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ClientBudgetStatus {
     pub limits: ClientBudgetLimits,
+    pub daily_used_usd: Decimal,
     pub weekly_used_usd: Decimal,
+    pub daily_window: Option<ClientBudgetWindow>,
     pub weekly_window: Option<ClientBudgetWindow>,
     pub thirty_day_used_usd: Decimal,
     pub thirty_day_window: Option<ClientBudgetWindow>,
@@ -78,6 +84,8 @@ impl ClientBudgetStatus {
     pub fn access_at(&self, now: SystemTime) -> ClientBudgetAccess {
         ClientBudgetAccess {
             window_inactive: self.weekly_window.is_some_and(|w| w.inactive_at(now)),
+            daily_limit_reached: self.limits.daily_usd != Decimal::ZERO
+                && self.daily_used_usd >= self.limits.daily_usd,
             weekly_limit_reached: self.limits.weekly_usd != Decimal::ZERO
                 && self.weekly_used_usd >= self.limits.weekly_usd,
             thirty_day_limit_reached: self.limits.thirty_day_usd != Decimal::ZERO
@@ -100,12 +108,15 @@ impl ClientBudgetStatus {
             return None;
         }
         let mut resume = None;
+        if access.daily_limit_reached {
+            resume = Some(self.daily_resets_at()?);
+        }
         if access.weekly_limit_reached {
             let window = self.weekly_window?;
             if window.explicit {
                 return None;
             }
-            resume = Some(window.end);
+            resume = resume.max(Some(window.end));
         }
         if access.thirty_day_limit_reached {
             resume = resume.max(Some(self.thirty_day_resets_at()?));
@@ -119,6 +130,11 @@ impl ClientBudgetStatus {
             }
         }
         resume.filter(|at| *at > now)
+    }
+
+    #[must_use]
+    pub fn daily_resets_at(&self) -> Option<SystemTime> {
+        self.daily_window.map(|window| window.end)
     }
 
     #[must_use]

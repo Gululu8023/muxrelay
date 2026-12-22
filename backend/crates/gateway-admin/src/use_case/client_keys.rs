@@ -262,7 +262,8 @@ impl ClientKeyService for DefaultClientKeyService {
         context: &MutationContext,
         command: UpdateClientKeyBudgetLimits,
     ) -> Result<ClientApiKeyId, AdminError> {
-        if command.weekly_limit_usd.is_none()
+        if command.daily_limit_usd.is_none()
+            && command.weekly_limit_usd.is_none()
             && command.thirty_day_limit_usd.is_none()
             && command.lifetime_limit_usd.is_none()
         {

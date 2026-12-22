@@ -24,6 +24,7 @@ fn budget_snapshot(status: ClientBudgetStatus) -> Value {
     // 不限额时准入不汇总待结算费用，因此不把不完整的已用金额伪装成完整观测。
     let usage_observed = status.limits.is_limited();
     json!({
+        "daily": budget_window(status.limits.daily_usd.canonical(), usage_observed.then(|| status.daily_used_usd.canonical()), status.daily_window),
         "weekly": budget_window(status.limits.weekly_usd.canonical(), usage_observed.then(|| status.weekly_used_usd.canonical()), status.weekly_window),
         "thirtyDay": budget_window(status.limits.thirty_day_usd.canonical(), usage_observed.then(|| status.thirty_day_used_usd.canonical()), status.thirty_day_window),
         "lifetime": {

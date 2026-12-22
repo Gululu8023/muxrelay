@@ -129,7 +129,7 @@ async fn pending_cost_respects_committed_ids_and_manual_reset_boundaries() {
     };
     seed(&database, "key", "2").await;
     sqlx::query(
-        "update client_api_keys set thirty_day_limit_usd=2, lifetime_limit_usd=2 where id='key'",
+        "update client_api_keys set daily_limit_usd=2, thirty_day_limit_usd=2, lifetime_limit_usd=2 where id='key'",
     )
     .execute(&database.pool)
     .await
@@ -148,7 +148,7 @@ async fn pending_cost_respects_committed_ids_and_manual_reset_boundaries() {
         .unwrap();
     let admin =
         PgAdminClientKeyStore::new(database.pool.clone(), super::observability_query_budget());
-    // 同一笔待结算费用同时触及三个上限，单独重置不能解除其他限制。
+    // 同一笔待结算费用同时触及四个上限，单独重置不能解除其他限制。
     let exhausted = store.admit(key_id("key")).await.unwrap_err();
     assert_eq!(
         exhausted.client_error_code(),
@@ -164,6 +164,7 @@ async fn pending_cost_respects_committed_ids_and_manual_reset_boundaries() {
             ClientKeyBudgetPeriod::ThirtyDay,
             "key_weekly_budget_exceeded",
         ),
+        (ClientKeyBudgetPeriod::Weekly, "key_daily_budget_exceeded"),
     ] {
         admin
             .reset_client_key_budget(
@@ -209,6 +210,7 @@ async fn pending_cost_respects_committed_ids_and_manual_reset_boundaries() {
     );
     drain(&writer).await;
     let settled = status(&database, "key").await;
+    assert_eq!(settled.daily_used_usd.canonical(), "2.5");
     assert_eq!(settled.weekly_used_usd.canonical(), "2.5");
     assert_eq!(settled.thirty_day_used_usd.canonical(), "2.5");
     assert_eq!(settled.lifetime_used_usd.canonical(), "2.5");

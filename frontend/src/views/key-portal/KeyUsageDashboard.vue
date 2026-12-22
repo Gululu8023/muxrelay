@@ -33,16 +33,24 @@ const query = computed(() => ({ period: period.value, asOf: anchor.value }))
 watch([period, kind], () => { page.value = 1; selectedId.value = null })
 const trend = ref<'requests' | 'firstText' | 'tokens' | 'cache'>('requests')
 const trendOptions = computed(() => [
+  // 顺序与系统概览的使用趋势一致。缓存页签内容与概览相同；这里只有首字耗时分位，没有总耗时，不能叫「延迟」
   { value: 'requests', label: t('console.dashboard.tabs.requests') },
-  { value: 'firstText', label: t('console.requests.columns.firstText') },
   { value: 'tokens', label: t('console.dashboard.tabs.tokens') },
-  { value: 'cache', label: t('console.requests.columns.cacheHitRate') },
+  { value: 'cache', label: t('console.dashboard.tabs.cache') },
+  { value: 'firstText', label: t('console.requests.columns.firstText') },
 ])
 const periods = computed(() => (['today', '7d', '30d'] as const).map(value => ({ value, label: t('console.portal.period.' + value) })))
 const kinds = computed(() => (['all', 'success', 'error'] as const).map(value => ({ value, label: t('console.portal.kind.' + value) })))
 const { data: overview, loading, pending: overviewPending, error } = useRemoteData(signal => getKeyUsageOverview(query.value, { signal, silent: true, retry: false }), { key: () => 'overview' + period.value })
 const state = computed(() => overview.value ? keyAvailability(overview.value.key) : null)
 const budgets = computed(() => overview.value ? keyBudgetWindows(overview.value.key) : [])
+// 实际还能花的额度取有上限窗口里剩余最少的一项；金额按十进制文本比较，全部不限时为 null
+const decimalLess = (a: string, b: string) => {
+  const [ai, af = ''] = a.split('.'), [bi, bf = ''] = b.split('.'), scale = Math.max(af.length, bf.length)
+  return BigInt(ai! + af.padEnd(scale, '0')) < BigInt(bi! + bf.padEnd(scale, '0'))
+}
+const binding = computed(() => budgets.value.filter(budget => budget.percent !== null)
+  .reduce<typeof budgets.value[number] | null>((low, budget) => !low || decimalLess(budget.remaining, low.remaining) ? budget : low, null))
 const { data: records, loading: recordsLoading, pending: recordsPending, error: recordsError } = useRemoteData(signal => getKeyUsageRecords({ ...query.value, kind: kind.value, currentPage: page.value, pageSize: 12 }, { signal, silent: true, retry: false }), { key: () => [period.value, kind.value, page.value].join('|') })
 // 同次打开内翻条可保留已显示的记录；关闭或切换查询范围后不能沿用上次的详情。
 const { data: selected, loading: detailLoading, pending: detailPending, error: detailError, refresh: refreshDetail } = useRemoteData(
@@ -145,17 +153,26 @@ function cost(record: KeyUsageRecord | KeyUsageRecordSummary, exact = false) { r
 
       <UNotice v-if="error || recordsError || logoutError" tone="danger">{{ error || recordsError || logoutError }}</UNotice>
       <UNotice v-if="overview && overview.analytics.state !== 'ready'" tone="warn">{{ t('console.portal.analytics.' + overview.analytics.state) }}</UNotice>
-      <!-- 金额限额与调用限制合为一张卡：左侧按结算窗口的限额，右侧并发与 RPM -->
+      <!-- 金额限额与调用限制合为一张卡：上方四个结算窗口横排，下方一条汇总当前可用额度、可用平台、并发与 RPM -->
       <UCard :title="t('console.portal.limitsTitle')" :description="t('console.portal.budgetHint')">
-        <div class="kp__limitsRow">
-          <div class="kp__windows"><div v-for="budget in budgets" :key="budget.label" class="kp__win" :class="{ 'is-out': budget.percent != null && budget.percent >= 100 }">
+        <div class="kp__windows"><div v-for="budget in budgets" :key="budget.label" class="kp__win" :class="{ 'is-out': budget.percent != null && budget.percent >= 100 }">
           <span class="kp__win-label">{{ budget.label }}</span>
           <div class="kp__amount mono">{{ formatUsd(budget.used) }}<span class="kp__of"> / <UUnlimited v-if="budget.percent === null" :size="14" /><template v-else>{{ formatUsd(budget.limit, /[1-9]/.test(budget.limit.split('.')[1] ?? '') ? undefined : 0) }}</template></span></div>
-          <UProgress :value="budget.percent" auto />
-          <span class="kp__win-foot">{{ budget.percent === null ? t('console.portal.unlimitedBudget') : t('console.portal.remainingBudget', { amount: formatUsd(budget.remaining) }) }} · {{ budget.timing }}</span>
+          <UProgress :value="budget.percent" :unlimited="budget.percent === null" auto />
+          <!-- 页脚固定两行：累计的「不自动重置」跟在剩余后，起算时间单独一行，避免长文案换行撑高卡片 -->
+          <div class="kp__win-foot"><span>{{ budget.percent === null ? t('console.portal.unlimitedBudget') : t('console.portal.remainingBudget', { amount: formatUsd(budget.remaining) }) }}<template v-if="budget.period === 'lifetime'"> · {{ t('console.key.neverResets') }}</template></span><span>{{ budget.period !== 'lifetime' ? budget.timing : overview?.key.lifetimeStartedAt ? t('console.portal.lifetimeStarted', { at: formatDate(overview.key.lifetimeStartedAt) }) : t('console.portal.lifetimeNotStarted') }}</span></div>
         </div></div>
-          <dl class="kp__limits"><div><dt>{{ t('console.key.liveConcurrency') }}</dt><dd class="mono"><UValue :value="overview?.key.liveConcurrency" /> / <UUnlimited v-if="overview?.key.maxConcurrency === 0" :size="13" /><UValue v-else :value="overview?.key.maxConcurrency" /></dd></div><div><dt>{{ t('console.portal.rpm') }}</dt><dd class="mono"><UUnlimited v-if="overview?.key.requestsPerMinute === 0" :size="13" /><template v-else><UValue :value="overview?.key.requestsPerMinute" /> RPM</template></dd></div></dl>
-        </div>
+        <dl class="kp__limits">
+          <div><dt>{{ t('console.portal.available') }}</dt><dd>
+            <span v-if="!state" class="faint">—</span>
+            <span v-else-if="state.kind !== 'ok'" :title="state.reason">{{ state.label }}</span>
+            <template v-else-if="binding"><b class="mono">{{ formatUsd(binding.remaining) }}</b><span class="faint">{{ t('console.portal.bindingWindow', { label: binding.label }) }}</span></template>
+            <span v-else class="faint">{{ t('console.portal.unlimitedBudget') }}</span>
+          </dd></div>
+          <div><dt>{{ t('console.portal.providers') }}</dt><dd><ProviderMark v-for="provider in overview?.key.providerKinds" :key="provider" :provider="provider" :size="18" /><span v-if="!overview?.key.providerKinds.length" class="faint">—</span></dd></div>
+          <div><dt>{{ t('console.key.liveConcurrency') }}</dt><dd class="mono"><b><UValue :value="overview?.key.liveConcurrency" /> / <UUnlimited v-if="overview?.key.maxConcurrency === 0" :size="13" /><UValue v-else :value="overview?.key.maxConcurrency" /></b></dd></div>
+          <div><dt>{{ t('console.portal.rpm') }}</dt><dd class="mono"><b><UUnlimited v-if="overview?.key.requestsPerMinute === 0" :size="13" /><UValue v-else :value="overview?.key.requestsPerMinute" /></b></dd></div>
+        </dl>
       </UCard>
 
       <UCard :title="t('console.portal.usage')" :description="t('console.portal.ownTrend')">
@@ -215,20 +232,26 @@ function cost(record: KeyUsageRecord | KeyUsageRecordSummary, exact = false) { r
 .kp__recover { font-size: var(--text-sm); color: var(--text-2); }
 .kp__prefix { margin-left: auto; }
 h1 { font-size: var(--text-xl); font-weight: 650; }
-.kp__windows { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: var(--space-3); }
+/* 四个结算窗口横排，中屏两列，窄屏单列 */
+.kp__windows { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-3); }
+@media (max-width: 900px) { .kp__windows { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 580px) { .kp__windows { grid-template-columns: minmax(0, 1fr); } }
 .kp__win { display: grid; gap: var(--space-2); padding: var(--space-3); border-radius: var(--radius-md); background: var(--surface-2); }
 .kp__win.is-out { background: var(--warn-soft); }
 .kp__win-label, .kp__win-foot { font-size: var(--text-sm); color: var(--text-2); }
+.kp__win-foot { display: grid; gap: 2px; }
 .kp__win.is-out .kp__win-foot { color: var(--warn); font-weight: 600; }
-.kp__amount { font-size: 22px; font-weight: 650; }
+.kp__amount { font-size: 20px; font-weight: 650; }
 .kp__of { font-size: var(--text-md); font-weight: 500; color: var(--text-2); }
-/* 限额窗口在左，并发与 RPM 竖排在右；窄屏改为上下堆叠 */
-.kp__limitsRow { display: grid; grid-template-columns: minmax(0, 1fr) 200px; gap: var(--space-4); align-items: stretch; }
-@media (max-width: 760px) { .kp__limitsRow { grid-template-columns: minmax(0, 1fr); } }
-.kp__limits { margin: 0; display: grid; align-content: center; gap: var(--space-4); padding-left: var(--space-4); border-left: 1px solid var(--line); }
-.kp__limits div { display: grid; gap: 2px; }
-.kp__limits dt { font-size: var(--text-sm); color: var(--text-2); }
-.kp__limits dd { margin: 0; font-size: 18px; font-weight: 650; }
+/* 汇总条：各项「标签 值」横排，竖线分隔，放不下时换行 */
+.kp__limits { margin: var(--space-4) 0 0; padding-top: var(--space-3); border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) 0; font-size: var(--text-sm); }
+.kp__limits div { display: flex; align-items: center; gap: var(--space-2); padding: 0 var(--space-4); }
+.kp__limits div:first-child { padding-left: 0; }
+.kp__limits div + div { border-left: 1px solid var(--line); }
+.kp__limits dt { color: var(--text-2); }
+.kp__limits dd { margin: 0; display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-3); font-weight: 550; }
+.kp__limits b { font-size: var(--text-md); font-weight: 650; }
+.kp__limits .faint { font-weight: 400; }
 .kp__kpi { margin: 0 0 var(--space-4); display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: var(--space-3); }
 .kp__kpi div { display: grid; gap: 2px; }
 .kp__kpi dt { font-size: var(--text-sm); color: var(--text-2); }
