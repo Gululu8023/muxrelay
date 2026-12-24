@@ -2,7 +2,7 @@
   "name": "muxrelay-console",
   "private": true,
   "type": "module",
-  "packageManager": "pnpm@12.6.0",
+  "packageManager": "pnpm@12.10.0",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "typecheck": "vue-tsc -b --pretty false",
