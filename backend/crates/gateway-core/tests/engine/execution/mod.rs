@@ -1632,6 +1632,7 @@ fn anthropic_warmup_and_quality_probe_use_only_the_frozen_target_scope() {
             let bypass = matches!(self.0, AccountProbeTarget::ConnectionTest(_));
             assert_eq!(context.is_diagnostic_required_account(), bypass);
             let quality = matches!(self.0, AccountProbeTarget::QualityCheck(_));
+            assert_eq!(context.deadline().at().is_none(), quality);
             assert_eq!(
                 context.quality_check_concurrency(),
                 quality.then_some(QUALITY_CHECK_MAX_PARALLEL)

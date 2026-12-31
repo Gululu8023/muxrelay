@@ -16,6 +16,7 @@ use gateway_admin::model::settings::{
     ModelMappings as DomainModelMappings, ReplaceRuntimeSettings, RotationStrategy, RuntimeSettings,
 };
 use gateway_core::routing::{PublicModelId, UpstreamModelId};
+use gateway_core::settings::QualityCheckTimeouts;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -28,6 +29,11 @@ pub type ModelMappings = BTreeMap<String, String>;
 pub type ProviderRequestProfiles = BTreeMap<String, serde_json::Map<String, serde_json::Value>>;
 pub type ProviderRequestProfileUpdates =
     BTreeMap<String, Option<serde_json::Map<String, serde_json::Value>>>;
+
+// 旧客户端可省略新增项。显式 null 或小数不等于未填写。
+fn provided_timeout<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<u32>, D::Error> {
+    u32::deserialize(value).map(Some)
+}
 
 /// HTTP 读写共用的设置字段；仅保留 wire 数值类型与命名
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,6 +51,10 @@ pub struct RuntimeSettingsFields {
     pub account_queue_timeout_seconds: u32,
     pub switch_account_on_queue_failure: bool,
     pub max_retry_after_seconds: u32,
+    #[serde(default, deserialize_with = "provided_timeout")]
+    pub quality_check_first_response_timeout_seconds: Option<u32>,
+    #[serde(default, deserialize_with = "provided_timeout")]
+    pub quality_check_idle_timeout_seconds: Option<u32>,
     pub openai_guardian_reserved_concurrency: u32,
     pub openai_account_affinity: gateway_core::account::AccountAffinity,
     pub anthropic_account_affinity: gateway_core::account::AccountAffinity,
@@ -111,10 +121,16 @@ impl UpdateRuntimeSettingsRequest {
         if RotationStrategy::parse(&self.rotation_strategy).is_none() {
             return Err(WireValidationError::new("rotationStrategy"));
         }
-        self.values.clone().into_values().map(|_| ())
+        self.values
+            .clone()
+            .into_values(Default::default())
+            .map(|_| ())
     }
 
-    fn into_command(self) -> Result<ReplaceRuntimeSettings, WireValidationError> {
+    fn into_command(
+        self,
+        timeouts: QualityCheckTimeouts,
+    ) -> Result<ReplaceRuntimeSettings, WireValidationError> {
         validate_model_mappings(&self.model_mappings)?;
         let request_profile_updates =
             normalize_request_profile_updates(self.provider_request_profiles)?;
@@ -125,7 +141,7 @@ impl UpdateRuntimeSettingsRequest {
             model_mappings: domain_model_mappings(self.model_mappings)?,
             rotation_strategy: RotationStrategy::parse(&self.rotation_strategy)
                 .ok_or_else(|| WireValidationError::new("rotationStrategy"))?,
-            values: self.values.into_values()?,
+            values: self.values.into_values(timeouts)?,
         })
     }
 }
@@ -569,13 +585,16 @@ where
     S: SessionState + Send + Sync,
 {
     let time = crate::time::TimePresenter::new(state.admin_services().timezone());
-    let mut command = request.into_command().map_err(map_wire_error)?;
     let current = state
         .admin_services()
         .settings()
         .load()
         .await
         .map_err(map_service_error)?;
+    // 旧页面未提交的超时值沿用当前配置，同样受原始 revision 保护。
+    let mut command = request
+        .into_command(current.values.quality_check_timeouts)
+        .map_err(map_wire_error)?;
     // 迁出的领域只由专项命令更新，通用页面不能用旧快照覆盖它们；replace 仍校验原 revision。
     command.values.prompt_guard = current.values.prompt_guard;
     command.values.claude_public_url = current.values.claude_public_url;
@@ -810,6 +829,7 @@ fn client_profile_preview_view(
 impl RuntimeSettingsFields {
     fn into_values(
         self,
+        timeouts: QualityCheckTimeouts,
     ) -> Result<gateway_admin::model::settings::RuntimeSettingsValues, WireValidationError> {
         let values = gateway_admin::model::settings::RuntimeSettingsValues {
             // 专项领域不进入通用 wire；handler 以当前值补全后仍使用原 revision 做 CAS。
@@ -833,6 +853,14 @@ impl RuntimeSettingsFields {
             account_queue_timeout_seconds: self.account_queue_timeout_seconds,
             switch_account_on_queue_failure: self.switch_account_on_queue_failure,
             max_retry_after_seconds: self.max_retry_after_seconds,
+            quality_check_timeouts: QualityCheckTimeouts {
+                first_response_seconds: self
+                    .quality_check_first_response_timeout_seconds
+                    .unwrap_or(timeouts.first_response_seconds),
+                idle_seconds: self
+                    .quality_check_idle_timeout_seconds
+                    .unwrap_or(timeouts.idle_seconds),
+            },
             openai_guardian_reserved_concurrency: self.openai_guardian_reserved_concurrency,
             openai_account_affinity: self.openai_account_affinity,
             anthropic_account_affinity: self.anthropic_account_affinity,
@@ -882,6 +910,10 @@ impl From<gateway_admin::model::settings::RuntimeSettingsValues> for RuntimeSett
             account_queue_timeout_seconds: settings.account_queue_timeout_seconds,
             switch_account_on_queue_failure: settings.switch_account_on_queue_failure,
             max_retry_after_seconds: settings.max_retry_after_seconds,
+            quality_check_first_response_timeout_seconds: Some(
+                settings.quality_check_timeouts.first_response_seconds,
+            ),
+            quality_check_idle_timeout_seconds: Some(settings.quality_check_timeouts.idle_seconds),
             openai_guardian_reserved_concurrency: settings.openai_guardian_reserved_concurrency,
             openai_account_affinity: settings.openai_account_affinity,
             anthropic_account_affinity: settings.anthropic_account_affinity,
@@ -923,6 +955,8 @@ fn settings_validation_error(field: &'static str) -> WireValidationError {
         "audit_retention_days" => "auditRetentionDays",
         "key_queue_timeout_seconds" => "keyQueueTimeoutSeconds",
         "account_queue_timeout_seconds" => "accountQueueTimeoutSeconds",
+        "quality_check_first_response_timeout_seconds" => "qualityCheckFirstResponseTimeoutSeconds",
+        "quality_check_idle_timeout_seconds" => "qualityCheckIdleTimeoutSeconds",
         "max_account_rotations" => "maxAccountRotations",
         "max_concurrent_per_account" => "maxConcurrentPerAccount",
         "max_waiting_per_account" => "maxWaitingPerAccount",

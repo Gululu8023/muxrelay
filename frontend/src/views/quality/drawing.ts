@@ -1,4 +1,4 @@
-import type { ArtworkFormat, DrawingFormat, Item } from '@/api/modules/quality'
+import type { ArtworkFormat, DrawingFormat, Item, Run } from '@/api/modules/quality'
 
 // 鹈鹕测试的题目和服务端校验后的作品
 export type Topic = 'community' | 'bike' | 'motion' | 'gate' | 'scene' | 'custom'
@@ -30,13 +30,22 @@ const preset = (prompt: string) => PRESETS.find(p => p.prompt === prompt.trim())
 export const topicOf = (prompt: string): Topic => preset(prompt)?.key ?? 'custom'
 export const formatOf = (prompt: string): DrawingFormat => preset(prompt)?.format ?? 'auto'
 
-/** 展示和下载均使用后端重新序列化的安全文档，绝不从原始回答、流式片段或旧记录中猜测作品。 */
-export interface Artwork { format: ArtworkFormat, content: string, mime: string, ratio: number }
-export function artworkOf(item?: Item | null): Artwork | undefined {
-  if (item?.status !== 'completed' || item.finish !== 'Stop' || !item.artwork) return
-  const { artworkFormat: format, artwork: content } = item
-  if (format === 'html') return { format, content, mime: 'text/html;charset=utf-8', ratio: 4 / 3 }
-  if (format === 'svg') return { format, content, mime: 'image/svg+xml', ratio: ratioOf(content) }
+/** 摘要保留原判定，只有读取详情才能知道旧作品是否通过了当前校验。 */
+export function canPreview(run: Run) {
+  return run.module === 'drawing' && run.status === 'completed' && !run.error
+    && (run.verdict === 'drawn' || (run.verdict === 'unknown' && run.completed === 1 && run.total === 1))
+}
+
+/** 展示和下载只用后端重建的安全文档。回看预览必须与原始失败类型匹配，绝不回退到回答原文。 */
+export interface Artwork { format: ArtworkFormat, content: string, mime: string, ratio: number, revalidated: boolean }
+export function artworkOf(run?: Run, item?: Item | null): Artwork | undefined {
+  if (!run || !canPreview(run) || item?.finish !== 'Stop' || item.error) return
+  const revalidated = run.verdict === 'unknown'
+  const format = revalidated ? item.revalidatedArtwork?.format : item.artworkFormat
+  const content = revalidated ? item.revalidatedArtwork?.content : item.artwork
+  if (!content || item.status !== (revalidated ? 'invalid_' + format : 'completed')) return
+  if (format === 'html') return { format, content, revalidated, mime: 'text/html;charset=utf-8', ratio: 4 / 3 }
+  if (format === 'svg') return { format, content, revalidated, mime: 'image/svg+xml', ratio: ratioOf(content) }
 }
 /** 作品的宽高比，用来让画框贴合画面。没有可用的 viewBox 时按 4:3 显示。 */
 function ratioOf(svg: string) {

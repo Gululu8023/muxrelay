@@ -1,5 +1,5 @@
 /** 浏览器拒绝剪贴板写入时直接报告失败，仅在缺少 writeText 时兼容 HTTP 页面。 */
-export async function copyKeyText(text: string): Promise<boolean> {
+export async function copyToClipboard(text: string): Promise<boolean> {
   try {
     const clipboard = navigator.clipboard
     if (typeof clipboard?.writeText === 'function') {

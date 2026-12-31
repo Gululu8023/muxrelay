@@ -3,9 +3,11 @@ mod cc;
 mod drawing;
 mod judge;
 mod service;
+mod timeout;
 mod verdict;
 use crate::model::AdminError;
 use chrono::{DateTime, Utc};
+use gateway_core::settings::QualityCheckTimeouts;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 pub use service::QualityChecks;
@@ -124,6 +126,9 @@ pub struct Question {
 #[serde(rename_all = "camelCase")]
 pub struct Plan {
     pub submission_id: String,
+    /// 在首次提交时固定。旧任务没有这项事实，历史读取时不回填当前配置。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeouts: Option<QualityCheckTimeouts>,
     pub selection: Selection,
     pub upstream_model: String,
     pub version: String,
@@ -212,9 +217,10 @@ impl Draft {
             created_at: Utc::now(),
         })
     }
-    fn assign(self, to: Submission) -> Plan {
+    fn assign(self, to: Submission, timeouts: QualityCheckTimeouts) -> Plan {
         Plan {
             submission_id: self.submission_id,
+            timeouts: Some(timeouts),
             selection: Selection {
                 provider: to.provider,
                 account_ids: to.account_ids,
@@ -260,6 +266,13 @@ pub struct Attempt {
     pub retry_in_ms: Option<u64>,
     pub waited_ms: Option<u64>,
 }
+
+#[derive(Clone, Serialize)]
+pub struct Artwork {
+    pub format: &'static str,
+    pub content: String,
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Item {
@@ -275,6 +288,9 @@ pub struct Item {
     /// 仅对通过校验的作品标注实际文档类型，不能根据原始回答推测类型。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub artwork_format: Option<String>,
+    /// 只在读取详情时从原文重新校验生成。不能从历史证据反序列化为可信预览。
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub revalidated_artwork: Option<Artwork>,
     pub grade: Option<Grade>,
     pub error: Option<Failure>,
     pub elapsed_ms: u64,

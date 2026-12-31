@@ -693,6 +693,7 @@ impl SettingsStore for MemorySettingsStore {
                 account_queue_timeout_seconds: command.values.account_queue_timeout_seconds,
                 switch_account_on_queue_failure: command.values.switch_account_on_queue_failure,
                 max_retry_after_seconds: command.values.max_retry_after_seconds,
+                quality_check_timeouts: command.values.quality_check_timeouts,
                 openai_guardian_reserved_concurrency: command
                     .values
                     .openai_guardian_reserved_concurrency,
@@ -2090,6 +2091,7 @@ fn test_runtime_settings() -> RuntimeSettings {
             account_queue_timeout_seconds: 30,
             switch_account_on_queue_failure: false,
             max_retry_after_seconds: 240,
+            quality_check_timeouts: Default::default(),
             openai_guardian_reserved_concurrency: 0,
             openai_account_affinity: gateway_core::account::AccountAffinity::Relaxed,
             max_account_rotations: 3,

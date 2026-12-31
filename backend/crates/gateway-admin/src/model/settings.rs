@@ -83,6 +83,8 @@ pub struct RuntimeSettingsValues {
     pub account_queue_timeout_seconds: u32,
     pub switch_account_on_queue_failure: bool,
     pub max_retry_after_seconds: u32,
+    #[serde(default)]
+    pub quality_check_timeouts: gateway_core::settings::QualityCheckTimeouts,
     pub openai_guardian_reserved_concurrency: u32,
     pub openai_account_affinity: gateway_core::account::AccountAffinity,
     #[serde(default)]
@@ -264,6 +266,7 @@ impl RuntimeSettingsValues {
                 .iter()
                 .map(|(from, to)| (from.as_str(), to.as_str())),
         )?;
+        self.quality_check_timeouts.validate()?;
         gateway_core::settings::validate_request_limits(
             self.max_waiting_per_key,
             self.max_waiting_per_account,

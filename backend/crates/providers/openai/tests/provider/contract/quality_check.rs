@@ -143,24 +143,31 @@ async fn quality_probe_stream_reaches_only_the_requested_account() {
                 .set_body_string(concat!(
                     "event: response.created\n",
                     "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_probe\",\"model\":\"gpt-5.4\",\"status\":\"in_progress\"}}\n\n",
+                    "event: response.reasoning_summary_text.delta\n",
+                    "data: {\"type\":\"response.reasoning_summary_text.delta\",\"output_index\":0,\"summary_index\":0,\"delta\":\"private\"}\n\n",
                     "event: response.output_text.delta\n",
-                    "data: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"content_index\":0,\"delta\":\"hello\"}\n\n",
+                    "data: {\"type\":\"response.output_text.delta\",\"output_index\":1,\"content_index\":0,\"delta\":\"hello\"}\n\n",
                     "event: response.completed\n",
                     "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_probe\",\"model\":\"gpt-5.4\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}}\n\n"
                 )),
         )
         .mount(&server)
         .await;
-    let text = Arc::new(Mutex::new(String::new()));
-    let captured = text.clone();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let captured = events.clone();
     let result = service(&store, &server)
         .probe_stream(
             request(),
             Arc::new(snapshot()),
             Arc::new(move |event| {
-                if let ProbeEvent::Text(delta) = event {
-                    captured.lock().unwrap().push_str(&delta);
-                }
+                let marker = match event {
+                    ProbeEvent::Sending => "sending".into(),
+                    ProbeEvent::Response(Some(200)) => "headers".into(),
+                    ProbeEvent::Progress => "progress".into(),
+                    ProbeEvent::Text(delta) => delta,
+                    _ => return,
+                };
+                captured.lock().unwrap().push(marker);
             }),
             CancellationToken::new(),
         )
@@ -171,7 +178,76 @@ async fn quality_probe_stream_reaches_only_the_requested_account() {
         "{result:?}"
     );
     result.unwrap();
-    assert_eq!(text.lock().unwrap().as_str(), "hello");
+    assert_eq!(
+        *events.lock().unwrap(),
+        ["sending", "headers", "progress", "hello"]
+    );
+}
+
+#[tokio::test]
+async fn quality_distinguishes_terminal_first_frames_from_interrupted_streams() {
+    use gateway_core::event::FinishReason;
+
+    let completed = concat!(
+        "event: response.completed\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_final\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"answer\"}]}]}}\n\n"
+    );
+    let truncated = concat!(
+        "event: response.incomplete\n",
+        "data: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"resp_short\",\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"},\"output\":[{\"type\":\"output_text\",\"text\":\"part\"}]}}\n\n"
+    );
+    let partial = concat!(
+        "event: response.created\n",
+        "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_open\",\"status\":\"in_progress\"}}\n\n",
+        "event: response.output_text.delta\n",
+        "data: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"content_index\":0,\"delta\":\"part\"}\n\n"
+    );
+    for (body, expected, reply) in [
+        (CAPTURE_COMPLETED_SSE, Some(FinishReason::Stop), ""),
+        (completed, Some(FinishReason::Stop), "answer"),
+        (truncated, Some(FinishReason::Length), "part"),
+        (partial, None, "part"),
+        (": keep-alive\n\n", None, ""),
+    ] {
+        let store = Arc::new(MemoryAccountStore::default());
+        create_account(&store, "acct_subagent_b").await;
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/codex/responses"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
+            .mount(&server)
+            .await;
+        let events = Arc::new(Mutex::new((String::new(), Vec::new())));
+        let observed = events.clone();
+        let result = service(&store, &server)
+            .probe_stream(
+                request(),
+                Arc::new(snapshot()),
+                Arc::new(move |event| match event {
+                    ProbeEvent::Text(delta) => observed.lock().unwrap().0.push_str(&delta),
+                    ProbeEvent::Completed(reason) => observed.lock().unwrap().1.push(reason),
+                    _ => {}
+                }),
+                CancellationToken::new(),
+            )
+            .await;
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        let (text, finishes) = &*events.lock().unwrap();
+        assert_eq!(text, reply);
+        if let Some(reason) = expected {
+            result.unwrap();
+            assert_eq!(finishes.as_slice(), [Some(reason)]);
+        } else {
+            let error = result.unwrap_err();
+            assert_eq!(error.provider_kind(), Some(ProviderErrorKind::Transport));
+            assert_eq!(error.send_state(), Some(UpstreamSendState::Sent));
+            assert!(!matches!(
+                error.retry(),
+                ProbeRetry::NotSent | ProbeRetry::Rejected429
+            ));
+            assert!(finishes.is_empty());
+        }
+    }
 }
 
 #[tokio::test]

@@ -233,6 +233,8 @@ struct SnapshotSettingsRow {
     account_queue_timeout_seconds: i64,
     switch_account_on_queue_failure: bool,
     max_retry_after_seconds: i64,
+    quality_check_first_response_timeout_seconds: i64,
+    quality_check_idle_timeout_seconds: i64,
     openai_guardian_reserved_concurrency: i64,
     openai_account_affinity: String,
     anthropic_account_affinity: String,
@@ -252,7 +254,7 @@ async fn load_settings(
     transaction: &mut Transaction<'_, Postgres>,
 ) -> StoreResult<(Revision, SettingsValues)> {
     let row = sqlx::query_as::<_, SnapshotSettingsRow>(
-        "select config_revision, max_concurrent_per_account, rotation_strategy, smart_scheduling_json, quota_reset_window_weights_json, model_mappings_json, min_codex_desktop_version, min_codex_cli_version, min_claude_code_version, max_waiting_per_key, max_waiting_per_account, key_queue_timeout_seconds, account_queue_timeout_seconds, switch_account_on_queue_failure, max_retry_after_seconds, openai_guardian_reserved_concurrency, openai_account_affinity, anthropic_account_affinity, max_account_rotations, openai_session_affinity_ttl_hours, anthropic_session_affinity_ttl_hours, anthropic_model_mappings_json, request_location_json, request_location_enabled, codex_privacy_policy_json, responses_max_decompressed_body_bytes, provider_request_profiles_json, pricing_overrides_json, pricing_synced_json from runtime_settings where id = 1",
+        "select config_revision, max_concurrent_per_account, rotation_strategy, smart_scheduling_json, quota_reset_window_weights_json, model_mappings_json, min_codex_desktop_version, min_codex_cli_version, min_claude_code_version, max_waiting_per_key, max_waiting_per_account, key_queue_timeout_seconds, account_queue_timeout_seconds, switch_account_on_queue_failure, max_retry_after_seconds, quality_check_first_response_timeout_seconds, quality_check_idle_timeout_seconds, openai_guardian_reserved_concurrency, openai_account_affinity, anthropic_account_affinity, max_account_rotations, openai_session_affinity_ttl_hours, anthropic_session_affinity_ttl_hours, anthropic_model_mappings_json, request_location_json, request_location_enabled, codex_privacy_policy_json, responses_max_decompressed_body_bytes, provider_request_profiles_json, pricing_overrides_json, pricing_synced_json from runtime_settings where id = 1",
     )
     .fetch_optional(&mut **transaction)
     .await
@@ -284,6 +286,10 @@ async fn load_settings(
         )
         .with_max_account_rotations(to_u32(row.max_account_rotations)?)
         .with_max_retry_after_seconds(to_u32(row.max_retry_after_seconds)?)
+        .with_quality_check_timeouts(gateway_core::settings::QualityCheckTimeouts {
+            first_response_seconds: to_u32(row.quality_check_first_response_timeout_seconds)?,
+            idle_seconds: to_u32(row.quality_check_idle_timeout_seconds)?,
+        })
         .with_openai_session_affinity_ttl_hours(to_u32(row.openai_session_affinity_ttl_hours)?)
         .with_anthropic_account_affinity(
             gateway_core::account::AccountAffinity::parse(&row.anthropic_account_affinity)

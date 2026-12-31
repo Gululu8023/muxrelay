@@ -146,7 +146,9 @@ impl CodexBackendClient {
         }
         let client = self.http_opening_client()?;
         let headers_started_at = Instant::now();
+        trace.quality_sending();
         let response = client.execute(outbound).await?;
+        trace.quality_response(Some(response.status().as_u16()));
         let upstream_headers_ms = elapsed_duration_millis(headers_started_at.elapsed());
         let http_version = http_version_name(response.version()).to_string();
         let status = response.status();

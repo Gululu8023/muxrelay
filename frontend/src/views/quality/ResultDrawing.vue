@@ -6,7 +6,7 @@ import { useToast } from '@/composables/useToast'
 import { t } from '@/i18n'
 import { UButton, UDialog, UEmpty, UIconButton } from '@/ui'
 import ArtFrame from './ArtFrame.vue'
-import { artworkOf, topicOf, type Artwork } from './drawing'
+import { artworkOf, canPreview, topicOf, type Artwork } from './drawing'
 import { errorText, isActive, neverSent, secondsOf, summaryOf, type Sheet } from './present'
 import { useCopy } from './useCopy'
 
@@ -29,7 +29,7 @@ watch([() => visible.value.map(r => r.id).join(), retry], (_, __, cleanup) => {
     if (run.id in loaded) continue
     void quality.detail(run.taskId, run.id, controller.signal).then((task) => {
       if (controller.signal.aborted) return
-      loaded[run.id] = task.runId === run.id ? task.items[0] ?? (run.verdict === 'drawn' ? null : undefined) : null
+      loaded[run.id] = task.runId === run.id ? task.items[0] ?? (canPreview(run) ? null : undefined) : null
     }, () => { if (!controller.signal.aborted) loaded[run.id] = null })
   }
 }, { immediate: true })
@@ -49,6 +49,12 @@ const attemptText = computed(() => {
 watch(() => props.sheet.run?.id, () => { code.value = false; details.value = false })
 function aboutOf(run: Run | undefined, item: Item | null | undefined, art: Artwork | undefined, effort: boolean) {
   if (!run) return t('quality.untested')
+  if (art) return [
+    art.format.toUpperCase(),
+    art.revalidated ? t('quality.revalidated') : '',
+    effort && run.effort ? t('quality.effortOf', { effort: run.effort }) : '',
+    t('quality.drawTime', { time: secondsOf(item ?? undefined) }),
+  ].filter(Boolean).join(' · ')
   if (item?.status === 'invalid_svg') return t('quality.invalidSvg')
   if (item?.status === 'invalid_html') return t('quality.invalidHtml')
   if (item?.status === 'invalid_artwork') return t('quality.invalidArtwork')
@@ -57,14 +63,13 @@ function aboutOf(run: Run | undefined, item: Item | null | undefined, art: Artwo
   // 只有上一次请求失败才会等待重试，需同时说明原因，避免看起来像在等待模型回答。
   if (item?.status === 'waiting') return [t('quality.cellHold'), item.error ? errorText(item.error, item) : ''].filter(Boolean).join(' · ')
   if (item?.status === 'unscorable') return t('quality.noWork')
-  if (item === undefined && run.verdict === 'drawn') return t('quality.loading')
-  if (art) return [art.format.toUpperCase(), effort && run.effort ? t('quality.effortOf', { effort: run.effort }) : '', t('quality.drawTime', { time: secondsOf(item ?? undefined) })].filter(Boolean).join(' · ')
-  if (item?.error) return errorText(item.error, item)
+  if (item === undefined && canPreview(run)) return t('quality.loading')
+  if (item?.error) return [errorText(item.error, item), item.answer ? t('quality.partialReply') : ''].filter(Boolean).join(' · ')
   return run.status === 'running' ? t('quality.drawingNow') : summaryOf(run).label
 }
 const list = computed(() => (props.works ?? [{ id: '', name: props.name, run: props.sheet.run }]).map((w) => {
   const item = props.works ? w.run && loaded[w.run.id] : props.sheet.items[0]
-  const art = w.run?.status === 'completed' && w.run.verdict === 'drawn' ? artworkOf(item) : undefined
+  const art = artworkOf(w.run, item)
   const failed = item === null || (!!item && w.run?.verdict === 'drawn' && !art)
   const loading = props.works && w.run && !isActive(w.run) && !(w.run.id in loaded)
   const about = failed ? t('quality.readFailed') : loading ? t('quality.loading') : aboutOf(w.run, item, art, !!props.works)
@@ -93,7 +98,7 @@ function download() {
       <pre v-if="current && (code || !w.art)">{{ source }}</pre>
       <component :is="current ? 'div' : 'button'" v-else class="rd__mat" :type="current ? undefined : 'button'" :title="current ? undefined : t('quality.enlarge')" :aria-label="current ? undefined : t('quality.enlargeOf', { name: w.name })" @click="!current && emit('select', w.id)"><ArtFrame v-if="w.art" class="rd__art" :style="{ '--ratio': w.art.ratio }" :art="w.art" :scrollable="!!current" :label="t('quality.workOf', { name: w.name })" /><template v-else><LoaderCircle v-if="w.busy" :size="22" />{{ w.about }}</template></component>
       <UIconButton v-if="!current" class="rd__drop" size="sm" :label="t('quality.compareRemove', { name: w.name })" @click="emit('remove', w.id)"><X :size="14" /></UIconButton>
-      <figcaption>
+      <figcaption :class="{ 'is-long': w.art?.revalidated || (current && !w.art) }">
         <b v-if="!current" :title="w.name">{{ w.name }}</b><small v-if="w.art || current">{{ w.about }}</small>
         <UButton v-if="!current && w.failed && w.run" size="sm" variant="ghost" @click="reload(w.run!.id)">{{ t('console.retry') }}</UButton>
         <span v-if="current"><UButton size="sm" variant="ghost" @click="details = true">{{ t('quality.drawEvidence') }}</UButton><UButton v-if="w.art" size="sm" variant="ghost" @click="code = !code"><component :is="code ? Image : Code" :size="14" />{{ t(code ? 'quality.backToWork' : 'quality.viewSource') }}</UButton><UButton size="sm" variant="ghost" @click="copy(source, 'quality.sourceCopied')"><Copy :size="13" />{{ t('quality.copy') }}</UButton><UButton v-if="w.art" size="sm" variant="ghost" :title="t('quality.downloadHint', { format: w.art.format.toUpperCase() })" @click="download"><Download :size="14" />{{ t('quality.download') }}</UButton></span>
@@ -123,5 +128,6 @@ button.rd__mat { width: 100%; border: 0; font: inherit; cursor: zoom-in; } .rd__
 .rd__art { flex: none; width: min(100cqw, 100cqh * var(--ratio)); aspect-ratio: var(--ratio); border-radius: var(--radius-sm); box-shadow: var(--shadow-1), 0 0 0 1px var(--line); }
 pre { flex: 1; min-height: 0; margin: 0; padding: var(--space-3) 14px; background: var(--surface-2); font-family: var(--font-mono); font-size: var(--text-sm); line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; }
 figcaption { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 14px; border-top: 1px solid var(--line); } .is-single figcaption { min-height: 44px; padding: 0 6px 0 14px; } figcaption b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; } figcaption small { flex: none; color: var(--text-3); font-size: var(--text-sm); font-variant-numeric: tabular-nums; } figcaption > span { display: flex; gap: 2px; margin-left: auto; }
+figcaption.is-long { flex-wrap: wrap; row-gap: 4px; } figcaption.is-long small { flex: 0 1 auto; min-width: 0; }
 @keyframes spin { to { transform: rotate(1turn); } } @media (prefers-reduced-motion: reduce) { .rd__mat > svg, .rd__blank > svg { animation: none; } }
 </style>

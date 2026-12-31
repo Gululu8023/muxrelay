@@ -812,9 +812,13 @@ impl DefaultExecutionService {
             .plan_diagnostic(&public_model, &operation, &routing_context)
             .map_err(map_routing_error)?;
         let started_at = SystemTime::now();
-        let deadline_at = started_at.checked_add(DIAGNOSTIC_TIMEOUT).ok_or_else(|| {
-            GatewayError::new(GatewayErrorKind::Internal, "System clock is invalid.")
-        })?;
+        // 质量检测由单次发送的首响和生成空闲计时器取消。租约仍按常规续期，
+        // 连接测试和预热保留原有的诊断总时限。
+        let deadline_at =
+            Deadline::from_timeout(started_at, (!quality).then_some(DIAGNOSTIC_TIMEOUT))
+                .ok_or_else(|| {
+                    GatewayError::new(GatewayErrorKind::Internal, "System clock is invalid.")
+                })?;
         let request_id = new_request_id()?;
         let actor = ClientApiKeyId::new(if quality {
             "admin_quality_check"
@@ -872,7 +876,7 @@ impl DefaultExecutionService {
             image_generation_requested: false,
             admission_decision_ms: None,
             started_at,
-            deadline_at: deadline_at.into(),
+            deadline_at,
         };
         let providers = self.providers.clone();
         let transient: Arc<dyn ExecutionStore> = Arc::new(TransientExecutionStore);
@@ -922,6 +926,9 @@ impl DefaultExecutionService {
                 {
                     match fact {
                         GatewayEvent::TextDelta(delta) => observer(ProbeEvent::Text(delta.text)),
+                        GatewayEvent::ReasoningDelta(delta) if !delta.text.is_empty() => {
+                            observer(ProbeEvent::Progress)
+                        }
                         GatewayEvent::Usage(usage) => {
                             observer(ProbeEvent::Usage(usage.input_tokens, usage.output_tokens))
                         }

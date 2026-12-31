@@ -2,6 +2,7 @@
 import { Copy } from '@lucide/vue'
 import { t } from '@/i18n'
 import { useToast } from '@/composables/useToast'
+import { copyToClipboard } from '@/utils/clipboard'
 
 /**
  * 点击复制的标识文本（ID、名称）。详情里不跳转，需要时复制到别处搜索。
@@ -11,8 +12,8 @@ const props = defineProps<{ text: string, label?: string }>()
 const toast = useToast()
 async function copy() {
   // 复制结果只通知状态，不把名称、标识或潜在敏感值带进通知历史。
-  try { await navigator.clipboard.writeText(props.text); toast.push(t('console.copySuccess'), 'success', 1800) }
-  catch { toast.push(t('console.copyFailure'), 'danger') }
+  if (await copyToClipboard(props.text)) toast.push(t('console.copySuccess'), 'success', 1800)
+  else toast.push(t('console.copyFailure'), 'danger')
 }
 </script>
 

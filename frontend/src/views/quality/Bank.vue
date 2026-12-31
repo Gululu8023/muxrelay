@@ -7,9 +7,10 @@ import { useConfirm } from '@/composables/useConfirm'
 import { useToast } from '@/composables/useToast'
 import { formatDate, t } from '@/i18n'
 import { failureText } from './present'
+import { useCopy } from './useCopy'
 
 const emit = defineEmits<{ close: [], changed: [] }>()
-const { confirm } = useConfirm(), { push } = useToast()
+const { confirm } = useConfirm(), { push } = useToast(), { copy } = useCopy()
 const bank = ref<Library>(), busy = ref(''), error = ref(''), search = ref('')
 const fresh = computed(() => !!bank.value?.latest && Date.parse(bank.value.latest) > Date.parse(bank.value.current))
 // 回退后保留的是较新的版本，不能再称为上一版本。
@@ -44,7 +45,6 @@ async function rollback() {
   if (await confirm({ title: t('quality.rollbackTitle'), message, confirmText: t('quality.rollbackConfirm') }))
     await change('rollback', () => t('quality.rolledBack'))
 }
-function copy() { void navigator.clipboard.writeText(bank.value!.digest).then(() => push(t('quality.digestCopied'), 'success'), () => push(t('quality.copyFailed'), 'danger')) }
 </script>
 
 <template>
@@ -52,7 +52,7 @@ function copy() { void navigator.clipboard.writeText(bank.value!.digest).then(()
     <div v-if="bank" class="qb">
       <div class="qb__version">
         <div>
-          <p><b>{{ t('quality.versionOf', { time: formatDate(bank.current) }) }}</b><UBadge v-if="!fresh && bank.checked && !bank.failed" tone="ok">{{ t('quality.upToDate') }}</UBadge><UIconButton size="sm" :label="t('quality.copyDigest')" @click="copy"><Copy :size="13" /></UIconButton></p>
+          <p><b>{{ t('quality.versionOf', { time: formatDate(bank.current) }) }}</b><UBadge v-if="!fresh && bank.checked && !bank.failed" tone="ok">{{ t('quality.upToDate') }}</UBadge><UIconButton size="sm" :label="t('quality.copyDigest')" @click="copy(bank.digest, 'quality.digestCopied')"><Copy :size="13" /></UIconButton></p>
           <small>
             <span v-if="bank.failed" class="t-warn" :title="bank.result">{{ t('quality.checkFailed', { time: bank.checked ? formatDate(bank.checked) : '' }) }}</span>
             <template v-else-if="fresh">{{ t('quality.upgradable', { time: formatDate(bank.latest) }) }}</template>

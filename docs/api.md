@@ -1497,13 +1497,19 @@ OAuth 等待回调期间不持有保护；提交仍拒绝已删除或连接配�
 IQBench 版本为 `iq-dec7c5b/v3`。Q6 和 Q8 分别给出完整糖果题，Q3 和 Q9 要求以元为单位，只回答一行 `最终答案: <球的价格数字>`。预览时冻结四道题的独立指令与题面，旧版题目不能沿用，也不参与新版基线。
 `parallel` 为同一账号同时进行的题目数，取 1–10，随记录保存，不参与基线比较。
 
+首次提交时按运行设置冻结 `plan.timeouts`，其中 `firstResponseSeconds` 为首次响应超时，`idleSeconds` 为生成空闲超时。幂等提交返回原计划，沿用题目复测时读取新提交时的设置。旧记录缺少 `timeouts` 时表示当时未记录，不能用当前值回填。
+每次尝试从 Provider 开始发送模型请求时计时，排队、准入和重试等待均不计入。第一段非空推理或正文使计时切换到生成空闲超时，后续每段有效增量重新计时。服务端仅使用推理进展信号，不保存隐藏推理。响应头、握手、心跳、空增量、模型名和用量元数据均不算生成进展。
+持续生成时没有额外的质量检测总时限。Provider 的连接、传输和流读取超时仍可先触发，连接测试、预热和普通转发的时限独立。检测超时后取消本次请求，保留已收到的可见正文但不判分、不自动重发。已开始发送但没有上游响应证据时记为 `ambiguous`，已收到上游响应时记为 `sent`。
+
 绘图预览示例为 `{"module":"drawing","format":"html","prompt":"创建一个 HTML，内容是 SVG 绘制一个鹈鹕骑自行车的 2D 动画，你不需要任何测试。"}`。
 绘图版本为 `drawing/v2`。`format` 取 `html`（完整页面）、`svg`（独立图形）或 `auto`（默认，接受任一格式）。预览将格式写入 `questions[0].rule`，与系统指令和题目一起冻结，提交和沿用时不能另行指定。
 提示词去首尾空白后限 1–2000 个 Unicode 字符，拒绝 NUL 等非法控制符。仅绘图可传提示词，不接受外部系统指令、判分规则或标准答案。
 同批账号各答一题，提交时 `parallel` 必须为 1。提示词随摘要的 `prompt` 返回，可用 `search` 搜索。`latest=true` 进一步按平台、实际映射目标和完整提示词区分。
 回答的可见原文取 `items[0].answer`，仅作文本展示。仅正常结束（`status=completed` 且 `finish=Stop`）、格式符合题目且通过安全校验的作品才有 `items[0].artwork`、`items[0].artworkFormat` 和 `drawn` 结论，可用 `verdict=drawn` 筛选。
 `artwork` 为重建的完整文档。`artworkFormat=html` 时使用无权限沙箱预览并下载为 `.html`（`text/html;charset=utf-8`），`svg` 时使用图片预览并下载为 `.svg`（`image/svg+xml`）。
+HTML 和 SVG 的 `aria-labelledby`、`aria-describedby` 仅接受静态的文档内 ID 列表。脚本、外部引用和事件处理器仍禁止使用。
 格式或安全校验未通过标记为 `invalid_html`、`invalid_svg`，无法识别文档为 `invalid_artwork`，与指定格式不符为 `wrong_format`。截断为 `truncated`，生成失败保留对应错误。绘图的 `outcome` 和 `grade` 都为 null，不建立基线或自动评分。
+指定 `runId` 读取详情时，服务端可为已完成且结论为 `unknown` 的绘图重新生成预览。仅对原状态为 `invalid_html` 或 `invalid_svg`、正常结束（`finish=Stop`）且完整无错误的回答，按当时冻结的 `rule` 和当前安全规则重新校验。通过后在 `items[0].revalidatedArtwork` 返回 `format` 和重建的 `content`，预览与下载沿用上述安全边界。此操作不请求模型，不写回记录，不改变原有状态、结论或筛选结果。
 
 结论 `stable`、`retest`、`baseline`、`unknown`、`failed` 表示达到历史基线、低于基线或模型不符、正在建立基线、无法判断、执行失败。
 同条件的有效记录满 5 次后取中位数作为基线。账号摘要的 `outcome` 在检测结束前为 null，其中的 `baseline`、`history`、`prediction`、`probability`、`target`
@@ -1520,7 +1526,8 @@ IQBench 版本为 `iq-dec7c5b/v3`。Q6 和 Q8 分别给出完整糖果题，Q3 �
 | 模型与配置 | `mapping_changed` 映射已变化、`model_restricted` 账号模型访问策略明确拒绝、`model_unavailable` 所选模型当前不可用于检测、`effort_unavailable` 推理强度不支持、`invalid_request` 无法构造检测请求 |
 | 选号与容量 | `scope_unavailable` 冻结快照中缺少目标平台的该账号、`selection_failed` 执行时未能选中指定账号、`account_busy` 并发已满、`service_unavailable` 本地服务暂不可用 |
 | 额度与限流 | `quota_paused` 按额度策略暂停、`quota_exhausted` 额度耗尽、`cooldown` 本地账号冷却、`rate_limited` 限流 |
-| 请求与传输 | `blocked` 内容审查或隐私策略拦截、`proxy` 代理故障、`connect_failed` 连接失败、`connect_timeout` 连接超时、`not_sent` 其他未发出、`timeout` 响应超时 |
+| 请求与传输 | `blocked` 内容审查或隐私策略拦截、`proxy` 代理故障、`connect_failed` 连接失败、`connect_timeout` 连接超时、`not_sent` 其他未发出、`transport_timeout` 上游传输超时、`stream_interrupted` 上游响应中断、`timeout` 未细分的响应超时 |
+| 检测计时 | `first_response_timeout` 首次响应超时，尚未收到非空推理或正文、`generation_idle_timeout` 生成空闲超时，已有生成进展后长时间未收到新的推理或正文 |
 | 上游响应 | `unauthorized` 认证或访问被拒绝、`forbidden` 上游拒绝访问、`upstream_model_rejected` 上游明确拒绝模型、`upstream` 其他上游错误。只有 Provider 明确判定模型不受支持且取得上游结构化 `model_not_found` 才报告模型拒绝。单独的 403 和自由文本不作为依据 |
 
 每题最多重试 2 次，每次最多等待 60 秒，每轮重新校验准入。本地冷却等待也占用这个预算。
@@ -2246,6 +2253,7 @@ HTTP 返回 `429`，错误码和重试时间见[额度耗尽与续写](#额度�
 | 凭据刷新 | `refreshMarginSeconds`、`refreshConcurrency` |
 | [并发与排队](#并发与排队) | `maxConcurrentPerAccount`、`maxWaitingPerKey`、`maxWaitingPerAccount`、`openaiGuardianReservedConcurrency`、`keyQueueTimeoutSeconds`、`accountQueueTimeoutSeconds`、`switchAccountOnQueueFailure` |
 | [上游重试等待](#容量拒绝与重试) | `maxRetryAfterSeconds` |
+| [降智检测](#降智检测) | `qualityCheckFirstResponseTimeoutSeconds`、`qualityCheckIdleTimeoutSeconds` 分别控制首次响应和生成空闲超时，均为 30～3600 的整数秒，默认各 600。更新时省略任一字段沿用对应现值，显式传入 null 或小数会被拒绝 |
 | [亲和与换号](#账号亲和与换号) | `openaiAccountAffinity`、`openaiSessionAffinityTtlHours`、`anthropicAccountAffinity`、`anthropicSessionAffinityTtlHours`、`maxAccountRotations` |
 | [调度策略](#智能调度) | `rotationStrategy`、`smartScheduling`、`quotaResetWindowWeights`（与智能调度内的窗口权重独立） |
 | [请求解压](#请求解压上限) | `responsesMaxDecompressedBodyBytes` |

@@ -57,7 +57,8 @@ export function summaryOf(run: Run): { verdict: Verdict, tone: Tone, label: stri
   if (verdict === 'running') return { verdict, tone, label, score: `${run.completed}/${run.total}` }
   if (['failed', 'interrupted', 'cancelled'].includes(verdict)) return { verdict, tone, label, score: '' }
   if (run.module === 'dubias') return { verdict, tone, label: t({ match: 'quality.matchedShort', mismatch: 'quality.mismatchedShort', unlisted: 'quality.notListed', none: 'quality.unidentified' }[identity(run).state]), score: '' }
-  if (run.module === 'drawing') return { verdict, tone, label: t(verdict === 'drawn' ? 'quality.drawn' : 'quality.noWork'), score: '' }
+  // 回看时可能重新得到安全预览。摘要只显示检测时的判定，unknown 不能推断为没有作品。
+  if (run.module === 'drawing') return { verdict, tone, label, score: '' }
   return { verdict, tone, label: verdict === 'baseline' ? label + ' ' + baselineStep(run) : label, score: hasScore(run.outcome) ? `${run.outcome.correct}/${run.outcome.total}` : '' }
 }
 /** 结果区的完整结论，没有检测时为待检测。 */
@@ -112,6 +113,10 @@ const FAILURES: Record<string, { text: string, advice?: string }> = {
   blocked: { text: 'errorBlocked', advice: 'adviceBlocked' },
   not_sent: { text: 'errorUnsent', advice: 'adviceLater' },
   timeout: { text: 'errorTimeout', advice: 'adviceLater' },
+  transport_timeout: { text: 'errorTransportTimeout', advice: 'adviceNetwork' },
+  first_response_timeout: { text: 'errorFirstResponseTimeout' },
+  generation_idle_timeout: { text: 'errorGenerationIdleTimeout' },
+  stream_interrupted: { text: 'errorStreamInterrupted', advice: 'adviceNetwork' },
   upstream: { text: 'errorUpstream' },
 }
 /** 旧记录可能缺少请求体或发送状态。只有每次尝试都明确未发出时才给出此结论。 */
@@ -160,6 +165,7 @@ function cellLabel(sheet: Sheet, cell: Cell, item?: Item) {
   if (cell === 'stop') return t(item?.status === 'interrupted' ? 'quality.interrupted' : 'quality.cancelled')
   if (cell === 'wait') return t(!sheet.run ? 'quality.pending' : isActive(sheet.run) ? 'quality.cellPending' : 'quality.cellWait')
   if (item?.status === 'truncated') return t('quality.cellCut')
+  if (cell === 'error' && item?.answer) return t('quality.partialReply')
   if (sheet.project === 'dubias' && (cell === 'ok' || cell === 'void')) {
     if (cell === 'void' || item?.diagnostic?.accepted === false) return t('quality.cellBadSample')
     // 回答结束后，需等三份样本联合分析，才能确认这一份是否被采用。
@@ -167,9 +173,10 @@ function cellLabel(sheet: Sheet, cell: Cell, item?: Item) {
   }
   return t({ ok: 'quality.cellOk', wrong: 'quality.cellWrong', void: 'quality.cellVoid', error: 'quality.cellError', run: 'quality.cellRun', hold: 'quality.cellHold' }[cell])
 }
-/** 只说明用户无法从答案对照中看出的判分结果。 */
+/** 已有正文时保留原文，另列中断原因，不把半截回答当成答错。 */
 function noteOf(item?: Item) {
   const sample = item?.diagnostic, retries = (item?.attempts.length ?? 0) - 1
+  if (item?.status === 'failed' && item.answer && item.error) return errorText(item.error, item)
   if (item?.grade?.reason === 'half') return t('quality.gradeHalf')
   if (item?.grade?.reason === 'memorized') return t('quality.gradeMemorized')
   if (item?.answer && item.status === 'unscorable' && sample && sample.parsed_numbers < sample.minimum_numbers) return t('quality.fewNumbers', { n: sample.parsed_numbers, min: sample.minimum_numbers })

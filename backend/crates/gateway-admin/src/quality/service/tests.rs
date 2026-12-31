@@ -1,5 +1,142 @@
 use super::*;
 use gateway_core::error::{ClientVisibleUpstreamResponse, OpaqueUpstreamValue, ProviderError};
+use tokio::time::{Instant, sleep};
+
+fn clock(first: u32, idle: u32) -> timeout::AttemptClock {
+    timeout::AttemptClock::new(QualityCheckTimeouts {
+        first_response_seconds: first,
+        idle_seconds: idle,
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn quality_timeout_excludes_queue_and_allows_continuous_generation_over_ten_minutes() {
+    let clock = clock(30, 30);
+    let cancel = CancellationToken::new();
+    let probe = async {
+        sleep(Duration::from_secs(800)).await;
+        clock.observe(&ProbeEvent::Sending);
+        for _ in 0..16 {
+            sleep(Duration::from_secs(20)).await;
+            clock.observe(&ProbeEvent::Progress);
+            sleep(Duration::from_secs(20)).await;
+            clock.observe(&ProbeEvent::Text("x".into()));
+        }
+        clock.observe(&ProbeEvent::Completed(None));
+        Ok(gateway_core::engine::probe::AccountProbeResult { text: Vec::new() })
+    };
+    let outcome = clock.run(probe, &cancel).await;
+    assert!(outcome.error.is_none());
+    assert_eq!(outcome.state, "sent");
+    assert!(!cancel.is_cancelled());
+}
+
+#[tokio::test(start_paused = true)]
+async fn quality_timeout_ignores_headers_metadata_and_empty_text_and_bounds_cleanup() {
+    for received in [true, false] {
+        let clock = clock(30, 600);
+        let cancel = CancellationToken::new();
+        let start = Instant::now();
+        let probe = async {
+            clock.observe(&ProbeEvent::Sending);
+            sleep(Duration::from_secs(20)).await;
+            if received {
+                clock.observe(&ProbeEvent::Response(Some(200)));
+                clock.observe(&ProbeEvent::Usage(Some(1), Some(0)));
+                clock.observe(&ProbeEvent::ResponseModel("model".into()));
+                clock.observe(&ProbeEvent::Text(String::new()));
+                cancel.cancelled().await;
+                return Ok(gateway_core::engine::probe::AccountProbeResult { text: Vec::new() });
+            }
+            std::future::pending().await
+        };
+        let outcome = clock.run(probe, &cancel).await;
+        let error = outcome.error.unwrap();
+        assert!(cancel.is_cancelled());
+        assert_eq!(error.code, "first_response_timeout");
+        assert_eq!(error.status, received.then_some(200));
+        assert_eq!(outcome.state, if received { "sent" } else { "ambiguous" });
+        assert_eq!(outcome.retry, ProbeRetry::Prohibited);
+        assert_eq!(start.elapsed().as_secs(), if received { 30 } else { 32 });
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn quality_timeout_switches_to_shorter_idle_after_reasoning_and_renews_on_text() {
+    let clock = clock(320, 30);
+    let cancel = CancellationToken::new();
+    let start = Instant::now();
+    let probe = async {
+        clock.observe(&ProbeEvent::Sending);
+        sleep(Duration::from_secs(10)).await;
+        clock.observe(&ProbeEvent::Progress);
+        sleep(Duration::from_secs(15)).await;
+        clock.observe(&ProbeEvent::Text("part".into()));
+        cancel.cancelled().await;
+        Ok(gateway_core::engine::probe::AccountProbeResult { text: Vec::new() })
+    };
+    let outcome = clock.run(probe, &cancel).await;
+    assert_eq!(start.elapsed().as_secs(), 55);
+    assert_eq!(outcome.error.unwrap().code, "generation_idle_timeout");
+    assert_eq!(outcome.retry, ProbeRetry::Prohibited);
+    assert_eq!(outcome.state, "sent");
+}
+
+#[tokio::test(start_paused = true)]
+async fn quality_timeout_does_not_override_manual_stop_or_replay_partial_responses() {
+    let cancel = CancellationToken::new();
+    let stopped = clock(600, 600);
+    let probe = async {
+        stopped.observe(&ProbeEvent::Sending);
+        sleep(Duration::from_secs(10)).await;
+        cancel.cancel();
+        std::future::pending().await
+    };
+    let outcome = stopped.run(probe, &cancel).await;
+    assert!(outcome.error.is_none());
+    assert_eq!(outcome.retry, ProbeRetry::Prohibited);
+    assert_eq!(outcome.state, "ambiguous");
+
+    let clock = clock(600, 600);
+    let error = ProviderError::new(ProviderErrorKind::Transport, UpstreamSendState::Ambiguous);
+    let probe = async {
+        clock.observe(&ProbeEvent::Sending);
+        clock.observe(&ProbeEvent::Text("partial".into()));
+        Err(AccountProbeError::from(&error))
+    };
+    let outcome = clock.run(probe, &CancellationToken::new()).await;
+    assert_eq!(outcome.state, "sent");
+    assert_eq!(outcome.error.unwrap().code, "stream_interrupted");
+    assert_eq!(outcome.retry, ProbeRetry::Prohibited);
+}
+
+#[tokio::test]
+async fn quality_timeout_preserves_proven_retry_before_generation() {
+    let not_sent = ProviderError::new(ProviderErrorKind::Transport, UpstreamSendState::NotSent);
+    let limited = ProviderError::new(ProviderErrorKind::RateLimited, UpstreamSendState::Sent)
+        .with_status(429)
+        .with_client_visible_upstream_response(ClientVisibleUpstreamResponse::new(
+            429,
+            None,
+            "limited".into(),
+        ))
+        .with_replay_safe();
+    for (error, retry) in [
+        (not_sent, ProbeRetry::NotSent),
+        (limited, ProbeRetry::Rejected429),
+    ] {
+        let clock = clock(30, 30);
+        let probe = async {
+            clock.observe(&ProbeEvent::Sending);
+            if retry == ProbeRetry::Rejected429 {
+                clock.observe(&ProbeEvent::Response(Some(429)));
+            }
+            Err(AccountProbeError::from(&error))
+        };
+        let outcome = clock.run(probe, &CancellationToken::new()).await;
+        assert_eq!(outcome.retry, retry);
+    }
+}
 
 #[test]
 fn quality_local_refusals_keep_specific_reasons_without_account_details() {

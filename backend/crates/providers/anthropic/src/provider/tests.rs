@@ -154,6 +154,30 @@ fn account_pool_uses_available_account_and_waits_for_busy_account() {
 }
 
 #[test]
+fn quality_progress_requires_nonempty_generation_in_an_indexed_delta() {
+    use serde_json::json;
+    for (delta, expected) in [
+        (json!({"type":"thinking_delta","thinking":"part"}), true),
+        (json!({"type":"text_delta","text":"part"}), true),
+        (json!({"type":"text_delta","text":""}), false),
+        (json!({"type":"thinking_delta","thinking":""}), false),
+        (json!({"type":"thinking_delta","text":"part"}), false),
+        (
+            json!({"type":"signature_delta","signature":"opaque"}),
+            false,
+        ),
+    ] {
+        let mut event = json!({"type":"content_block_delta","index":0,"delta":delta});
+        assert_eq!(quality_progress(&event), expected);
+        event["type"] = json!("ping");
+        assert!(!quality_progress(&event));
+        event["type"] = json!("content_block_delta");
+        event.as_object_mut().unwrap().remove("index");
+        assert!(!quality_progress(&event));
+    }
+}
+
+#[test]
 fn stream_timings_separate_first_payload_thinking_and_text() {
     for newline in ["\n", "\r\n"] {
         let mut timings = ProviderResponseTimings {

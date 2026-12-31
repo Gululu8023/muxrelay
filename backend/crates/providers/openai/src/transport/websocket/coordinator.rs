@@ -641,6 +641,7 @@ pub(crate) async fn execute_prepared_response_create_request_stream(
         "headers": gateway_core::diagnostics::diagnostic_headers(metadata.diagnostics.trace_headers.iter().map(|(name, value)| (name.as_str(), value.as_str()))),
     }));
     trace.capture_model_request("upstream.request.body", request.payload_text().as_bytes());
+    trace.quality_sending();
     match websocket
         .upload(request.payload_text().to_owned().into())
         .await

@@ -50,6 +50,8 @@ export interface RuntimeSettings {
   accountQueueTimeoutSeconds: number
   switchAccountOnQueueFailure: boolean
   maxRetryAfterSeconds: number
+  qualityCheckFirstResponseTimeoutSeconds: number
+  qualityCheckIdleTimeoutSeconds: number
   responsesMaxDecompressedBodyBytes: number
   rotationStrategy: RotationStrategy
   minCodexDesktopVersion: string | null

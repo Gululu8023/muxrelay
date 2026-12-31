@@ -2,34 +2,22 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
-import ts from 'typescript'
+import { dataModule, sourceModule, sourceUrl } from './sourceModule.mjs'
 
-const dataModule = code => `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`
 const mocks = {
   '@/api/constants': dataModule('export const API_BASE_URL = ""'),
   '@/brand/brand': dataModule('export const BRAND = { name: "MuxRelay" }'),
   '@/i18n': dataModule('export const t = key => key'),
 }
-async function sourceModule(path, imports = mocks) {
-  const source = await readFile(new URL(`../src/${path}`, import.meta.url), 'utf8')
-  return sourceUrl(source, imports)
-}
-function sourceUrl(source, imports) {
-  const { outputText } = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext } })
-  return dataModule(outputText.replace(/from (['"])([^'"]+)\1/g, (statement, quote, name) => {
-    assert.ok(imports[name], `Unexpected runtime dependency: ${name}`)
-    return `from ${quote}${imports[name]}${quote}`
-  }).replaceAll('import.meta.env', '({ DEV: false })'))
-}
-const muxsenseUrl = await sourceModule('utils/muxsense.ts')
-const clientUrl = await sourceModule('utils/client.ts')
+const muxsenseUrl = await sourceModule('utils/muxsense.ts', mocks)
+const clientUrl = await sourceModule('utils/client.ts', mocks)
 const keyUseUrl = await sourceModule('domain/key/keyUseConfig.ts', {
   '@/utils/client': clientUrl, '@/utils/muxsense': muxsenseUrl,
 })
 const { buildKeyUseConfig, keyUseConfigIssue } = await import(keyUseUrl)
 const { muxSenseConfigIssue } = await import(muxsenseUrl)
 const clients = await import(clientUrl)
-const { copyKeyText } = await import(await sourceModule('domain/key/copyKeyText.ts'))
+const { copyToClipboard } = await import(await sourceModule('utils/clipboard.ts'))
 const syntheticKey = 'synthetic-ONLY-"\\{key}'
 const base = {
   client: 'codex', baseUrl: 'https://gateway.example.test/prefix/v1', claudeBaseUrl: 'https://gateway.example.test/claude',
@@ -122,7 +110,7 @@ async function loadDialogActions(rootUrl, admin = false) {
   const keyApiUrl = dataModule(`import { state } from '${stateUrl}';
     export async function revealApiKey(id) { state.reveals++; state.revealedId = id; return { plaintextKey: ${JSON.stringify(syntheticKey)} } }
     export async function getKeyUsageConfig() { state.usageReads++; return { plaintextKey: ${JSON.stringify(syntheticKey)}, claudePublicUrl: 'https://example.test/claude' } }`)
-  const clipboardUrl = dataModule(`import { state } from '${stateUrl}'; export async function copyKeyText(text) { state.copies.push(text); return true }`)
+  const clipboardUrl = dataModule(`import { state } from '${stateUrl}'; export async function copyToClipboard(text) { state.copies.push(text); return true }`)
   const dialogSource = await readFile(new URL('../src/domain/key/KeyUseDialog.vue', import.meta.url), 'utf8')
   const script = dialogSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1]
   const props = `function defineProps() { return ${admin ? '{ keyItem: { id: "synthetic-key-id", name: "Synthetic admin" } }' : '{ self: { name: "Synthetic", providerKinds: ["openai"] } }'} }; function defineEmits() { return () => {} };`
@@ -130,7 +118,7 @@ async function loadDialogActions(rootUrl, admin = false) {
   const providerMock = dataModule(`export { buildCodexCcSwitchImportDeeplink, buildClaudeCcSwitchImportDeeplink } from '${clientUrl}'; export const resolveServiceRootUrl = () => ${JSON.stringify(rootUrl)}`)
   const component = await import(sourceUrl(`${props}\n${script}\nexport { client, codexWebsocket, codexMuxSense, configInput, includesMuxSense, withMuxSense, configIssue, preview, useSecret, error };`, {
     vue: vueMock, '@/api/modules/keys': keyApiUrl, '@/api/modules/key-usage': keyApiUrl,
-    './copyKeyText': clipboardUrl, './keyUseConfig': keyUseUrl,
+    '@/utils/clipboard': clipboardUrl, './keyUseConfig': keyUseUrl,
     '@/api/request': dataModule(`import { state } from '${stateUrl}'; export default async request => { state.settingsReads++; state.settingsUrl = request.url; return { publicUrl: "https://example.test/claude" } }`),
     '@/composables/useToast': dataModule('export const useToast = () => ({ push() {} })'),
     '@/utils/errors': dataModule('export const operationError = cause => cause.message'),
@@ -256,10 +244,10 @@ test('clipboard rejection does not invoke fallback and fallback never puts secre
     globalThis.document = { execCommand() { fallbackCalls++; throw new Error('Unexpected fallback') } }
     let written
     setNavigator({ clipboard: { async writeText(text) { written = text } } })
-    assert.equal(await copyKeyText(syntheticKey), true)
+    assert.equal(await copyToClipboard(syntheticKey), true)
     assert.equal(written, syntheticKey)
     setNavigator({ clipboard: { async writeText() { throw new Error('Denied') } } })
-    assert.equal(await copyKeyText(syntheticKey), false)
+    assert.equal(await copyToClipboard(syntheticKey), false)
     assert.equal(fallbackCalls, 0)
     setNavigator({})
     let listener
@@ -274,14 +262,14 @@ test('clipboard rejection does not invoke fallback and fallback never puts secre
       },
     }
     written = undefined
-    assert.equal(await copyKeyText(syntheticKey), true)
+    assert.equal(await copyToClipboard(syntheticKey), true)
     assert.equal(written, syntheticKey)
     assert.equal(removed, 1)
     document.execCommand = () => { listener({ preventDefault() {}, stopImmediatePropagation() {}, clipboardData: null }); return true }
-    assert.equal(await copyKeyText(syntheticKey), false)
+    assert.equal(await copyToClipboard(syntheticKey), false)
     assert.equal(removed, 2)
     document.execCommand = () => { throw new Error('Denied') }
-    assert.equal(await copyKeyText(syntheticKey), false)
+    assert.equal(await copyToClipboard(syntheticKey), false)
     assert.equal(removed, 3)
   } finally {
     if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator)

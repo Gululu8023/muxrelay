@@ -12,6 +12,7 @@ import { createAccountImportTask, startAccountOAuth, completeAccountOAuth } from
 import type { Account, AccountImportParam, AccountOAuthStartResponse } from '@/api/modules/accounts'
 import { ApiError } from '@/api/request'
 import { operationError } from '@/utils/errors'
+import { copyToClipboard } from '@/utils/clipboard'
 import { t } from '@/i18n'
 const props = defineProps<{ open: boolean, reauth?: Account | null }>()
 const emit = defineEmits<{ close: [], saved: [], imported: [taskId: string] }>()
@@ -52,7 +53,10 @@ function next() { try { accountSettings(draft.value); if (canContinue.value) ste
 const genLink = start
 // 用户点击时直接打开，避免异步后弹窗被浏览器拦截；断开 opener，授权页无法反向操控管理后台。
 function openLink() { window.open(authLink.value, '_blank', 'noopener,noreferrer') }
-async function copyLink() { try { await navigator.clipboard.writeText(authLink.value); toast.push(t('console.copied'), 'success') } catch { error.value = t('console.copyFailed') } }
+async function copyLink() {
+  if (await copyToClipboard(authLink.value)) toast.push(t('console.copied'), 'success')
+  else error.value = t('console.copyFailed')
+}
 async function dropFile(event: DragEvent) { const file = event.dataTransfer?.files[0]; if (!file) return; const signal = controller.signal; try { const text = await file.text(); if (!signal.aborted) fileText.value = text } catch { if (!signal.aborted) error.value = t('console.account.readFailed') } }
 
 watch(() => props.open, open => {

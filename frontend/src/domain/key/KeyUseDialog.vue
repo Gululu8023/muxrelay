@@ -4,7 +4,7 @@ import { computed, ref, watch, onScopeDispose } from 'vue'
 import { UButton, UDialog, UField, UFormGrid, UNotice, USegmented, USwitch } from '@/ui'
 import type { ApiKey } from '@/api/modules/keys'
 import { revealApiKey } from '@/api/modules/keys'
-import { copyKeyText } from './copyKeyText'
+import { copyToClipboard } from '@/utils/clipboard'
 import { getKeyUsageConfig } from '@/api/modules/key-usage'
 import request from '@/api/request'
 import { useToast } from '@/composables/useToast'
@@ -49,7 +49,7 @@ const configIssueMessage = computed(() => configIssue.value ? t('console.key.mcp
 // 预览永远只用遮挡值，明文不进入响应式状态或 DOM。
 const preview = computed(() => configIssue.value ? '' : buildKeyUseConfig(configInput.value, '••••••••'))
 async function copyText(text: string, signal: AbortSignal) {
-  const copied = await copyKeyText(text)
+  const copied = await copyToClipboard(text)
   if (signal.aborted) return
   if (copied) toast.push(t('console.copied'), 'success')
   else error.value = t('console.key.copyFailed')

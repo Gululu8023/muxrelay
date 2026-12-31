@@ -2,7 +2,7 @@
 import { useDebouncedSearch } from '@/composables/useDebouncedSearch'
 import { useRoute } from 'vue-router'
 import { keyAvailability } from '@/domain/key/keyAvailability'
-import { copyKeyText } from '@/domain/key/copyKeyText'
+import { copyToClipboard } from '@/utils/clipboard'
 import { ChartColumn, Copy, Ellipsis, KeyRound, Pencil, Plus, Power, RotateCcw, Search, Trash2, SquareTerminal } from '@lucide/vue'
 import { computed, ref, watch, onScopeDispose } from 'vue'
 import { ACTION_TONE, UButton, UColumnSettings, UDialog, UEmpty, UField, UIconButton, UInput, UMenu, UNotice, UPagination, USegmented, USelect, UTable, UUnlimited } from '@/ui'
@@ -144,7 +144,7 @@ async function copySecret(item: ApiKey) {
     // 完整密钥仅在复制意图中读取，不进入列表、预览或持久化状态。
     const result = await revealApiKey(item.id, { signal: controller.signal, silent: true })
     if (controller.signal.aborted) return
-    const copied = await copyKeyText(result.plaintextKey)
+    const copied = await copyToClipboard(result.plaintextKey)
     if (!controller.signal.aborted) toast.push(t(copied ? 'console.copied' : 'console.key.copyFailed'), copied ? 'success' : 'danger')
   } catch (cause) { if (!controller.signal.aborted) toast.push(operationError(cause), 'danger') }
   finally { copying.value.delete(item.id) }

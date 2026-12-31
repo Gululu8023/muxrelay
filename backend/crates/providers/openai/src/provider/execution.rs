@@ -1387,6 +1387,10 @@ pub(super) fn cold_response_stream(response: ColdResponse) -> EventStream {
         for event in events {
             yield event;
         }
+        // 正常解析完 EOF 的最后一帧仍未见终态，已交付的正文只供诊断，不能判分或重放。
+        if trace.is_quality_check() && !completed {
+            Err(provider_error(ProviderErrorKind::Transport, UpstreamSendState::Sent))?;
+        }
     })
 }
 

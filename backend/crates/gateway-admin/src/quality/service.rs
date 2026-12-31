@@ -157,7 +157,7 @@ impl Refusal {
     }
 }
 /// 只区分用户能据此处理的原因，不影响重试判断。
-fn classify(error: &AccountProbeError) -> Failure {
+pub(super) fn classify(error: &AccountProbeError) -> Failure {
     use {GatewayErrorKind as Gateway, ProviderErrorKind as Provider};
     if let Some(reason) = error.quality_rejection() {
         return Refusal::from_model(reason).into_failure();
@@ -461,7 +461,14 @@ impl QualityChecks {
                 "鹈鹕测试每个账号仅发送一道题，并发须为 1",
             ));
         }
-        let plan = draft.assign(to);
+        // 幂等命中在上方直接返回持久计划。复测只复用题目，沿用新提交时的设置。
+        let timeouts = self
+            .snapshots
+            .acquire()
+            .map_err(|_| unavailable())?
+            .settings()
+            .quality_check_timeouts();
+        let plan = draft.assign(to, timeouts);
         let bank = self.bank.current();
         let mut task = Task {
             run_id: None,
@@ -592,6 +599,7 @@ impl QualityChecks {
                 }
             }
         }
+        drawing::revalidate(&mut task);
         Ok(task)
     }
     pub fn events(&self, id: &str) -> Option<broadcast::Receiver<Value>> {
@@ -687,6 +695,9 @@ impl QualityChecks {
             return Ok(None);
         }
         let question = &plan.questions[index];
+        let timeouts = plan
+            .timeouts
+            .ok_or_else(|| AdminError::internal("检测计划缺少超时设置"))?;
         let mut retries = 0;
         let mut attempts = Vec::new();
         let mut item = loop {
@@ -705,8 +716,9 @@ impl QualityChecks {
                         item.status = "cancelled".into();
                         ("local", None)
                     } else {
-                        let (response, state, proof) =
-                            self.deliver(live, run, request, snapshot, item).await;
+                        let (response, state, proof) = self
+                            .deliver(live, run, request, snapshot, item, timeouts)
+                            .await;
                         item = response;
                         (state, Some(proof))
                     }
@@ -751,16 +763,7 @@ impl QualityChecks {
             retries += 1;
         };
         if question.module == "drawing" {
-            drawing::finish(&mut item);
-            // 题型在预览时已冻结。题目要求整页时，单独返回一段 SVG 也不算完成。
-            if let Some(format) = &item.artwork_format
-                && question.rule != "auto"
-                && *format != question.rule
-            {
-                item.status = "wrong_format".into();
-                item.artwork = None;
-                item.artwork_format = None;
-            }
+            drawing::finish(&mut item, &question.rule);
         } else if item.status == "completed" && question.count.is_none() {
             item.grade = judge::grade(question, &item.answer);
             if item.grade.is_none() {
@@ -810,6 +813,7 @@ impl QualityChecks {
         req: AccountProbeRequest,
         snapshot: Arc<RuntimeSnapshot>,
         item: Item,
+        timeouts: QualityCheckTimeouts,
     ) -> (Item, &'static str, ProbeRetry) {
         let index = item.index;
         let id = run.id.clone();
@@ -825,12 +829,18 @@ impl QualityChecks {
             .insert((id.clone(), index), item);
         let cancel = live.cancel.child_token();
         let child = cancel.clone();
+        let clock = Arc::new(timeout::AttemptClock::new(timeouts));
+        let observed = clock.clone();
         let observer = Arc::new(move |event| {
+            if !observed.observe(&event) {
+                return;
+            }
             let mut pending = source.pending.lock().expect("pending");
             let Some(item) = pending.get_mut(&(id.clone(), index)) else {
                 return;
             };
             match event {
+                ProbeEvent::Sending | ProbeEvent::Response(_) | ProbeEvent::Progress => {}
                 ProbeEvent::Request(body) => {
                     item.request = Some(body);
                     let _ = source
@@ -856,10 +866,10 @@ impl QualityChecks {
                 }
             }
         });
-        let result = self
+        let probe = self
             .probe
-            .probe_stream(req, snapshot, observer, cancel)
-            .await;
+            .probe_stream(req, snapshot, observer, cancel.clone());
+        let outcome = clock.run(probe, &cancel).await;
         let mut item = live
             .pending
             .lock()
@@ -867,22 +877,18 @@ impl QualityChecks {
             .remove(&(run.id.clone(), index))
             .expect("in-flight item");
         item.elapsed_ms = started.elapsed().as_millis() as u64;
-        let (state, proof) = match &result {
-            Err(e) => (e.send_state().map_or("unknown", |s| s.as_str()), e.retry()),
-            Ok(_) => ("sent", ProbeRetry::Prohibited),
-        };
         if live.cancel.is_cancelled() {
             item.status = "cancelled".into();
         } else if item.status == "truncated" || item.finish.as_deref() == Some("Length") {
             item.status = "truncated".into();
-        } else if let Err(e) = result {
+        } else if let Some(error) = outcome.error {
             item.status = "failed".into();
-            item.error = Some(classify(&e));
+            item.error = Some(error);
         } else if item.answer.trim().is_empty() || item.finish.as_deref() != Some("Stop") {
             item.status = "unscorable".into();
         } else {
             item.status = "completed".into();
         }
-        (item, state, proof)
+        (item, outcome.state, outcome.retry)
     }
 }

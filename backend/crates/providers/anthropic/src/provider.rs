@@ -1006,17 +1006,22 @@ impl Provider for AnthropicProvider {
             if let Some(remaining) = remaining { builder = builder.timeout(remaining); }
             let upstream_started = std::time::Instant::now();
             let upstream_started_at = SystemTime::now();
+            execution_context.trace().quality_sending();
             let response = tokio::select! {
                 _ = execution_context.cancellation().cancelled() => Err(sent(ProviderErrorKind::Cancelled)),
                 _ = deadline_elapsed(&execution_context) => Err(sent(ProviderErrorKind::Timeout)),
                 response = provider.credentials.transport.send(builder.body(encoded), crate::transport::Purpose::Inference) => response.map_err(|error| match error {
                     crate::transport::SendError::Privacy(error) => veil_error(error, UpstreamSendState::NotSent),
-                    crate::transport::SendError::Http(error) => ProviderError::new(ProviderErrorKind::Transport,
+                    crate::transport::SendError::Http(error) => ProviderError::new(
+                        if execution_context.trace().is_quality_check() && error.is_timeout() {
+                            ProviderErrorKind::Timeout
+                        } else { ProviderErrorKind::Transport },
                         if error.is_connect() || error.is_builder() { UpstreamSendState::NotSent } else { UpstreamSendState::Ambiguous }).with_retry_prohibited(),
                 }),
             };
             phase(&execution_context, "anthropic.upstream", milliseconds(upstream_started), response.as_ref().is_ok_and(|response| response.status().is_success()));
             let mut response = response?;
+            execution_context.trace().quality_response(Some(response.status().as_u16()));
             let mut timings = ProviderResponseTimings { headers_ms:Some(elapsed_ms(&execution_context)), ..ProviderResponseTimings::default() };
             // 账号快照和逐请求样本共用头到达时刻，存储等待不能推进额度观测时间。
             let headers_observed_at = chrono::Utc::now();
@@ -1160,6 +1165,11 @@ impl Provider for AnthropicProvider {
                         let raw = buffer.split_to(end).freeze();
                         let value = event_json(&raw)?;
                         if let Some(value) = &value {
+                            // Veil 可能暂存正文，思考增量也不进入恢复后的可见文本。
+                            // 仅通知计时器生成仍在继续，不把原始数据带过隐私边界。
+                            if started && execution_context.trace().is_quality_check() && quality_progress(value) {
+                                execution_context.trace().quality_progress();
+                            }
                             let previous = timings;
                             observe_event_timings(&mut timings, value, elapsed_ms(&execution_context));
                             if timings != previous {
@@ -1253,7 +1263,12 @@ impl Provider for AnthropicProvider {
                     if stopped { break; }
                     if buffer.len() > MAX_BODY { Err(sent(ProviderErrorKind::MessageTooBig))?; }
                 }
-                if !stopped { Err(sent(ProviderErrorKind::Protocol))?; }
+                if !stopped {
+                    // 模型流在 message_stop 前关闭，质量检测需保留中断前的可见正文。
+                    Err(sent(if execution_context.trace().is_quality_check() {
+                        ProviderErrorKind::Transport
+                    } else { ProviderErrorKind::Protocol }))?;
+                }
             }
         };
         Ok(ProviderStream::new(metadata, events, lease)
@@ -1755,7 +1770,11 @@ async fn next_chunk(
     tokio::select! {
         _ = context.cancellation().cancelled() => Err(sent(ProviderErrorKind::Cancelled)),
         _ = deadline_elapsed(context) => Err(sent(ProviderErrorKind::Timeout)),
-        result = response.chunk() => result.map_err(|_| sent(ProviderErrorKind::Transport)),
+        result = response.chunk() => result.map_err(|error| {
+            sent(if context.trace().is_quality_check() && error.is_timeout() {
+                ProviderErrorKind::Timeout
+            } else { ProviderErrorKind::Transport })
+        }),
     }
 }
 async fn deadline_elapsed(context: &AttemptContext) {
@@ -1884,6 +1903,22 @@ fn event_json(bytes: &[u8]) -> Result<Option<Value>, ProviderError> {
     serde_json::from_str(&data)
         .map(Some)
         .map_err(|_| sent(ProviderErrorKind::Protocol))
+}
+
+fn quality_progress(value: &Value) -> bool {
+    if value["type"] != "content_block_delta"
+        || value["index"]
+            .as_u64()
+            .is_none_or(|i| i > u64::from(u32::MAX))
+    {
+        return false;
+    }
+    let delta = &value["delta"];
+    match delta["type"].as_str() {
+        Some("thinking_delta") => delta["thinking"].as_str().is_some_and(|v| !v.is_empty()),
+        Some("text_delta") => delta["text"].as_str().is_some_and(|v| !v.is_empty()),
+        _ => false,
+    }
 }
 
 fn observe_event_timings(timings: &mut ProviderResponseTimings, value: &Value, elapsed: u64) {

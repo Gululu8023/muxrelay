@@ -1,6 +1,12 @@
 /// 只交付可见文本与终态事实，原生 SSE、推理或会话状态不进入持久层。
 pub enum ProbeEvent {
     Request(serde_json::Value),
+    /// Provider 即将递交模型请求，不代表上游已收到。
+    Sending,
+    /// 已收到模型上游的响应。WebSocket 握手不属于本次模型响应。
+    Response(Option<u16>),
+    /// 只传递模型确有生成进展这一事实，不传递隐藏推理或未经隐私恢复的文本。
+    Progress,
     Text(String),
     Usage(Option<u64>, Option<u64>),
     ResponseModel(String),

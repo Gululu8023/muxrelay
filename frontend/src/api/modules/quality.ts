@@ -20,7 +20,16 @@ export interface Question { module: Project, id: string, prompt: string, system:
 /** 服务端冻结的题目，15 分钟内可提交 */
 export interface Draft { submissionId: string, module: Project, level: Level, version: string, seed: number, questions: Question[], createdAt: string }
 export type Submission = Omit<Selection, 'module' | 'level'> & { submissionId: string, upstreamModel: string }
-export interface Plan { selection: Selection, submissionId: string, upstreamModel: string, seed: number, version: string, questions: Question[] }
+export interface Plan {
+  selection: Selection
+  submissionId: string
+  upstreamModel: string
+  seed: number
+  version: string
+  questions: Question[]
+  /** 首次提交时的设置，历史任务可能没有保存。 */
+  timeouts?: { firstResponseSeconds: number, idleSeconds: number }
+}
 export interface Failure { code: string, status: number | null, until: string | null }
 export interface Attempt {
   sendState: 'local' | 'not_sent' | 'ambiguous' | 'unknown' | 'sent'
@@ -38,6 +47,8 @@ export interface Item {
   /** 只用服务端校验并重建的整页 HTML 或独立 SVG，不能将 answer 当成作品插入文档。 */
   artwork?: string
   artworkFormat?: ArtworkFormat
+  /** 回看时重新通过安全校验的作品，独立于检测时的作品、状态和结论。 */
+  revalidatedArtwork?: { format: ArtworkFormat, content: string }
   request: unknown
   elapsedMs: number
   inputTokens: number | null

@@ -1072,6 +1072,11 @@ impl CodexCanonicalDecoder {
             self.completed = true;
             return Ok(());
         };
+        // 部分兼容上游只发一帧带 ID 的终态。质量检测可从同一帧建立响应身份，
+        // 再按正常路径提取正文、用量和结束原因，避免将正常的空回答误判为断流。
+        if !self.started && self.trace.is_quality_check() && !response_id.trim().is_empty() {
+            self.start(value, output)?;
+        }
         if !self.started || self.response_id.as_deref() != Some(response_id.as_str()) {
             self.completed = true;
             return Ok(());

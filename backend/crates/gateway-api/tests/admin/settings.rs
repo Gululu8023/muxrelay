@@ -623,6 +623,69 @@ fn concurrency_queue_fields_validate_bounds_and_accept_disabled_queues() {
 }
 
 #[tokio::test]
+async fn quality_timeouts_round_trip_and_preserve_fields_omitted_by_older_clients() {
+    const FIRST: &str = "qualityCheckFirstResponseTimeoutSeconds";
+    const IDLE: &str = "qualityCheckIdleTimeoutSeconds";
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    let response = app(fixture.state())
+        .oneshot(request(Method::GET, "/api/admin/settings", None))
+        .await
+        .unwrap();
+    let data = response_json(response).await["data"].clone();
+    assert_eq!(data[FIRST], 600);
+    assert_eq!(data[IDLE], 600);
+    let mut revision = data["configRevision"].clone();
+    for (first, idle, expected_first) in [
+        (Some(30), Some(3600), 30),
+        (None, None, 30),
+        (Some(45), None, 45),
+    ] {
+        let mut body = update_body();
+        body["configRevision"] = revision;
+        if let Some(value) = first {
+            body[FIRST] = json!(value);
+        }
+        if let Some(value) = idle {
+            body[IDLE] = json!(value);
+        }
+        let response = app(fixture.state())
+            .oneshot(request(
+                Method::POST,
+                "/api/admin/settings/update",
+                Some(body),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let data = response_json(response).await["data"].clone();
+        assert_eq!(data[FIRST], expected_first);
+        assert_eq!(data[IDLE], 3600);
+        revision = data["configRevision"].clone();
+    }
+}
+
+#[test]
+fn quality_timeouts_require_integer_seconds_in_range() {
+    for field in [
+        "qualityCheckFirstResponseTimeoutSeconds",
+        "qualityCheckIdleTimeoutSeconds",
+    ] {
+        for invalid in [29, 3601] {
+            let mut body = update_body();
+            body[field] = json!(invalid);
+            let request: UpdateRuntimeSettingsRequest = serde_json::from_value(body).unwrap();
+            assert_eq!(request.validate().unwrap_err().field(), field);
+        }
+        for invalid in [Value::Null, json!(31.5)] {
+            let mut body = update_body();
+            body[field] = invalid;
+            assert!(serde_json::from_value::<UpdateRuntimeSettingsRequest>(body).is_err());
+        }
+    }
+}
+
+#[tokio::test]
 async fn request_location_should_normalize_toggle_and_round_trip() {
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");

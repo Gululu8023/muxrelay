@@ -22,6 +22,8 @@ pub struct SettingsValues {
     pub(crate) account_queue_timeout_seconds: u32,
     pub(crate) switch_account_on_queue_failure: bool,
     pub(crate) max_retry_after_seconds: u32,
+    #[serde(default)]
+    pub(crate) quality_check_timeouts: super::QualityCheckTimeouts,
     pub(crate) openai_guardian_reserved_concurrency: u32,
     pub(crate) openai_account_affinity: crate::account::AccountAffinity,
     #[serde(default)]
@@ -44,6 +46,20 @@ pub struct SettingsValues {
 }
 
 impl SettingsValues {
+    #[must_use]
+    pub const fn quality_check_timeouts(&self) -> super::QualityCheckTimeouts {
+        self.quality_check_timeouts
+    }
+
+    #[must_use]
+    pub const fn with_quality_check_timeouts(
+        mut self,
+        timeouts: super::QualityCheckTimeouts,
+    ) -> Self {
+        self.quality_check_timeouts = timeouts;
+        self
+    }
+
     #[must_use]
     pub fn with_codex_privacy_policy(mut self, policy: super::privacy::CodexPrivacyPolicy) -> Self {
         self.codex_privacy_policy = policy;
@@ -202,6 +218,7 @@ impl SettingsValues {
             account_queue_timeout_seconds: 30,
             switch_account_on_queue_failure: false,
             max_retry_after_seconds: 240,
+            quality_check_timeouts: Default::default(),
             openai_guardian_reserved_concurrency: 0,
             openai_account_affinity: crate::account::AccountAffinity::default(),
             anthropic_account_affinity: crate::account::AccountAffinity::default(),

@@ -51,6 +51,10 @@ impl CompiledSettings {
                     .iter()
                     .any(|rule| rule.enabled)
         });
+        settings
+            .quality_check_timeouts
+            .validate()
+            .map_err(|_| InvalidSettings)?;
         super::validate_request_limits(
             settings.max_waiting_per_key,
             settings.max_waiting_per_account,

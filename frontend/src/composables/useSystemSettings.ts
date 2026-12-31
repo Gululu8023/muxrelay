@@ -14,6 +14,7 @@ import { useSavedSnapshot } from './usePageCache'
 export const CARD_FIELDS = {
   rotation: ['rotationStrategy', 'smartScheduling', 'quotaResetWindowWeights'],
   concurrency: ['maxConcurrentPerAccount', 'maxAccountRotations', 'maxWaitingPerKey', 'keyQueueTimeoutSeconds', 'maxWaitingPerAccount', 'accountQueueTimeoutSeconds', 'maxRetryAfterSeconds', 'switchAccountOnQueueFailure', 'openaiGuardianReservedConcurrency'],
+  qualityCheck: ['qualityCheckFirstResponseTimeoutSeconds', 'qualityCheckIdleTimeoutSeconds'],
   affinity: ['openaiAccountAffinity', 'openaiSessionAffinityTtlHours', 'anthropicAccountAffinity', 'anthropicSessionAffinityTtlHours'],
   admission: ['responsesMaxDecompressedBodyBytes', 'minCodexDesktopVersion', 'minCodexCliVersion', 'minClaudeCodeVersion'],
   codex: ['accountWarmupEnabled', 'accountWarmupCron', 'accountWarmupModel', 'anthropicAccountWarmupEnabled', 'anthropicAccountWarmupCron', 'anthropicAccountWarmupModel', 'resetCreditOnLowWeeklyQuota', 'resetCreditLeadMinutes', 'resetCreditMaxWeeklyRemainingPercent'],
@@ -26,7 +27,7 @@ export const CARD_FIELDS = {
 export type SettingCardId = keyof typeof CARD_FIELDS
 export type SettingSection = 'runtime' | 'upstream'
 export const CARD_SECTION: Record<SettingCardId, SettingSection> = {
-  rotation: 'runtime', concurrency: 'runtime', affinity: 'runtime', admission: 'runtime', codex: 'runtime', retention: 'runtime',
+  rotation: 'runtime', concurrency: 'runtime', qualityCheck: 'runtime', affinity: 'runtime', admission: 'runtime', codex: 'runtime', retention: 'runtime',
   identity: 'upstream', refresh: 'upstream', location: 'upstream', mapping: 'upstream',
 }
 export const cloneSettings = <T,>(value: T): T => JSON.parse(JSON.stringify(value))

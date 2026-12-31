@@ -1,14 +1,18 @@
 use super::*;
 
-#[test]
-fn quality_history_reads_legacy_records_without_an_account_name() {
-    let mut summary = serde_json::json!({
+fn drawing_summary() -> Value {
+    serde_json::json!({
         "id": "run", "taskId": "task", "accountId": "account", "provider": "openai",
         "model": "example", "upstreamModel": "example", "level": "quick", "parallel": 1,
         "version": "drawing/v2", "module": "drawing", "seed": 42, "repeat": false,
         "status": "completed", "verdict": "drawn", "createdAt": "2026-12-29T10:00:00Z",
         "completed": 1, "total": 1,
-    });
+    })
+}
+
+#[test]
+fn quality_history_reads_legacy_records_without_an_account_name() {
+    let mut summary = drawing_summary();
     for name in [
         None,
         Some(Value::Null),
@@ -31,7 +35,7 @@ fn drawing_preview_and_repeat_are_one_ungraded_question() {
     let draft = Draft::drawing("  绘制鹈鹕 \n ").unwrap();
     assert_eq!(draft.questions.len(), 1);
     assert_eq!(draft.questions[0].prompt, "绘制鹈鹕");
-    let assigned = draft.assign(Submission {
+    let submission = Submission {
         submission_id: String::new(),
         provider: "openai".into(),
         account_ids: vec!["a".into(), "b".into()],
@@ -39,11 +43,32 @@ fn drawing_preview_and_repeat_are_one_ungraded_question() {
         upstream_model: "target".into(),
         effort: None,
         parallel: 1,
-    });
+    };
+    let timeouts = QualityCheckTimeouts {
+        first_response_seconds: 42,
+        idle_seconds: 75,
+    };
+    let assigned = draft.assign(submission.clone(), timeouts);
+    let mut saved = serde_json::to_value(&assigned).unwrap();
+    assert_eq!(saved["timeouts"]["firstResponseSeconds"], 42);
+    assert_eq!(saved["timeouts"]["idleSeconds"], 75);
+    saved.as_object_mut().unwrap().remove("timeouts");
+    let legacy: Plan = serde_json::from_value(saved).unwrap();
+    assert!(legacy.timeouts.is_none());
+    assert!(
+        serde_json::to_value(legacy)
+            .unwrap()
+            .get("timeouts")
+            .is_none()
+    );
     let original = assigned.submission_id.clone();
     let again = Draft::repeat(assigned).unwrap();
     assert_ne!(again.submission_id, original);
     assert_eq!(again.questions[0].prompt, "绘制鹈鹕");
+    assert_eq!(
+        again.assign(submission, Default::default()).timeouts,
+        Some(QualityCheckTimeouts::default())
+    );
     assert!(Draft::drawing("   ").is_err());
     assert!(Draft::drawing("x\0y").is_err());
     assert!(Draft::drawing(&"画".repeat(2000)).is_ok());
@@ -71,7 +96,7 @@ fn drawing_accepts_only_finished_standalone_svg() {
             finish: Some("Stop".into()),
             ..Default::default()
         };
-        drawing::finish(&mut item);
+        drawing::finish(&mut item, "auto");
         assert_eq!(item.answer, answer);
         assert!(item.grade.is_none());
         item
@@ -108,9 +133,139 @@ fn drawing_accepts_only_finished_standalone_svg() {
         "<svg><circle r='5' style='fill:u&#114;l(https://example.org)'/></svg>",
         "<svg><circle r='5'><animate attributeName='href' to='#x'/></circle></svg>",
         "<svg><circle r='5'><set attributeName='onload' to='run()'/></circle></svg>",
+        "<svg aria-other='x'><circle r='5'/></svg>",
+        "<svg aria-labelledby='https://example.org/a'><circle r='5'/></svg>",
+        "<svg xmlns:z='urn:x' z:aria-describedby='d'><circle r='5'/></svg>",
+        "<svg><circle r='5'><animate attributeName='aria-labelledby' to='x'/></circle></svg>",
     ] {
         assert_eq!(finish(bad, "completed").status, "invalid_svg", "{bad}");
     }
+}
+
+const LABELED_SVG: &str = r#"<svg aria-labelledby='scene-title scene-description' aria-describedby='scene-description'>
+<title id='scene-title'>A wheel</title><desc id='scene-description'>Rotating</desc>
+<defs><circle id='wheel' r='4'/></defs><use href='#wheel'><animateTransform attributeName='transform' type='rotate' dur='1s' from='0' to='360'/></use></svg>"#;
+
+fn labeled_page() -> String {
+    format!(
+        "<html><head></head><body><figure aria-labelledby='caption' aria-describedby='hint'>{LABELED_SVG}<figcaption id='caption'>Wheel</figcaption><p id='hint'>Animated</p></figure></body></html>"
+    )
+}
+
+#[test]
+fn drawing_static_labels_preserve_animation_and_page_policy() {
+    let finish = |answer: String, rule| {
+        let mut item = Item {
+            answer,
+            status: "completed".into(),
+            finish: Some("Stop".into()),
+            ..Default::default()
+        };
+        drawing::finish(&mut item, rule);
+        item
+    };
+    let page = labeled_page();
+    let art = finish(page.clone(), "html").artwork.unwrap();
+    for text in [
+        "Content-Security-Policy",
+        "default-src 'none'",
+        "aria-labelledby=\"caption\"",
+        "aria-describedby=\"hint\"",
+        "aria-labelledby=\"scene-title scene-description\"",
+        "aria-describedby=\"scene-description\"",
+        "animateTransform",
+        "href=\"#wheel\"",
+    ] {
+        assert!(art.contains(text), "{text}");
+    }
+    assert_eq!(finish(page.clone(), "svg").status, "wrong_format");
+    for bad in [
+        "aria-other='x'",
+        "aria-labelledby='//example.org'",
+        "onclick='x()'",
+    ] {
+        let answer = page.replace("aria-labelledby='caption'", bad);
+        assert_eq!(finish(answer, "html").status, "invalid_html");
+    }
+}
+
+#[test]
+fn drawing_revalidates_only_complete_invalid_documents_without_rewriting_evidence() {
+    let mut run: Run = serde_json::from_value(drawing_summary()).unwrap();
+    run.verdict = "unknown".into();
+    let submission = Submission {
+        submission_id: String::new(),
+        provider: run.provider.clone(),
+        account_ids: vec![run.account_id.clone()],
+        model: run.model.clone(),
+        upstream_model: run.upstream_model.clone(),
+        effort: None,
+        parallel: 1,
+    };
+    let plan = Draft::drawing("draw")
+        .unwrap()
+        .assign(submission, Default::default());
+    run.task_id = plan.submission_id.clone();
+    let mut original = Task {
+        plan,
+        status: "completed".into(),
+        run_id: Some(run.id.clone()),
+        runs: vec![run],
+        items: vec![Item {
+            status: "invalid_html".into(),
+            answer: labeled_page(),
+            finish: Some("Stop".into()),
+            ..Default::default()
+        }],
+    };
+    for (format, answer) in [("html", labeled_page()), ("svg", LABELED_SVG.into())] {
+        let mut task = original.clone();
+        task.items[0].status = format!("invalid_{format}");
+        task.items[0].answer = answer;
+        task.plan.questions[0].rule = format.into();
+        let before = serde_json::to_value(&task).unwrap();
+        drawing::revalidate(&mut task);
+        let preview = task.items[0].revalidated_artwork.as_ref().unwrap();
+        assert_eq!(preview.format, format);
+        assert!(preview.content.contains("animateTransform"));
+        // 重新读入时不信任缓存的预览，仍必须从证据重新校验。
+        let response = serde_json::to_value(&task).unwrap();
+        assert_eq!(response["items"][0]["revalidatedArtwork"]["format"], format);
+        let restored: Task = serde_json::from_value(response).unwrap();
+        assert_eq!(serde_json::to_value(restored).unwrap(), before);
+    }
+    let rejected = |mut task: Task| {
+        drawing::revalidate(&mut task);
+        assert!(task.items[0].revalidated_artwork.is_none());
+    };
+    for status in ["failed", "running", "interrupted", "cancelled"] {
+        let mut task = original.clone();
+        task.runs[0].status = status.into();
+        rejected(task);
+    }
+    for status in [
+        "invalid_svg",
+        "wrong_format",
+        "invalid_artwork",
+        "truncated",
+        "failed",
+    ] {
+        let mut task = original.clone();
+        task.items[0].status = status.into();
+        rejected(task);
+    }
+    for reason in [None, Some("Length".into())] {
+        let mut task = original.clone();
+        task.items[0].finish = reason;
+        rejected(task);
+    }
+    for rule in ["svg", "unexpected"] {
+        let mut task = original.clone();
+        task.plan.questions[0].rule = rule.into();
+        rejected(task);
+    }
+    original.items[0].answer = labeled_page().replace("<figure ", "<figure onload='x()' ");
+    rejected(original);
 }
 
 #[test]

@@ -309,6 +309,24 @@ impl TraceContext {
         self.quality.is_some()
     }
 
+    pub fn quality_sending(&self) {
+        if let Some(capture) = &self.quality {
+            (capture.observer)(ProbeEvent::Sending);
+        }
+    }
+
+    pub fn quality_response(&self, status: Option<u16>) {
+        if let Some(capture) = &self.quality {
+            (capture.observer)(ProbeEvent::Response(status));
+        }
+    }
+
+    pub fn quality_progress(&self) {
+        if let Some(capture) = &self.quality {
+            (capture.observer)(ProbeEvent::Progress);
+        }
+    }
+
     /// 仅诊断分支读取上游明示字段，禁止用计费或协议兼容层的回填值代替观测。
     pub fn quality_model(&self, model: Option<&str>) {
         if let Some(capture) = &self.quality

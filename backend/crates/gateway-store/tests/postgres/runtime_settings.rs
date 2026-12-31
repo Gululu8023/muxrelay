@@ -38,6 +38,7 @@ pub(super) fn settings_with_margin(refresh_margin_seconds: u64) -> RuntimeSettin
             account_queue_timeout_seconds: 30,
             switch_account_on_queue_failure: false,
             max_retry_after_seconds: 240,
+            quality_check_timeouts: Default::default(),
             openai_guardian_reserved_concurrency: 0,
             openai_account_affinity: gateway_core::account::AccountAffinity::Relaxed,
             max_account_rotations: 3,
@@ -508,6 +509,36 @@ async fn retry_after_limit_defaults_and_updates_reach_the_runtime_snapshot() {
                 .is_err()
         );
     }
+    database.close().await;
+}
+
+#[tokio::test]
+async fn quality_timeouts_round_trip_into_the_runtime_snapshot() {
+    use gateway_core::settings::QualityCheckTimeouts;
+    use gateway_store::postgres::{PgRuntimeSnapshotRepository, RuntimeSnapshotRepository};
+    let Some(database) = TestDatabase::create("quality_timeouts").await else {
+        return;
+    };
+    let repository = PgRuntimeSettingsRepository::new(database.pool.clone());
+    let settings = repository.load_runtime_settings().await.unwrap();
+    assert_eq!(
+        settings.values.quality_check_timeouts,
+        QualityCheckTimeouts::default()
+    );
+    let expected = QualityCheckTimeouts {
+        first_response_seconds: 30,
+        idle_seconds: 3600,
+    };
+    let mut update = settings_with_margin(300);
+    update.values.quality_check_timeouts = expected;
+    repository.update_runtime_settings(update).await.unwrap();
+    let settings = repository.load_runtime_settings().await.unwrap();
+    assert_eq!(settings.values.quality_check_timeouts, expected);
+    let snapshot = PgRuntimeSnapshotRepository::new(database.pool.clone())
+        .load_runtime_snapshot()
+        .await
+        .unwrap();
+    assert_eq!(snapshot.settings.quality_check_timeouts(), expected);
     database.close().await;
 }
 

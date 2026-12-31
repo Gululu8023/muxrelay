@@ -27,6 +27,14 @@ fn fields(entity: &str) -> (&'static str, &'static [(&'static str, &'static str)
                 ("request_location_enabled", "request_location_enabled"),
                 ("max_account_rotations", "max_account_rotations"),
                 ("max_retry_after_seconds", "max_retry_after_seconds"),
+                (
+                    "quality_check_first_response_timeout_seconds",
+                    "quality_check_first_response_timeout_seconds",
+                ),
+                (
+                    "quality_check_idle_timeout_seconds",
+                    "quality_check_idle_timeout_seconds",
+                ),
                 ("openai_account_affinity", "openai_account_affinity"),
                 ("anthropic_account_affinity", "anthropic_account_affinity"),
                 (

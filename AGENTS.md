@@ -20,6 +20,7 @@
 ## 修改与验证
 
 - 遵守当前会话的代码发现工具规则；先查看工作区状态，保留无关改动和未提交原型。
+- 新增 Rust 模块或测试前先核对 [main.rs](backend/apps/gateway/tests/main.rs) 和 [architecture.rs](backend/apps/gateway/tests/architecture.rs)。有 `foo.rs` 时，同名目录只允许 `foo/tests.rs`，由 `foo.rs` 通过私有 `#[cfg(test)] mod tests;` 引入。含生产子模块时用 `foo/mod.rs`，集成测试目录与文件布局须镜像对应生产模块。
 - 复用已有业务实现和页面组件，不恢复已移除的互联共享或插件体系，不强制安装 CodeGraph 或外部技能。
 - 解释非显然规则、并发及安全条件的注释随实现更新。文档在所属章节描述现状，不把排查记录写成长期合同。
 - 前端使用 pnpm。Rust 开发／测试沿用关闭 debug 和 incremental 的 profile，可保留检查缓存；Windows 本地不做发行构建。

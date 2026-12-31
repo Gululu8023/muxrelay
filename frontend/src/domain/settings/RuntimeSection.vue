@@ -2,7 +2,7 @@
 import { Settings2 } from '@lucide/vue'
 import { computed, ref, watch, onScopeDispose } from 'vue'
 import { UButton, UDialog, UField, UFormGrid, UFormSection, UInput, UNotice, USegmented, USwitch } from '@/ui'
-import { cloneSettings, useSystemSettings } from '@/composables/useSystemSettings'
+import { CARD_FIELDS, cloneSettings, useSystemSettings } from '@/composables/useSystemSettings'
 import { t } from '@/i18n'
 import AccessSection from './AccessSection.vue'
 import PlatformColumns from '@/patterns/PlatformColumns.vue'
@@ -49,6 +49,7 @@ const numericLimits = {
   maxConcurrentPerAccount: [0, 4294967295], maxAccountRotations: [0, 31],
   maxWaitingPerKey: [0, 1000], maxWaitingPerAccount: [0, 1000],
   keyQueueTimeoutSeconds: [1, 120], accountQueueTimeoutSeconds: [1, 120], maxRetryAfterSeconds: [0, 4294967295],
+  qualityCheckFirstResponseTimeoutSeconds: [30, 3600], qualityCheckIdleTimeoutSeconds: [30, 3600],
   openaiSessionAffinityTtlHours: [1, 720], anthropicSessionAffinityTtlHours: [1, 720],
   openaiGuardianReservedConcurrency: [0, 4294967295], resetCreditLeadMinutes: [1, 1440],
 } as const
@@ -99,6 +100,16 @@ const resetWeekly = computed({ get: () => d.value.resetCreditMaxWeeklyRemainingP
         <SettingRow id="c-rw" :label="t('console.settings.v12365e7a0a')" :description="t('console.settings.v60be299b93')"><UInput :model-value="String(d.maxRetryAfterSeconds)" type="number" align="end" :aria-label="t('console.settings.v12365e7a0a')" mono :unit="t('console.units.seconds')" @update:model-value="v => (d.maxRetryAfterSeconds = number(v))" /></SettingRow>
         <SettingRow id="c-of" :label="t('console.settings.v3747102b49')" :description="t('console.settings.v4100608185')"><USegmented v-model="onQueueFail" :options="[{ label: t('console.settings.v056b2d17ae'), value: 'error' }, { label: t('console.settings.va92aca0061'), value: 'switch' }]" :aria-label="t('console.settings.v3747102b49')" /></SettingRow>
         <SettingRow id="rv" :label="t('console.settings.vd3c3e5b227')" :description="t('console.settings.guardianHint')"><UInput :model-value="String(d.openaiGuardianReservedConcurrency)" type="number" align="end" :aria-label="t('console.settings.vd3c3e5b227')" mono @update:model-value="v => (d.openaiGuardianReservedConcurrency = number(v))" /></SettingRow>
+      </SettingGrid>
+    </SettingCard>
+
+    <SettingCard id="qualityCheck" :title="t('quality.title')" :description="t('console.settings.qualityCheckHint')" flush :changed="ch('qualityCheck')" @undo="resetCard('qualityCheck')">
+      <SettingGrid>
+        <SettingRow v-for="key in CARD_FIELDS.qualityCheck" :id="key" :key="key" :label="t('console.settings.fields.' + key)"
+          :description="t(invalidNumbers.includes(key) ? 'console.settings.qualityTimeoutError' : 'console.settings.hints.' + key)"
+          :changed="d[key] !== saved?.[key]" @undo="saved && (d[key] = saved[key])">
+          <UInput :model-value="String(d[key])" type="number" :min="numericLimits[key][0]" :max="numericLimits[key][1]" step="1" align="end" :aria-label="t('console.settings.fields.' + key)" :aria-invalid="invalidNumbers.includes(key)" mono :unit="t('console.units.seconds')" @update:model-value="v => (d[key] = number(v))" />
+        </SettingRow>
       </SettingGrid>
     </SettingCard>
 

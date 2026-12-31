@@ -270,6 +270,9 @@ async fn forward_websocket_response_stream(state: WebSocketStreamForwardState) {
         };
         let raw = match message {
             tungstenite::Message::Text(text) => {
+                if last_event_type.is_none() {
+                    trace.quality_response(None);
+                }
                 first_reply.take();
                 text.to_string()
             }

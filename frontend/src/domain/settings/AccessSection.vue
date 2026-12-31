@@ -5,6 +5,7 @@ import { useSystemSettings } from '@/composables/useSystemSettings'
 import { t } from '@/i18n'
 import { BookOpen, Copy, ExternalLink } from '@lucide/vue'
 import { useToast } from '@/composables/useToast'
+import { copyToClipboard } from '@/utils/clipboard'
 import PlatformColumns from '@/patterns/PlatformColumns.vue'
 import SettingCard from '@/patterns/SettingCard.vue'
 import SettingGrid from '@/patterns/SettingGrid.vue'
@@ -25,7 +26,10 @@ const COMMANDS = computed(() => ({ desktop: [{ label: t('console.settings.offici
   { label: 'npm', cmd: 'npm install -g @openai/codex' },
   { label: 'Homebrew', cmd: 'brew install --cask codex' },
 ] }))
-async function copy(value: string) { try { await navigator.clipboard.writeText(value); toast.push(t('console.copied'), 'success') } catch { toast.push(t('console.copyFailed'), 'danger') } }
+async function copy(value: string) {
+  if (await copyToClipboard(value)) toast.push(t('console.copied'), 'success')
+  else toast.push(t('console.copyFailed'), 'danger')
+}
 function official() { window.open('https://chatgpt.com/codex', '_blank', 'noopener,noreferrer') }
 </script>
 <template>

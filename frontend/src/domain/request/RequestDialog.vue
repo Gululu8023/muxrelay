@@ -21,7 +21,7 @@ import { keyAvailability } from '@/domain/key/keyAvailability'
 import type { UsageListRecord, UsageRecordDetail } from '@/api/modules/usage'
 import { useRemoteData } from '@/composables/useRemoteData'
 import { useToast } from '@/composables/useToast'
-import { operationError } from '@/utils/errors'
+import { copyToClipboard } from '@/utils/clipboard'
 import { fmtDurationLong } from '@/utils/format'
 import { formatDate, formatMoney, t } from '@/i18n'
 import { accountPoolFailure, count, milliseconds, outboundLabel, outcomeLabel, outcomeTone, requestAccountLabel, requestEnumLabel, requestTimingRows } from './requestColumns'
@@ -137,8 +137,8 @@ const stats = computed(() => data.value ? [
 ] : [])
 async function copyId() {
   if (!visibleRow.value || busy.value) return
-  try { await navigator.clipboard.writeText(data.value?.requestId ?? visibleRow.value.id); toast.push(t('console.requests.v7757903cd1'), 'success') }
-  catch (cause) { toast.push(operationError(cause), 'danger') }
+  if (await copyToClipboard(data.value?.requestId ?? visibleRow.value.id)) toast.push(t('console.requests.v7757903cd1'), 'success')
+  else toast.push(t('console.copyFailed'), 'danger')
 }
 function downloadDiagnosis() {
   if (!data.value || busy.value) return

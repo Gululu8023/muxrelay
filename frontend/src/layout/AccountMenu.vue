@@ -10,6 +10,7 @@ import { changeAdminPassword } from '@/api/modules/login'
 import { getAdminApiKeyStatus, regenerateAdminApiKey, deleteAdminApiKey } from '@/api/modules/admin-credentials'
 import { useAuthStore } from '@/stores/modules/auth'
 import { operationError } from '@/utils/errors'
+import { copyToClipboard } from '@/utils/clipboard'
 import { t } from '@/i18n'
 
 defineProps<{ collapsed: boolean }>()
@@ -81,11 +82,8 @@ async function mutateKey(action: 'regenerate' | 'delete') {
 }
 async function copyKey() {
   if (!fresh.value) return
-  try {
-    await navigator.clipboard.writeText(fresh.value)
-    toast.push(t('common.feedback.copied'), 'success')
-  }
-  catch { error.value = t('common.errors.copy') }
+  if (await copyToClipboard(fresh.value)) toast.push(t('common.feedback.copied'), 'success')
+  else error.value = t('common.errors.copy')
 }
 async function signOut() {
   if (busy.value) return

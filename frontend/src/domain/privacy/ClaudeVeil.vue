@@ -6,6 +6,7 @@ import { UButton, UEmpty, UIconButton, UInput, UNotice, UPagination, UPopover, U
 import EnumChip from '@/domain/shared/EnumChip.vue'
 import CopyText from '@/domain/shared/CopyText.vue'
 import { useToast } from '@/composables/useToast'
+import { copyToClipboard } from '@/utils/clipboard'
 import type { TableColumn } from '@/ui'
 import StatusText from '@/domain/shared/StatusText.vue'
 import PrivacyStatusBar from './PrivacyStatusBar.vue'
@@ -50,7 +51,10 @@ const h = computed(() => health.value ? { ...health.value, rules: rules.value } 
 const MATCHER = computed(() => ({regex:t('console.privacy.matcherLabel.regex'),dictionary:t('console.privacy.matcherLabel.dictionary'),ip:t('console.privacy.matcherLabel.ip')}))
 const filtering = computed(() => !!searchQuery.value.trim() || !!matcher.value)
 const toast = useToast()
-async function copy(value:string) { try { await navigator.clipboard.writeText(value); toast.push(t('console.copied'),'success') } catch { toast.push(t('console.copyFailed'),'danger') } }
+async function copy(value: string) {
+  if (await copyToClipboard(value)) toast.push(t('console.copied'), 'success')
+  else toast.push(t('console.copyFailed'), 'danger')
+}
 </script>
 <template>
   <div class="cv">

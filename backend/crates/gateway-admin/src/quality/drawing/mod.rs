@@ -1,6 +1,6 @@
 //! 模型回答始终是不可信文本。仅展示和下载重建后的 HTML 页面或独立 SVG。
 mod html;
-use super::{DrawingFormat, Item};
+use super::{Artwork, DrawingFormat, Item, Task};
 use regex::Regex;
 use roxmltree::{Document, Node, ParsingOptions};
 use std::{borrow::Cow, sync::LazyLock};
@@ -36,16 +36,59 @@ pub(super) fn instructions(format: DrawingFormat) -> (&'static str, String) {
     )
 }
 
-pub(super) fn finish(item: &mut Item) {
+pub(super) fn finish(item: &mut Item, rule: &str) {
     if item.status != "completed" || item.finish.as_deref() != Some("Stop") {
         return;
     }
+    match validate(&item.answer, rule) {
+        Ok(art) => {
+            item.artwork = Some(art.content);
+            item.artwork_format = Some(art.format.into());
+        }
+        Err(status) => item.status = status.into(),
+    }
+}
+
+/// 仅为已结束的单账号详情补充预览。整批中其他账号的进度不影响该作品，
+/// 原始回答、当时的作品字段、题目状态和判定均保持不变。
+pub(super) fn revalidate(task: &mut Task) {
+    let (Some(id), [question], [item]) = (
+        task.run_id.as_deref(),
+        task.plan.questions.as_slice(),
+        task.items.as_mut_slice(),
+    ) else {
+        return;
+    };
+    let format = match item.status.as_str() {
+        "invalid_html" => "html",
+        "invalid_svg" => "svg",
+        _ => return,
+    };
+    if task.plan.selection.module != "drawing"
+        || question.module != "drawing"
+        || item.index != 0
+        || item.finish.as_deref() != Some("Stop")
+        || item.error.is_some()
+        || !task.runs.iter().any(|run| {
+            run.id == id
+                && run.module == "drawing"
+                && run.status == "completed"
+                && run.verdict == "unknown"
+                && run.total == 1
+                && run.completed == 1
+                && run.error.is_none()
+        })
+    {
+        return;
+    }
+    item.revalidated_artwork = validate(&item.answer, &question.rule)
+        .ok()
+        .filter(|art| art.format == format);
+}
+
+fn validate(answer: &str, rule: &str) -> Result<Artwork, &'static str> {
     // 先按首个文档标签分流。HTML 校验失败后不能回退到抽取页面中的某个 SVG。
-    let input = item
-        .answer
-        .split_once('<')
-        .map(|(_, tag)| tag)
-        .unwrap_or("");
+    let input = answer.split_once('<').map(|(_, tag)| tag).unwrap_or("");
     let starts = |tag: &str| {
         input
             .get(..tag.len())
@@ -53,22 +96,23 @@ pub(super) fn finish(item: &mut Item) {
     };
     let html = starts("html") || starts("!doctype");
     if !html && !starts("svg") && !starts("?xml") {
-        item.status = "invalid_artwork".into();
-        return;
+        return Err("invalid_artwork");
     }
-    let format = if html { "html" } else { "svg" };
-    if item.answer.len() <= MAX_BYTES && !item.answer.contains('\0') {
-        item.artwork = if html {
-            html::page(&item.answer)
-        } else {
-            artwork(&item.answer)
-        };
+    let invalid = if html { "invalid_html" } else { "invalid_svg" };
+    if answer.len() > MAX_BYTES || answer.contains('\0') {
+        return Err(invalid);
     }
-    if item.artwork.is_none() {
-        item.status = if html { "invalid_html" } else { "invalid_svg" }.into();
+    let (format, content) = if html {
+        ("html", html::page(answer))
     } else {
-        item.artwork_format = Some(format.into());
+        ("svg", artwork(answer))
+    };
+    let content = content.ok_or(invalid)?;
+    // 题型在预览时已冻结。题目要求整页时，单独返回一段 SVG 也不算完成。
+    if rule != "auto" && rule != format {
+        return Err("wrong_format");
     }
+    Ok(Artwork { format, content })
 }
 
 fn artwork(answer: &str) -> Option<String> {
@@ -123,12 +167,20 @@ fn escape(value: &str, out: &mut String) {
 }
 
 fn fragment(value: &str) -> bool {
-    value.strip_prefix('#').is_some_and(|id| {
-        !id.is_empty()
-            && id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
-    })
+    value.strip_prefix('#').is_some_and(local_id)
+}
+
+fn local_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
+}
+
+// 标题和说明只接受静态的文档内 ID 列表，不能作为 SMIL 动画的目标。
+fn local_ids(value: &str) -> bool {
+    let mut ids = value.split_ascii_whitespace();
+    ids.next().is_some_and(local_id) && ids.all(local_id)
 }
 
 // 用空格替代注释，校验并输出同一个字符串，避免注释拼接出另一条指令或函数名。
@@ -261,8 +313,9 @@ fn animation_target(name: &str) -> bool {
     )
 }
 
-fn allowed_attr(name: &str) -> bool {
+fn allowed_attr(name: &str, value: &str) -> bool {
     animation_target(name)
+        || (matches!(name, "aria-labelledby" | "aria-describedby") && local_ids(value))
         || matches!(
             name,
             "id" | "class"
@@ -417,7 +470,7 @@ fn write_node(node: Node<'_, '_>, depth: usize, out: &mut String) -> Option<bool
             }
             linked = true;
         } else if attr.namespace().is_some()
-            || !allowed_attr(key)
+            || !allowed_attr(key, value)
             || (key == "attributeName" && !animation_target(value))
             || (key != "style" && value.contains(['(', '\\', '@']) && !safe_style(value))
         {

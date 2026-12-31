@@ -16,6 +16,10 @@ const emit = defineEmits<{ back: [], step: [by: number], reuse: [run: Run] }>()
 const { task, run: read, items, error, reconnecting, load } = useCheck(() => ({ task: props.run.taskId, run: props.run.id }), () => {})
 const run = computed(() => read.value ?? props.run), live = computed(() => isActive(run.value)), trouble = computed(() => troubleOf(run.value))
 const sheet = computed<Sheet>(() => ({ project: run.value.module, run: run.value, questions: task.value?.plan.questions ?? [], items: items.value }))
+const timeouts = computed(() => {
+  const value = task.value?.plan.timeouts
+  return value ? t('quality.timeouts', { first: value.firstResponseSeconds, idle: value.idleSeconds }) : t('quality.noTimeouts')
+})
 </script>
 
 <template>
@@ -23,6 +27,7 @@ const sheet = computed<Sheet>(() => ({ project: run.value.module, run: run.value
     <nav>
       <UButton size="sm" @click="emit('back')"><ArrowLeft :size="14" />{{ t('quality.backToList') }}</UButton>
       <div class="qd__step"><template v-if="at"><UIconButton size="sm" :label="t('quality.previous')" :disabled="at <= 1" @click="emit('step', -1)"><ChevronLeft :size="16" /></UIconButton><span>{{ at }} / {{ total }}</span><UIconButton size="sm" :label="t('quality.next')" :disabled="at >= total" @click="emit('step', 1)"><ChevronRight :size="16" /></UIconButton></template><em v-if="reconnecting">{{ t('quality.reconnect') }}</em><em v-else-if="trouble">{{ trouble }}</em></div>
+      <small v-if="task" class="faint">{{ timeouts }}</small>
       <UButton size="sm" variant="primary" :disabled="live" :title="t('quality.reuseHint')" @click="emit('reuse', run)"><RefreshCw :size="13" />{{ t(run.module === 'drawing' ? 'quality.reusePrompt' : 'quality.reuse') }}</UButton>
     </nav>
     <section :class="{ 'is-bare': run.module === 'drawing' }">

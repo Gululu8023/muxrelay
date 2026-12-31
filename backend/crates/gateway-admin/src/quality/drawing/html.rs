@@ -1,5 +1,5 @@
 //! 解析完整页面，按白名单重建布局。从不将 HTML5 解析器修复的残缺页面直接交给浏览器。
-use super::{MAX_BYTES, MAX_DEPTH, MAX_NODES, SVG, css, escape, svg};
+use super::{MAX_BYTES, MAX_DEPTH, MAX_NODES, SVG, css, escape, local_ids, svg};
 use regex::Regex;
 use scraper::{ElementRef, Html, Node};
 use std::sync::LazyLock;
@@ -96,6 +96,9 @@ impl Page {
             match name {
                 "lang" | "dir" | "class" | "id" | "title" | "role" | "aria-label"
                 | "aria-hidden" => {
+                    escape(value, &mut self.out);
+                }
+                "aria-labelledby" | "aria-describedby" if local_ids(value) => {
                     escape(value, &mut self.out);
                 }
                 "type" if tag == "style" && value.eq_ignore_ascii_case("text/css") => {
