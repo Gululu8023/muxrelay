@@ -7,7 +7,7 @@ import { t } from '@/i18n'
 import { UButton, UDialog, UEmpty, UIconButton } from '@/ui'
 import ArtFrame from './ArtFrame.vue'
 import { artworkOf, topicOf, type Artwork } from './drawing'
-import { errorText, isActive, secondsOf, summaryOf, type Sheet } from './present'
+import { errorText, isActive, neverSent, secondsOf, summaryOf, type Sheet } from './present'
 import { useCopy } from './useCopy'
 
 /** 作品不自动评分，由用户比较。传入 works 时并排显示用户选择的账号，提示词都与当前题目相同。单幅时账号与推理强度已在卡片标题中，不再重复。 */
@@ -35,6 +35,17 @@ watch([() => visible.value.map(r => r.id).join(), retry], (_, __, cleanup) => {
 }, { immediate: true })
 function reload(id: string) { delete loaded[id]; retry.value = retry.value === id ? '' : id }
 const details = ref(false)
+const requestText = computed(() => {
+  const item = props.sheet.items[0]
+  if (item?.request) return JSON.stringify(item.request, null, 2)
+  return t(neverSent(item) ? 'quality.errorUnsent' : 'quality.noRequestBody')
+})
+// 只省略尝试记录中未知的元数据，保留已捕获请求体的原始字段。
+const attemptText = computed(() => {
+  const known = (value: object) => Object.fromEntries(Object.entries(value).filter(([, v]) => v != null))
+  const attempts = props.sheet.items[0]?.attempts.map(a => known({ ...a, error: a.error && known(a.error) })) ?? []
+  return JSON.stringify(attempts, null, 2)
+})
 watch(() => props.sheet.run?.id, () => { code.value = false; details.value = false })
 function aboutOf(run: Run | undefined, item: Item | null | undefined, art: Artwork | undefined, effort: boolean) {
   if (!run) return t('quality.untested')
@@ -43,11 +54,12 @@ function aboutOf(run: Run | undefined, item: Item | null | undefined, art: Artwo
   if (item?.status === 'invalid_artwork') return t('quality.invalidArtwork')
   if (item?.status === 'wrong_format') return t('quality.wrongFormat')
   if (item?.status === 'truncated') return t('quality.cellCut')
-  if (item?.status === 'waiting') return t('quality.cellHold')
+  // 只有上一次请求失败才会等待重试，需同时说明原因，避免看起来像在等待模型回答。
+  if (item?.status === 'waiting') return [t('quality.cellHold'), item.error ? errorText(item.error, item) : ''].filter(Boolean).join(' · ')
   if (item?.status === 'unscorable') return t('quality.noWork')
   if (item === undefined && run.verdict === 'drawn') return t('quality.loading')
   if (art) return [art.format.toUpperCase(), effort && run.effort ? t('quality.effortOf', { effort: run.effort }) : '', t('quality.drawTime', { time: secondsOf(item ?? undefined) })].filter(Boolean).join(' · ')
-  if (item?.error) return errorText(item.error)
+  if (item?.error) return errorText(item.error, item)
   return run.status === 'running' ? t('quality.drawingNow') : summaryOf(run).label
 }
 const list = computed(() => (props.works ?? [{ id: '', name: props.name, run: props.sheet.run }]).map((w) => {
@@ -90,8 +102,8 @@ function download() {
     <UDialog v-if="details && current" open size="lg" :title="t('quality.drawEvidence')" @close="details = false">
       <h4>{{ t('quality.drawSystem') }}</h4><pre>{{ sheet.questions[0]?.system || '—' }}</pre>
       <h4>{{ t('quality.question') }}</h4><pre>{{ sheet.questions[0]?.prompt }}</pre>
-      <h4>{{ t('quality.drawRequest') }}</h4><pre>{{ JSON.stringify(sheet.items[0]?.request ?? null, null, 2) }}</pre>
-      <h4>{{ t('quality.drawAttempts') }}</h4><pre>{{ JSON.stringify(sheet.items[0]?.attempts ?? [], null, 2) }}</pre>
+      <h4>{{ t('quality.drawRequest') }}</h4><pre>{{ requestText }}</pre>
+      <h4>{{ t('quality.drawAttempts') }}</h4><pre>{{ attemptText }}</pre>
       <template #footer>
         <UButton v-if="sheet.items[0]?.request" size="sm" @click="copy(JSON.stringify(sheet.items[0].request, null, 2), 'quality.requestCopied')">{{ t('quality.copyRequest') }}</UButton>
         <UButton size="sm" @click="details = false">{{ t('console.close') }}</UButton>

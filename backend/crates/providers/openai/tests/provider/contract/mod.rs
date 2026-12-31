@@ -13,6 +13,7 @@ mod passthrough;
 mod precommit;
 mod privacy;
 mod prompt_guard;
+mod quality_check;
 mod recovery;
 mod response_interrupt;
 mod search_history;

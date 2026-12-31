@@ -5,10 +5,9 @@ import { quality, type Draft, type Level, type Model, type Project, type Questio
 import { useConfirm } from '@/composables/useConfirm'
 import { PENDING_QUALITY_CHECK, useTaskState } from '@/composables/useTaskState'
 import { useToast } from '@/composables/useToast'
-import { accountLabel } from '@/domain/account/accountLabel'
 import { t } from '@/i18n'
 import { PROMPT_LIMIT, formatOf, presetOf, topicOf, type Topic } from './drawing'
-import { accountName, failureText, isActive, PROJECTS, projectName, providerName, summaryOf, type Sheet, type Verdict } from './present'
+import { accountName, batchOf, failureText, isActive, PROJECTS, providerName, shortName, summaryOf, type Sheet, type Verdict } from './present'
 import { useCheck } from './useCheck'
 
 export type Provider = 'openai' | 'anthropic'
@@ -249,7 +248,7 @@ export function useBench() {
   const rows = computed(() => current.value.accounts.map((account) => {
     const run = byAccount.value.get(account.id), result = run && summaryOf(run)
     // 只有当前项目正在检测时才不能再选，其他项目可以继续提交，由后端为同一账号排队。
-    return { id: account.id, name: accountLabel(account), run, result, ok: supports(spec.value, account.id), busy: !!run && isActive(run), alert: !!result && ATTENTION.includes(result.verdict) }
+    return { id: account.id, name: shortName(account), email: account.email?.trim() ?? '', run, result, ok: supports(spec.value, account.id), busy: !!run && isActive(run), alert: !!result && ATTENTION.includes(result.verdict) }
   }).sort((a, b) => Number(b.ok) - Number(a.ok) || Number(s.front.includes(b.id)) - Number(s.front.includes(a.id))))
   /** 绘图取最近一幅，不限当前题目，点击时再切到那道题。run 为空且 ready 为真才是未检测。 */
   const overview = computed(() => {
@@ -416,20 +415,30 @@ export function useBench() {
   }
   const batches = computed(() => {
     const ended = new Set(all.value.filter(r => !isActive(r)).map(r => r.id)), groups = new Map<string, Run[]>()
-    for (const r of tray.checks.value) if (!ended.has(r.id)) groups.set(r.taskId, [...groups.get(r.taskId) ?? [], r])
+    for (const r of tray.checks.value) if (isActive(r) && !ended.has(r.id)) groups.set(r.taskId, [...groups.get(r.taskId) ?? [], r])
     return [...groups].map(([id, list]) => {
-      const run = list.find(r => r.status === 'running') ?? list[0]!, name = projectName(run.module)
-      return list.length > 1
-        ? { id, run, names: name, text: t('quality.activeAccounts', { n: list.length }) }
-        : { id, run, names: accountName(run) + ' · ' + name, text: run.status === 'queued' ? t('quality.queued') : `${run.completed}/${run.total}` }
+      const run = list.find(r => r.status === 'running') ?? list[0]!
+      const text = list.length > 1 ? t('quality.activeAccounts', { n: list.length })
+        : run.status === 'queued' ? t('quality.queued') : `${run.completed}/${run.total}`
+      return { id, run, ...batchOf(run), text }
     })
   })
   const stopping = ref<string[]>([])
   watch(() => tray.checks.value, (list) => { stopping.value = stopping.value.filter(id => list.some(r => r.taskId === id)) })
-  /** 后端按批停止，确认时说明会影响的账号数。 */
-  async function stop(task: string) {
-    const count = merge(tray.checks.value, all.value).filter(r => r.taskId === task && isActive(r)).length, many = count > 1
-    if (!await confirm({ title: t('quality.stop'), message: many ? t('quality.stopAllMessage', { n: count }) : t('quality.stopMessage'), confirmText: t(many ? 'quality.stopAll' : 'quality.stop'), danger: true })) return
+  /** 确认期间轮询可能改变任务顺序和当前账号，只能停止点击时的完整批次编号。 */
+  async function stop(run: Run) {
+    const task = run.taskId
+    if (disposed || stopping.value.includes(task)) return
+    const batch = batchOf(run)
+    const runs = merge(merge(tray.checks.value, all.value), check.task.value?.runs ?? [])
+    const count = runs.filter(r => r.taskId === task && isActive(r)).length
+    const accounts = count > 1 ? t('quality.batchAccounts', { name: batch.account, n: count }) : batch.account
+    const approved = await confirm({
+      title: t('quality.stopBatch', { project: batch.project, id: batch.number }),
+      message: t('quality.stopMessage', { model: batch.model, accounts }),
+      confirmText: t('quality.stopAll'), danger: true,
+    })
+    if (!approved || disposed || stopping.value.includes(task)) return
     stopping.value = [...stopping.value, task]
     try { await quality.stop(task) }
     catch (e) {

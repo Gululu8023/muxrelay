@@ -20,7 +20,7 @@ use crate::{
     concurrency::{CapacityWait, ConcurrencyWaitBudget, ConcurrencyWaitQueue},
     engine::{
         AttemptCoordinator, EngineError, ExecutionStore, GatewayEngine, ModelRequestId,
-        NewModelRequest, ProbeFailure, UpstreamSendState,
+        NewModelRequest, ProbeFailure,
         admission::{
             ClientAdmissionDecision, ClientAdmissionPort, ClientAdmissionRejection,
             ClientAdmissionRequest,
@@ -32,10 +32,7 @@ use crate::{
             NativeContinuationStoreErrorKind,
         },
         coordinator::CoordinationContext,
-        probe::{
-            AccountProbe, AccountProbeError, AccountProbeErrorSource, AccountProbeRequest,
-            AccountProbeResult, AccountProbeUpstreamResponse,
-        },
+        probe::{AccountProbe, AccountProbeError, AccountProbeRequest, AccountProbeResult},
         provider::ProviderRegistry,
     },
     error::{GatewayError, GatewayErrorKind},
@@ -806,18 +803,10 @@ impl DefaultExecutionService {
             required_provider: Some(provider_kind),
             ..RoutingContext::default()
         };
-        if quality
-            && !snapshot.allows_quality_model(
-                &public_model,
-                &observed.provider_kind,
-                target.account_id(),
-            )
-        {
-            return Err(GatewayError::new(
-                GatewayErrorKind::Unsupported,
-                "Model unavailable on this account.",
-            )
-            .into());
+        if quality {
+            snapshot
+                .check_quality_model(&public_model, &observed.provider_kind, target.account_id())
+                .map_err(AccountProbeError::quality_rejected)?;
         }
         let plan = snapshot
             .plan_diagnostic(&public_model, &operation, &routing_context)
@@ -975,44 +964,7 @@ impl DefaultExecutionService {
         started_at: SystemTime,
         error: &EngineError,
     ) -> AccountProbeError {
-        let (source, send_state, upstream_response) = match error {
-            EngineError::Provider(provider_error) => {
-                let upstream_response = provider_error
-                    .client_visible_upstream_response()
-                    .map(AccountProbeUpstreamResponse::from_client_response);
-                let has_upstream_facts = provider_error.send_state() != UpstreamSendState::NotSent
-                    || provider_error.upstream_status().is_some()
-                    || provider_error.upstream_code().is_some()
-                    || provider_error.client_visible_upstream_error().is_some()
-                    || upstream_response.is_some();
-                let source = if has_upstream_facts {
-                    AccountProbeErrorSource::Upstream
-                } else {
-                    AccountProbeErrorSource::Provider
-                };
-                (source, Some(provider_error.send_state()), upstream_response)
-            }
-            _ => (AccountProbeErrorSource::Gateway, None, None),
-        };
-        let mut failure = AccountProbeError::new(
-            gateway_error_from_engine(error),
-            source,
-            send_state,
-            upstream_response,
-        );
         if let EngineError::Provider(provider_error) = error {
-            failure.retry = crate::engine::probe::ProbeRetry::from_provider(provider_error);
-            failure.provider_kind = Some(provider_error.kind());
-            failure.connection_failed = provider_error.send_state() == UpstreamSendState::NotSent
-                && (provider_error.kind() == crate::error::ProviderErrorKind::Transport
-                    || provider_error
-                        .diagnostic()
-                        .is_some_and(|diagnostic| diagnostic.stage() == Some("connect")));
-            if source == AccountProbeErrorSource::Provider {
-                failure.proxy_hint = provider_error
-                    .diagnostic()
-                    .and_then(|diagnostic| diagnostic.proxy_hint());
-            }
             let latency = started_at.elapsed().unwrap_or_default();
             let latency_ms = u64::try_from(latency.as_millis()).unwrap_or(u64::MAX);
             tracing::warn!(
@@ -1047,8 +999,10 @@ impl DefaultExecutionService {
                     "账号连接测试观测写入失败，测试结果不受影响"
                 );
             }
+            AccountProbeError::from(provider_error)
+        } else {
+            gateway_error_from_engine(error).into()
         }
-        failure
     }
 }
 

@@ -556,6 +556,14 @@ async fn compile_runtime_snapshot(
     })
 }
 
+/// 只有账号策略明确拒绝时才报告模型限制，快照缺失和目录变化不等于无权限。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QualityModelRejection {
+    MissingAccountScope,
+    ModelRestricted,
+    ModelUnavailable,
+}
+
 /// 数据面使用的不可变配置快照
 #[derive(Debug, Clone)]
 pub struct RuntimeSnapshot {
@@ -950,16 +958,35 @@ impl RuntimeSnapshot {
         provider: &ProviderKind,
         account: &ProviderAccountId,
     ) -> bool {
+        self.check_quality_model(public_model, provider, account)
+            .is_ok()
+    }
+
+    pub fn check_quality_model(
+        &self,
+        public_model: &PublicModelId,
+        provider: &ProviderKind,
+        account: &ProviderAccountId,
+    ) -> Result<(), QualityModelRejection> {
         let scope = self.all_account_scope();
+        if scope.account_provider(account) != Some(provider) {
+            return Err(QualityModelRejection::MissingAccountScope);
+        }
         let upstream = self.mapped_model(provider, public_model.as_str());
-        scope.account_provider(account) == Some(provider)
-            && self.allows_public_model_for_account(public_model, &scope, account)
-            && self.can_generate_quality(public_model, provider)
-            && self
+        if !scope.allows_model(account, &upstream) {
+            return Err(QualityModelRejection::ModelRestricted);
+        }
+        if !self.contains_public_model_for_provider(public_model, provider)
+            || !self.can_generate_quality(public_model, provider)
+            || self
                 .model_catalog_accounts
                 .get(provider)
                 .and_then(|models| models.get(&upstream))
-                .is_none_or(|accounts| accounts.contains(account))
+                .is_some_and(|accounts| !accounts.contains(account))
+        {
+            return Err(QualityModelRejection::ModelUnavailable);
+        }
+        Ok(())
     }
 
     #[must_use]

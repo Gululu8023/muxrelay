@@ -11,7 +11,7 @@ use gateway_core::engine::{
 use gateway_core::error::StoreError;
 use gateway_core::routing::AccountRoutingSnapshot;
 
-struct NoopExecutionStore;
+pub(super) struct NoopExecutionStore;
 
 #[async_trait]
 impl ExecutionStore for NoopExecutionStore {

@@ -5,7 +5,7 @@ use crate::ports::{
 };
 use futures::{FutureExt, StreamExt, stream};
 use gateway_core::{
-    account::{AccountStatus, ProviderAccountId},
+    account::{AccountErrorReason, AccountStatus, AccountStatusProjection, ProviderAccountId},
     engine::probe::{
         AccountProbe, AccountProbeError, AccountProbeRequest, AccountProbeTarget, ProbeEvent,
         ProbeRetry, QUALITY_CHECK_MAX_PARALLEL,
@@ -13,7 +13,7 @@ use gateway_core::{
     error::{GatewayErrorKind, ProviderErrorKind},
     identity::ProviderKind,
     lifecycle::CancellationToken,
-    routing::{PublicModelId, RuntimeSnapshot, UpstreamModelId},
+    routing::{PublicModelId, RuntimeSnapshot, UpstreamModelId, snapshot::QualityModelRejection},
     runtime::RuntimeSnapshotHandle,
     upstream::UpstreamSendState,
 };
@@ -24,6 +24,9 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::{Semaphore, broadcast};
+
+#[cfg(test)]
+mod tests;
 
 const ACCOUNTS_AT_ONCE: usize = 3;
 const RETRIES: u32 = 2;
@@ -63,59 +66,124 @@ fn provider(name: &str) -> Result<ProviderKind, AdminError> {
 fn unavailable() -> AdminError {
     AdminError::unavailable("账号状态或模型目录暂不可用")
 }
-fn invalid_account() -> AdminError {
-    AdminError::invalid("账号不可用或无模型权限")
-}
-
-enum Refusal {
-    Cooling(DateTime<Utc>),
-    Rejected(AdminError),
+struct Refusal {
+    error: AdminError,
+    code: &'static str,
+    until: Option<DateTime<Utc>>,
 }
 impl From<AdminError> for Refusal {
     fn from(error: AdminError) -> Self {
-        Self::Rejected(error)
+        let code = if error.kind() == crate::model::AdminErrorKind::Unavailable {
+            "service_unavailable"
+        } else {
+            "invalid_request"
+        };
+        Self {
+            error,
+            code,
+            until: None,
+        }
     }
 }
 impl Refusal {
-    fn into_admin(self) -> AdminError {
-        match self {
-            Self::Cooling(_) => invalid_account(),
-            Self::Rejected(error) => error,
+    fn invalid(code: &'static str, message: &'static str) -> Self {
+        Self {
+            error: AdminError::invalid(message),
+            code,
+            until: None,
         }
     }
+
+    fn missing_account() -> Self {
+        Self::invalid("account_missing", "检测账号不存在")
+    }
+
+    fn invalid_model() -> Self {
+        Self::invalid("model_unavailable", "检测模型不可用")
+    }
+
+    fn from_model(reason: QualityModelRejection) -> Self {
+        match reason {
+            QualityModelRejection::MissingAccountScope => {
+                Self::invalid("scope_unavailable", "当前平台路由快照中缺少该账号")
+            }
+            QualityModelRejection::ModelRestricted => {
+                Self::invalid("model_restricted", "账号模型访问策略不允许使用所选模型")
+            }
+            QualityModelRejection::ModelUnavailable => Self::invalid_model(),
+        }
+    }
+
+    fn from_status(projection: &AccountStatusProjection) -> Option<Self> {
+        use AccountErrorReason as Reason;
+        let (code, message) = match projection.status {
+            AccountStatus::Normal => return None,
+            AccountStatus::Disabled => ("account_disabled", "账号已停用"),
+            AccountStatus::Error => match projection.error_reason {
+                Some(Reason::AccountBanned) => ("account_banned", "账号已被封禁"),
+                Some(Reason::AccountUnverified) => ("account_unverified", "账号尚未验证"),
+                Some(
+                    Reason::AccessTokenExpired
+                    | Reason::CredentialExpired
+                    | Reason::CredentialInvalid,
+                ) => ("credential_invalid", "账号凭据已过期或失效"),
+                None => ("account_unavailable", "账号状态异常"),
+            },
+            AccountStatus::QuotaPaused => ("quota_paused", "账号已按额度策略暂停"),
+            AccountStatus::QuotaExhausted => ("quota_exhausted", "账号额度已用尽"),
+            AccountStatus::RateLimited => {
+                let mut error = Self::invalid("cooldown", "账号正在冷却中");
+                error.until = projection.cooldown.map(|cooldown| cooldown.until.into());
+                return Some(error);
+            }
+        };
+        Some(Self::invalid(code, message))
+    }
+
+    fn mapping_changed() -> Self {
+        Self {
+            error: AdminError::conflict("模型映射已变化，请重新选择检测对象"),
+            code: "mapping_changed",
+            until: None,
+        }
+    }
+
     fn into_failure(self) -> Failure {
-        match self {
-            Self::Cooling(until) => Failure {
-                code: "rate_limited".into(),
-                status: None,
-                until: Some(until),
-            },
-            Self::Rejected(error) => Failure {
-                code: if error.kind() == crate::model::AdminErrorKind::Unavailable {
-                    "service_unavailable"
-                } else {
-                    "account_unavailable"
-                }
-                .into(),
-                status: None,
-                until: None,
-            },
+        Failure {
+            code: self.code.into(),
+            status: None,
+            until: self.until,
         }
     }
 }
 /// 只区分用户能据此处理的原因，不影响重试判断。
 fn classify(error: &AccountProbeError) -> Failure {
     use {GatewayErrorKind as Gateway, ProviderErrorKind as Provider};
-    let status = error.upstream_response().map(|r| r.status());
+    if let Some(reason) = error.quality_rejection() {
+        return Refusal::from_model(reason).into_failure();
+    }
+    // 读到状态行不代表取得完整拒绝。客户端响应可能是恢复投影，不能覆盖上游观测，
+    // 也不能把读取响应体失败的传输错误改判成限流或权限错误。
+    let status = error.upstream_status();
+    let response = error.upstream_response().map(|r| r.status());
+    let confirmed = response.filter(|&value| Some(value) == status);
     let unsent = error.send_state() == Some(UpstreamSendState::NotSent);
-    let code = match (error.provider_kind(), error.kind(), status) {
+    let code = match (error.provider_kind(), error.kind(), confirmed) {
         (Some(Provider::QuotaExhausted), ..) | (_, Gateway::AccountPoolQuotaExhausted, _) => {
             "quota_exhausted"
         }
         (_, Gateway::RateLimited, _) | (.., Some(429)) => "rate_limited",
-        (Some(Provider::Unauthorized | Provider::PermissionDenied), ..) | (.., Some(401 | 403)) => {
-            "unauthorized"
+        // 403、上游正文和错误消息都不能单独证明模型被拒绝。
+        (Some(Provider::Unsupported), ..)
+            if matches!(status, None | Some(400 | 403 | 404))
+                && response == confirmed
+                && error.send_state() == Some(UpstreamSendState::Sent)
+                && error.has_upstream_code("model_not_found") =>
+        {
+            "upstream_model_rejected"
         }
+        (Some(Provider::Unauthorized), ..) | (.., Some(401)) => "unauthorized",
+        (Some(Provider::PermissionDenied), ..) | (.., Some(403)) => "forbidden",
         _ if error.proxy_hint().is_some() => "proxy",
         (
             _,
@@ -124,10 +192,11 @@ fn classify(error: &AccountProbeError) -> Failure {
             | Gateway::ConcurrencyQueueTimeout,
             _,
         ) => "account_busy",
-        (_, Gateway::AccountPoolUnavailable | Gateway::NoAvailableProvider, _) => {
-            "account_unavailable"
+        (Some(Provider::NoEligibleAccount | Provider::AccountPoolUnavailable), ..)
+        | (_, Gateway::AccountPoolUnavailable, _) => "selection_failed",
+        (_, Gateway::ProviderInfrastructureUnavailable | Gateway::NoAvailableProvider, _) => {
+            "service_unavailable"
         }
-        (_, Gateway::ProviderInfrastructureUnavailable, _) => "service_unavailable",
         (_, Gateway::PolicyDenied, _) if unsent => "blocked",
         (_, Gateway::Timeout, _) if unsent => "connect_timeout",
         (_, Gateway::Timeout, _) => "timeout",
@@ -163,7 +232,7 @@ pub(super) fn retry_delay(
         return ("terminal", None);
     }
     let reason = match proof {
-        None if failure.code == "rate_limited" && failure.until.is_some() => "cooldown",
+        None if failure.code == "cooldown" && failure.until.is_some() => "cooldown",
         Some(ProbeRetry::NotSent) => "unsent",
         Some(ProbeRetry::Rejected429) => "rejected",
         Some(ProbeRetry::Unproven) => return ("unproven", None),
@@ -242,6 +311,8 @@ impl QualityChecks {
             .collect::<Vec<_>>();
         Ok(json!({"models":models}))
     }
+    /// 返回随记录保存的账号名称和校验所用的快照。名称依次取账号名称和邮箱前缀，
+    /// 两者都没有时留空，由界面显示账号 ID。
     async fn validate(
         &self,
         plan: &Plan,
@@ -250,8 +321,8 @@ impl QualityChecks {
         let s = &plan.selection;
         let kind = provider(&s.provider)?;
         self.providers.require(&kind).map_err(|_| unavailable())?;
-        let account = ProviderAccountId::new(id).map_err(|_| invalid_account())?;
-        let public = PublicModelId::new(&s.model).map_err(|_| invalid_account())?;
+        let account = ProviderAccountId::new(id).map_err(|_| Refusal::missing_account())?;
+        let public = PublicModelId::new(&s.model).map_err(|_| Refusal::invalid_model())?;
         let facts = self
             .runtime
             .account_runtime(&[id.to_owned()])
@@ -262,28 +333,28 @@ impl QualityChecks {
             .load_account(id, facts)
             .await
             .map_err(|_| unavailable())?
-            .ok_or_else(invalid_account)?;
+            .ok_or_else(Refusal::missing_account)?;
         let snapshot = self.snapshots.acquire().map_err(|_| unavailable())?;
         if snapshot.mapped_model(&kind, &s.model) != plan.upstream_model {
-            return Err(AdminError::conflict("模型映射已变化，请重新选择检测对象").into());
+            return Err(Refusal::mapping_changed());
         }
-        if let Some(cooldown) = &row.projection.cooldown
-            && row.projection.status == AccountStatus::RateLimited
-        {
-            return Err(Refusal::Cooling(cooldown.until.into()));
+        if let Some(refusal) = Refusal::from_status(&row.projection) {
+            return Err(refusal);
         }
         let capabilities = self
             .providers
             .require(&kind)
             .map_err(|_| unavailable())?
             .account_capabilities(&account, &row.account.authentication_kind);
-        if !capabilities.quality_check
-            || row.account.provider_kind != kind
-            || row.projection.status != AccountStatus::Normal
-            || !snapshot.allows_quality_model(&public, &kind, &account)
-        {
-            return Err(invalid_account().into());
+        if !capabilities.quality_check || row.account.provider_kind != kind {
+            return Err(Refusal::invalid(
+                "unsupported_account",
+                "所选平台或账号类型不支持检测",
+            ));
         }
+        snapshot
+            .check_quality_model(&public, &kind, &account)
+            .map_err(Refusal::from_model)?;
         if let Some(effort) = &s.effort
             && !snapshot
                 .public_model_profiles_for_provider(&kind)
@@ -295,9 +366,22 @@ impl QualityChecks {
                             .contains(effort)
                 })
         {
-            return Err(AdminError::invalid("该模型不支持所选推理强度").into());
+            return Err(Refusal::invalid(
+                "effort_unavailable",
+                "该模型不支持所选推理强度",
+            ));
         }
-        Ok((row.account.name, snapshot))
+        let name = match row.account.name.trim() {
+            "" => row
+                .account
+                .email
+                .as_deref()
+                .and_then(|email| email.split('@').next())
+                .map(str::trim)
+                .unwrap_or_default(),
+            name => name,
+        };
+        Ok((name.to_owned(), snapshot))
     }
     pub async fn preview(&self, request: DraftRequest) -> Result<Draft, AdminError> {
         let draft = match request {
@@ -391,7 +475,7 @@ impl QualityChecks {
             let (account_name, _) = self
                 .validate(&plan, account_id)
                 .await
-                .map_err(Refusal::into_admin)?;
+                .map_err(|refusal| refusal.error)?;
             task.runs.push(Run {
                 id: uuid::Uuid::now_v7().to_string(),
                 task_id: id.into(),
@@ -694,8 +778,8 @@ impl QualityChecks {
         let (_, snapshot) = self.validate(plan, &run.account_id).await?;
         let kind = provider(&run.provider)?;
         let provider = self.providers.require(&kind).map_err(|_| unavailable())?;
-        let model =
-            UpstreamModelId::new(run.upstream_model.clone()).map_err(|_| invalid_account())?;
+        let model = UpstreamModelId::new(run.upstream_model.clone())
+            .map_err(|_| Refusal::invalid_model())?;
         let operation = provider
             .quality_operation(
                 &model,
@@ -704,14 +788,16 @@ impl QualityChecks {
                 run.effort.as_deref(),
                 q.module == "drawing",
             )
-            .map_err(|_| invalid_account())?;
+            .map_err(|_| Refusal::invalid("invalid_request", "无法构造检测请求"))?;
         Ok((
             AccountProbeRequest {
                 target: AccountProbeTarget::QualityCheck(
-                    ProviderAccountId::new(&run.account_id).map_err(|_| invalid_account())?,
+                    ProviderAccountId::new(&run.account_id)
+                        .map_err(|_| Refusal::missing_account())?,
                 ),
                 provider_kind: kind,
-                upstream_model: UpstreamModelId::new(&run.model).map_err(|_| invalid_account())?,
+                upstream_model: UpstreamModelId::new(&run.model)
+                    .map_err(|_| Refusal::invalid_model())?,
                 operation,
             },
             snapshot,

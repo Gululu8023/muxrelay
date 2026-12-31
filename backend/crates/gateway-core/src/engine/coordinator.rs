@@ -1143,11 +1143,23 @@ where
             }
         };
         let mut account_context = match &self.account_selection {
-            AccountSelection::Diagnostic(target) => AccountAttemptContext::diagnostic(
-                self.excluded_accounts.clone(),
-                target.clone(),
-                self.account_state_owner.clone(),
-            ),
+            AccountSelection::Diagnostic(target) => {
+                let context = AccountAttemptContext::diagnostic(
+                    self.excluded_accounts.clone(),
+                    target.clone(),
+                    self.account_state_owner.clone(),
+                );
+                if context.eligibility.bypasses_local_eligibility() {
+                    context
+                } else {
+                    // 固定账号只限定归属，不能代替准入。质量检测和预热沿用候选的
+                    // 冻结权限并取交集，目标不可用时不能扩大范围或改用其他账号。
+                    context.with_account_scope(Arc::new(candidate.account_scope().restricted_to(
+                        &BTreeSet::from([candidate.provider().clone()]),
+                        &BTreeSet::from([target.account_id().clone()]),
+                    )))
+                }
+            }
             AccountSelection::Scheduled(_) => AccountAttemptContext::new(
                 self.excluded_accounts.clone(),
                 pinned_account.clone(),

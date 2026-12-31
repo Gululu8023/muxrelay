@@ -21,7 +21,7 @@ watch(importRows, value => { for (const task of value) if (!task.finishedAt || D
 const tasks = computed(() => [
   // 检测页自带实时进度，不再用浮层重复显示并遮挡详情窗口的操作。
   ...(route.name === 'quality' ? [] : checks.value).map(row => ({ id: row.id, kind: 'quality' as const, state: 'running',
-    title: t(row.module === 'drawing' ? 'quality.drawing' : 'quality.title') + ' · ' + (row.accountName || row.accountId),
+    title: t(row.module === 'drawing' ? 'quality.drawing' : 'quality.title') + ' · ' + (row.accountName.trim() || row.accountId),
     detail: row.model + ' · ' + (row.status === 'queued' ? t('quality.queued') : row.completed + '/' + row.total),
     progress: row.completed / row.total * 100,
   })),

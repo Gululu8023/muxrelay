@@ -1463,8 +1463,9 @@ OAuth 等待回调期间不持有保护；提交仍拒绝已删除或连接配�
 ### 降智检测
 
 管理端会话或管理 API Key 可访问 `/api/admin/quality-checks`。仅 OpenAI OAuth、OpenAI API Key 和 Anthropic OAuth 账号具备 `capabilities.qualityCheck` 能力。
-提交与逐题执行时均检查账号能力、模型授权、启用状态、冷却和额度。检测使用独立并发池，不占用账号的普通并发名额。
+提交与逐题执行时均检查账号能力、模型授权、启用状态、冷却和额度。选号使用当次路由候选的冻结权限，只允许指定平台的指定账号。目标不可用时不换号，也不采用连接测试的本地准入豁免。检测使用独立并发池，不占用账号的普通并发名额。
 所有写操作均禁用客户端自动重试。检测会使用真实上游额度，不记入客户端 Key 账本。
+检测摘要的 `accountName` 在提交时保存，未命名账号取邮箱前缀。历史搜索使用摘要中的名称和账号 ID，不跟随账号改名。名称为空时展示 `accountId`。
 
 | 方法与相对路径 | 参数与返回 |
 | --- | --- |
@@ -1509,17 +1510,28 @@ IQBench 版本为 `iq-dec7c5b/v3`。Q6 和 Q8 分别给出完整糖果题，Q3 �
 是检测完成时的快照，不随后续检测变化。同一账号在同条件下重复作答同一套推理测试题时 `repeat` 为 true，照常得出结论，但不计入以后的基线。
 `truncated`、`unscorable`、执行错误或中断不算错题。
 题目状态另有 `waiting`，表示等待重试。`grade.reason` 取 `correct`、`wrong`、`half`、`memorized`。糖果测试有明确答案槽时只判定槽内答案，空槽或无法提取的答案不计分。
-`error.code` 取 `rate_limited`、`quota_exhausted`、`unauthorized`、`account_unavailable`、`account_busy`、`proxy`、`connect_failed`、
-`connect_timeout`、`service_unavailable`、`blocked`、`not_sent`、`timeout`、`upstream`，依次表示限流、额度耗尽、凭据无效、账号不可用或无模型权限、
-账号并发已满、代理故障、无法连接上游、连接超时、本地账号服务不可用、被审查或隐私策略拦截、其他未发出、响应超时和上游错误。可附上游状态码 `status` 和预计恢复时间 `until`。
+
+失败只保存受控分类 `error.code`、可观测的上游状态码 `status` 和预计恢复时间 `until`。历史 `account_unavailable` 仅表示当时账号不可用，不能据此推断模型权限。
+响应体读取失败时，`status` 仍保留已收到的上游状态码，未观测到时保持为空，不用客户端响应码补填。单凭 401、403 或 429 响应头不能把传输故障或超时改判为认证失败、拒绝访问或限流，也不能据此重试。
+
+| 场景 | 错误码与含义 |
+| --- | --- |
+| 账号准入 | `account_missing` 账号不存在、`unsupported_account` 平台或账号类型不支持检测、`account_disabled` 已停用、`account_unverified` 未验证、`account_banned` 已封禁、`credential_invalid` 凭据过期或失效、`account_unavailable` 其他账号异常 |
+| 模型与配置 | `mapping_changed` 映射已变化、`model_restricted` 账号模型访问策略明确拒绝、`model_unavailable` 所选模型当前不可用于检测、`effort_unavailable` 推理强度不支持、`invalid_request` 无法构造检测请求 |
+| 选号与容量 | `scope_unavailable` 冻结快照中缺少目标平台的该账号、`selection_failed` 执行时未能选中指定账号、`account_busy` 并发已满、`service_unavailable` 本地服务暂不可用 |
+| 额度与限流 | `quota_paused` 按额度策略暂停、`quota_exhausted` 额度耗尽、`cooldown` 本地账号冷却、`rate_limited` 限流 |
+| 请求与传输 | `blocked` 内容审查或隐私策略拦截、`proxy` 代理故障、`connect_failed` 连接失败、`connect_timeout` 连接超时、`not_sent` 其他未发出、`timeout` 响应超时 |
+| 上游响应 | `unauthorized` 认证或访问被拒绝、`forbidden` 上游拒绝访问、`upstream_model_rejected` 上游明确拒绝模型、`upstream` 其他上游错误。只有 Provider 明确判定模型不受支持且取得上游结构化 `model_not_found` 才报告模型拒绝。单独的 403 和自由文本不作为依据 |
+
 每题最多重试 2 次，每次最多等待 60 秒，每轮重新校验准入。本地冷却等待也占用这个预算。
-仅对确认未发送的暂时故障、Provider 确认可安全重放的完整 HTTP 429 拒绝重试。流中错误、发送状态不明、已收到回答或用量、明确禁止重试的请求均不重发。
+仅对确认未发送的暂时故障、Provider 确认可安全重放的完整 HTTP 429 拒绝重试。账号准入拒绝、模型限制、空账号池和未能选中固定账号直接结束，不因未发送而重试。流中错误、发送状态不明、已收到回答或用量、明确禁止重试的请求均不重发。
 检测并发在普通业务上限之外，可能增加上游限流风险。账号或模型冷却也会影响正常请求。
 
 逐题 `attempts` 按时间排列，包含本地准入失败和已结束的模型调用。`sendState` 为 `local`（本地准入未发请求）、`not_sent`、`sent`、`ambiguous` 或 `unknown`。
 `elapsedMs` 为本轮耗时，`error` 为脱敏失败分类，`decision` 记录等待或不重试的原因。
 `retryInMs`、`waitedMs` 分别是计划等待和已观测的实际等待时间，未记录时为 null。
 当前请求取 `item.request`，重试前请求保留在对应的 `attempts[].request`。两者均为 Provider 出站阶段的白名单投影，提示词只保留与本次冻结题目一致的内容，剔除身份信息和隐私替换内容。
+请求体为空只表示未记录该内容。只有已结束的每次尝试均明确为 `local` 或 `not_sent` 时才可判定该题未发送。
 绘图提示词与模型可见回答随检测记录保留 30 天，请勿在自定义题目中填写凭据等敏感信息。
 Dubias 的 `diagnostic.parsed_numbers` 为裁切前解析数量，`used_numbers` 为实际采用的数字，`minimum_numbers`、`accepted` 和 `sdk` 保留门槛、接受结果和原始样本诊断。候选排名不能单独证明身份。
 

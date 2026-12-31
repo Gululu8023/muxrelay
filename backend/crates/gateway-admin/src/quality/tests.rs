@@ -1,6 +1,32 @@
 use super::*;
 
 #[test]
+fn quality_history_reads_legacy_records_without_an_account_name() {
+    let mut summary = serde_json::json!({
+        "id": "run", "taskId": "task", "accountId": "account", "provider": "openai",
+        "model": "example", "upstreamModel": "example", "level": "quick", "parallel": 1,
+        "version": "drawing/v2", "module": "drawing", "seed": 42, "repeat": false,
+        "status": "completed", "verdict": "drawn", "createdAt": "2026-12-29T10:00:00Z",
+        "completed": 1, "total": 1,
+    });
+    for name in [
+        None,
+        Some(Value::Null),
+        Some(Value::String("original".into())),
+    ] {
+        if let Some(value) = &name {
+            summary["accountName"] = value.clone();
+        }
+        let run = serde_json::from_value::<Run>(summary.clone()).unwrap();
+        assert_eq!(run.account_id, "account");
+        assert_eq!(
+            run.account_name,
+            name.as_ref().and_then(Value::as_str).unwrap_or_default()
+        );
+    }
+}
+
+#[test]
 fn drawing_preview_and_repeat_are_one_ungraded_question() {
     let draft = Draft::drawing("  绘制鹈鹕 \n ").unwrap();
     assert_eq!(draft.questions.len(), 1);
@@ -112,6 +138,8 @@ fn quality_retry_uses_core_proof_and_stops_on_visible_execution() {
     item.error.as_mut().unwrap().until = Some(Utc::now() + chrono::Duration::minutes(2));
     assert!(service::retry_delay(&item, None, 0).1.is_none());
     item.error.as_mut().unwrap().until = Some(Utc::now() + chrono::Duration::seconds(5));
+    assert!(service::retry_delay(&item, None, 0).1.is_none());
+    item.error.as_mut().unwrap().code = "cooldown".into();
     assert_eq!(service::retry_delay(&item, None, 0).0, "cooldown");
     item.answer = "partial".into();
     assert!(service::retry_delay(&item, safe, 0).1.is_none());

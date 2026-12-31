@@ -320,6 +320,8 @@ pub struct Run {
     pub id: String,
     pub task_id: String,
     pub account_id: String,
+    // 旧记录未必能匹配到原账号。缺失或 null 都留空，由页面回退到检测时的账号 ID。
+    #[serde(default, deserialize_with = "stored_account_name")]
     pub account_name: String,
     pub provider: String,
     pub model: String,
@@ -347,6 +349,10 @@ pub struct Run {
     // 工作缓冲仅供单账号判分。传输与持久化摘要时一律不序列化，按需另取一份证据。
     #[serde(skip)]
     pub items: Vec<Item>,
+}
+
+fn stored_account_name<'de, D: serde::Deserializer<'de>>(value: D) -> Result<String, D::Error> {
+    Option::<String>::deserialize(value).map(Option::unwrap_or_default)
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

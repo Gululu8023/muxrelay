@@ -1600,6 +1600,101 @@ fn provider_local_probe_failure_should_remain_distinct_from_upstream() {
 }
 
 #[test]
+fn anthropic_warmup_and_quality_probe_use_only_the_frozen_target_scope() {
+    use gateway_core::engine::probe::QUALITY_CHECK_MAX_PARALLEL;
+    use gateway_core::lifecycle::CancellationToken;
+
+    struct InspectProbe(AccountProbeTarget);
+
+    #[async_trait]
+    impl Provider for InspectProbe {
+        fn name(&self) -> &'static str {
+            "anthropic"
+        }
+
+        fn catalog_generation(&self) -> ProviderCatalogGeneration {
+            ProviderCatalogGeneration::default()
+        }
+
+        async fn query_model_capabilities(
+            &self,
+        ) -> Result<Vec<ProviderModelCapabilities>, ProviderError> {
+            Ok(Vec::new())
+        }
+
+        async fn execute(
+            self: Arc<Self>,
+            _: ProviderRequest,
+            context: AttemptContext,
+        ) -> Result<ProviderStream, ProviderError> {
+            let target = self.0.account_id();
+            assert_eq!(context.required_account(), Some(target));
+            let bypass = matches!(self.0, AccountProbeTarget::ConnectionTest(_));
+            assert_eq!(context.is_diagnostic_required_account(), bypass);
+            let quality = matches!(self.0, AccountProbeTarget::QualityCheck(_));
+            assert_eq!(
+                context.quality_check_concurrency(),
+                quality.then_some(QUALITY_CHECK_MAX_PARALLEL)
+            );
+            if bypass {
+                assert!(context.account_scope().is_none());
+            } else {
+                let scope = context.account_scope().expect("enforced account scope");
+                assert_eq!(scope.allowed_account_ids().collect::<Vec<_>>(), [target]);
+                assert_eq!(scope.provider_kinds().len(), 1);
+            }
+            Err(ProviderError::new(
+                ProviderErrorKind::Unsupported,
+                UpstreamSendState::NotSent,
+            ))
+        }
+    }
+
+    let provider = ProviderKind::new("anthropic").unwrap();
+    let account = ProviderAccountId::new("acct_anthropic").unwrap();
+    let mut snapshot = provider_snapshot(&[provider.clone(), ProviderKind::new("openai").unwrap()]);
+    let accounts = ["acct_anthropic", "acct_other"].map(|id| {
+        (
+            ProviderAccountId::new(id).unwrap(),
+            RuntimeAccount::new(provider.clone(), BTreeSet::new()),
+        )
+    });
+    snapshot = snapshot.with_account_directory(Arc::new(RuntimeAccountDirectory::new(
+        BTreeMap::from(accounts),
+    )));
+    for target in [
+        AccountProbeTarget::Warmup(account.clone()),
+        AccountProbeTarget::QualityCheck(account.clone()),
+        AccountProbeTarget::ConnectionTest(account),
+    ] {
+        let service = DefaultExecutionService::new(
+            RuntimeSnapshotHandle::new(snapshot.clone()),
+            Arc::new(TrackingExecutionStore::default()),
+            ProviderRegistry::new([Arc::new(InspectProbe(target.clone())) as Arc<dyn Provider>])
+                .unwrap(),
+            Arc::new(UnusedAdmissions),
+            Arc::new(UnusedContinuation),
+            Arc::new(RecordingClientApiKeyUsage::default()),
+            Arc::new(crate::RecordingDiagnostics::default()),
+        );
+        let request = AccountProbeRequest {
+            target,
+            provider_kind: provider.clone(),
+            upstream_model: UpstreamModelId::new("gpt-start").unwrap(),
+            operation: start_operation(),
+        };
+        let error = block_on(service.probe_stream(
+            request,
+            Arc::new(snapshot.clone()),
+            Arc::new(|_| {}),
+            CancellationToken::new(),
+        ))
+        .unwrap_err();
+        assert_eq!(error.provider_kind(), Some(ProviderErrorKind::Unsupported));
+    }
+}
+
+#[test]
 fn diagnostic_probe_does_not_apply_data_plane_account_model_policy() {
     let provider = ProviderKind::new("openai").expect("provider");
     let account_id = ProviderAccountId::new("acct_probe").expect("account");

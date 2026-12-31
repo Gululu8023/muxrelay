@@ -87,7 +87,7 @@ const columns = computed<TableColumn[]>(() => [
 <template>
   <UDialog :open="open" size="doc" :title="viewing ? `${accountName(viewing)} · ${projectName(viewing.module)}` : t('quality.records')" :description="viewing ? metaOf(viewing) : t('quality.recordsHint')" @close="emit('close')">
     <div class="qr__stage">
-      <RecordDetail v-if="viewing" :key="viewing.id" :run="viewing" :at="at" :total="data?.total ?? 0" @back="back" @step="step" @reuse="reuse" />
+      <RecordDetail v-if="viewing" :key="viewing.id" :run="viewing" :name="accountName(viewing)" :at="at" :total="data?.total ?? 0" @back="back" @step="step" @reuse="reuse" />
       <!-- 查看详情时只隐藏列表，保留滚动位置 -->
       <div ref="listEl" class="qr" :class="{ 'is-away': viewing }">
         <div class="qr__bar">

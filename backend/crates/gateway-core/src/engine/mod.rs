@@ -718,7 +718,7 @@ impl AttemptContext {
         }
     }
 
-    /// 当前路由候选的冻结账号范围；管理端诊断为 `None`
+    /// 当前路由候选的冻结账号范围；仅绕过本地准入的连接测试不需要范围。
     #[must_use]
     pub const fn account_scope(&self) -> Option<&Arc<crate::account::scope::FrozenAccountScope>> {
         self.account.account_scope()

@@ -8,11 +8,11 @@ use futures::future::BoxFuture;
 pub(crate) use crate::diagnostics::QualityCapture;
 pub use crate::diagnostics::{ProbeEvent, ProbeObserver};
 use crate::error::{
-    ClientVisibleUpstreamResponse, GatewayError, GatewayErrorKind, ProviderError,
-    ProviderErrorKind, ProxyConnectionHint,
+    ClientVisibleUpstreamResponse, GatewayError, GatewayErrorKind, OpaqueUpstreamValue,
+    ProviderError, ProviderErrorKind, ProxyConnectionHint,
 };
 use crate::identity::ProviderKind;
-use crate::routing::UpstreamModelId;
+use crate::routing::{UpstreamModelId, snapshot::QualityModelRejection};
 use crate::{
     account::{AccountEligibilityPolicy, ProviderAccountId},
     operation::Operation,
@@ -187,25 +187,32 @@ pub enum ProbeRetry {
 
 impl ProbeRetry {
     pub(super) fn from_provider(error: &ProviderError) -> Self {
-        if error.retry_is_prohibited() || error.same_account_retry_blocked() {
+        // 未发送仅能证明重放安全，不能说明目标账号会恢复资格。空池和固定的
+        // 本地拒绝没有可等待的容量或冷却证据，重新选择同一账号也无法补救。
+        if error.retry_is_prohibited()
+            || error.same_account_retry_blocked()
+            || matches!(
+                error.kind(),
+                ProviderErrorKind::NoEligibleAccount | ProviderErrorKind::AccountPoolUnavailable
+            )
+        {
             return Self::Prohibited;
         }
         match error.send_state() {
             UpstreamSendState::NotSent
                 if error.upstream_status().is_none()
                     && error.client_visible_upstream_response().is_none()
+                    && error.upstream_failure_fields().is_none()
+                    && error.upstream_code().is_none()
                     && matches!(
                         error.kind(),
                         ProviderErrorKind::Transport
                             | ProviderErrorKind::Timeout
                             | ProviderErrorKind::AccountCapacityUnavailable
-                            | ProviderErrorKind::NoEligibleAccount
-                            | ProviderErrorKind::AccountPoolUnavailable
                             | ProviderErrorKind::ConcurrencyQueueFull
                             | ProviderErrorKind::ConcurrencyQueueTimeout
                             | ProviderErrorKind::RateLimited
                             | ProviderErrorKind::Unavailable
-                            | ProviderErrorKind::ProviderInfrastructureUnavailable
                     ) =>
             {
                 Self::NotSent
@@ -232,10 +239,13 @@ impl ProbeRetry {
 #[derive(Debug)]
 pub struct AccountProbeError {
     gateway: GatewayError,
-    pub(super) proxy_hint: Option<ProxyConnectionHint>,
-    pub(super) retry: ProbeRetry,
-    pub(super) provider_kind: Option<ProviderErrorKind>,
-    pub(super) connection_failed: bool,
+    proxy_hint: Option<ProxyConnectionHint>,
+    retry: ProbeRetry,
+    provider_kind: Option<ProviderErrorKind>,
+    connection_failed: bool,
+    quality_rejection: Option<QualityModelRejection>,
+    upstream_code: Option<OpaqueUpstreamValue>,
+    upstream_status: Option<u16>,
     source: AccountProbeErrorSource,
     send_state: Option<UpstreamSendState>,
     upstream_response: Option<Box<AccountProbeUpstreamResponse>>,
@@ -255,10 +265,47 @@ impl AccountProbeError {
             retry: ProbeRetry::Unproven,
             provider_kind: None,
             connection_failed: false,
+            quality_rejection: None,
+            upstream_code: None,
+            upstream_status: None,
             source,
             send_state,
             upstream_response: upstream_response.map(Box::new),
         }
+    }
+
+    pub(super) fn quality_rejected(reason: QualityModelRejection) -> Self {
+        let mut error = Self::new(
+            GatewayError::new(
+                GatewayErrorKind::Unsupported,
+                "Model unavailable on this account.",
+            ),
+            AccountProbeErrorSource::Gateway,
+            Some(UpstreamSendState::NotSent),
+            None,
+        );
+        error.quality_rejection = Some(reason);
+        error.retry = ProbeRetry::Prohibited;
+        error
+    }
+
+    #[must_use]
+    pub const fn quality_rejection(&self) -> Option<QualityModelRejection> {
+        self.quality_rejection
+    }
+
+    /// 仅匹配 Provider 从上游提取的结构化错误码，不依赖正文或改写后的客户端文案。
+    #[must_use]
+    pub fn has_upstream_code(&self, expected: &str) -> bool {
+        self.upstream_code
+            .as_ref()
+            .is_some_and(|code| code.as_str() == expected)
+    }
+
+    /// 仅返回 Provider 实际观测的状态。响应体可能读取失败，客户端响应也可能是恢复投影。
+    #[must_use]
+    pub const fn upstream_status(&self) -> Option<u16> {
+        self.upstream_status
     }
 
     #[must_use]
@@ -327,6 +374,45 @@ impl AccountProbeError {
 impl From<GatewayError> for AccountProbeError {
     fn from(gateway: GatewayError) -> Self {
         Self::new(gateway, AccountProbeErrorSource::Gateway, None, None)
+    }
+}
+
+impl From<&ProviderError> for AccountProbeError {
+    fn from(error: &ProviderError) -> Self {
+        let upstream_response = error
+            .client_visible_upstream_response()
+            .map(AccountProbeUpstreamResponse::from_client_response);
+        let has_upstream_facts = error.send_state() != UpstreamSendState::NotSent
+            || error.upstream_status().is_some()
+            || error.upstream_code().is_some()
+            || error.client_visible_upstream_error().is_some()
+            || upstream_response.is_some();
+        let source = if has_upstream_facts {
+            AccountProbeErrorSource::Upstream
+        } else {
+            AccountProbeErrorSource::Provider
+        };
+        let mut failure = Self::new(
+            GatewayError::from_provider(error),
+            source,
+            Some(error.send_state()),
+            upstream_response,
+        );
+        failure.retry = ProbeRetry::from_provider(error);
+        failure.provider_kind = Some(error.kind());
+        failure.upstream_code = error.upstream_code().cloned();
+        failure.upstream_status = error.upstream_status();
+        failure.connection_failed = error.send_state() == UpstreamSendState::NotSent
+            && (error.kind() == ProviderErrorKind::Transport
+                || error
+                    .diagnostic()
+                    .is_some_and(|diagnostic| diagnostic.stage() == Some("connect")));
+        if source == AccountProbeErrorSource::Provider {
+            failure.proxy_hint = error
+                .diagnostic()
+                .and_then(|diagnostic| diagnostic.proxy_hint());
+        }
+        failure
     }
 }
 

@@ -5,13 +5,13 @@ import type { Run } from '@/api/modules/quality'
 import { t } from '@/i18n'
 import { UButton, UIconButton, UProgress } from '@/ui'
 import DrawingPrompt from './DrawingPrompt.vue'
-import { accountName, isActive, troubleOf, type Sheet } from './present'
+import { isActive, troubleOf, type Sheet } from './present'
 import ResultDrawing from './ResultDrawing.vue'
 import SheetView from './SheetView.vue'
 import { useCheck } from './useCheck'
 
 /** 检测记录详情：只用于回看，不改变主页面。题目和回答沿用主页面的版式，对象与检测条件由弹窗标题说明。 */
-const props = defineProps<{ run: Run, at: number, total: number }>()
+const props = defineProps<{ run: Run, name: string, at: number, total: number }>()
 const emit = defineEmits<{ back: [], step: [by: number], reuse: [run: Run] }>()
 const { task, run: read, items, error, reconnecting, load } = useCheck(() => ({ task: props.run.taskId, run: props.run.id }), () => {})
 const run = computed(() => read.value ?? props.run), live = computed(() => isActive(run.value)), trouble = computed(() => troubleOf(run.value))
@@ -28,7 +28,7 @@ const sheet = computed<Sheet>(() => ({ project: run.value.module, run: run.value
     <section :class="{ 'is-bare': run.module === 'drawing' }">
       <UProgress v-if="live" :value="run.completed / run.total * 100" />
       <div v-if="!sheet.questions.length" class="qd__wait"><template v-if="error">{{ error }}<UButton size="sm" @click="load">{{ t('console.retry') }}</UButton></template><template v-else>{{ t('quality.loading') }}</template></div>
-      <template v-else-if="run.module === 'drawing'"><DrawingPrompt :prompt="sheet.questions[0]!.prompt" /><ResultDrawing class="qd__view" :sheet="sheet" :name="accountName(run)" /></template>
+      <template v-else-if="run.module === 'drawing'"><DrawingPrompt :prompt="sheet.questions[0]!.prompt" /><ResultDrawing class="qd__view" :sheet="sheet" :name="name" /></template>
       <SheetView v-else class="qd__view" :sheet="sheet" />
     </section>
   </div>

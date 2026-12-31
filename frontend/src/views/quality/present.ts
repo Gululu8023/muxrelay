@@ -1,5 +1,6 @@
 import { Bird, Fingerprint, Lightbulb, Puzzle } from '@lucide/vue'
 import { ApiError } from '@/api/request'
+import type { Account } from '@/api/modules/accounts'
 import type { Failure, Item, Level, Outcome, Project, Question, Run } from '@/api/modules/quality'
 import { formatDate, t } from '@/i18n'
 import type { Tone } from '@/ui'
@@ -24,7 +25,18 @@ export const failureText = (error: unknown) => error instanceof ApiError && erro
 
 export const isActive = (run: Run) => run.status === 'running' || run.status === 'queued'
 export const verdictOf = (run: Run) => (['queued', 'running', 'interrupted', 'cancelled'].includes(run.status) ? run.status : run.verdict) as Verdict
-export const accountName = (run: Run) => run.accountName || run.accountId
+export const accountName = (run: Run) => run.accountName.trim() || run.accountId
+/** 与账号管理列表一致，依次取名称、邮箱前缀和 ID。公共的 accountLabel 使用完整邮箱，不适用于这里。 */
+export const shortName = (account: Pick<Account, 'name' | 'email' | 'id'>) => account.name.trim() || account.email?.split('@')[0]?.trim() || account.id
+/** UUIDv7 前缀是时间，展示随机后缀方便区分同时提交的批次。操作仍使用完整 taskId。 */
+export function batchOf(run: Run) {
+  const number = '#' + run.taskId.slice(-12)
+  const project = projectName(run.module)
+  // 批次摘要不带提示词，账号名本身是邮箱时也只显示前缀。
+  const account = accountName(run).split('@', 1)[0]?.trim() || '—'
+  const model = run.model === run.upstreamModel ? run.model : t('quality.mapped', { model: run.model, target: run.upstreamModel })
+  return { number, project, account, model, label: [project, number, model, account].join(' · ') }
+}
 /** 执行完成也可能有截断或无法提取的答案，缺题的成绩不能与历史比较。 */
 export const hasScore = (outcome?: Outcome | null): outcome is Outcome & { correct: number } => outcome?.correct != null && outcome.total > 0 && outcome.valid === outcome.total
 /** 重复作答不计入参考成绩，积累进度停在原处。 */
@@ -59,18 +71,39 @@ export function statusOf(run?: Run) {
   }
   return label
 }
+/** 检测条件，检测前后使用同一格式 */
+export const conditionOf = (model: string, upstream: string, effort?: string | null) => [
+  upstream === model ? model : t('quality.mapped', { model, target: upstream }),
+  t('quality.effortOf', { effort: effort || t('quality.default') }),
+].join(' · ')
 /** 检测条件与时间 */
 export const metaOf = (run: Run) => [
-  run.upstreamModel === run.model ? run.model : t('quality.mapped', { model: run.model, target: run.upstreamModel }),
-  run.effort ? t('quality.effortOf', { effort: run.effort }) : '', formatDate(run.createdAt), run.repeat ? t('quality.repeated') : '',
+  conditionOf(run.model, run.upstreamModel, run.effort), formatDate(run.createdAt), run.repeat ? t('quality.repeated') : '',
 ].filter(Boolean).join(' · ')
 
 /** 失败原因与可以采取的处理，没有明确处理办法时只说明原因。 */
 const FAILURES: Record<string, { text: string, advice?: string }> = {
   rate_limited: { text: 'errorRate' },
+  cooldown: { text: 'errorCooldown' },
+  quota_paused: { text: 'errorQuotaPaused' },
   quota_exhausted: { text: 'errorQuota' },
-  unauthorized: { text: 'errorAuth', advice: 'adviceAuth' },
+  unauthorized: { text: 'errorAuth', advice: 'adviceAccount' },
+  forbidden: { text: 'errorForbidden' },
+  upstream_model_rejected: { text: 'errorUpstreamModel' },
+  account_disabled: { text: 'errorDisabled' },
+  account_banned: { text: 'errorBanned' },
+  account_unverified: { text: 'errorUnverified' },
+  account_missing: { text: 'errorMissing' },
+  credential_invalid: { text: 'errorCredential', advice: 'adviceAuth' },
+  unsupported_account: { text: 'errorUnsupportedAccount' },
   account_unavailable: { text: 'errorAccount', advice: 'adviceAccount' },
+  scope_unavailable: { text: 'errorScope', advice: 'adviceRefresh' },
+  selection_failed: { text: 'errorSelection', advice: 'adviceAccount' },
+  mapping_changed: { text: 'errorMapping', advice: 'adviceRefresh' },
+  model_restricted: { text: 'errorModelRestricted' },
+  model_unavailable: { text: 'errorModelUnavailable', advice: 'adviceRefresh' },
+  effort_unavailable: { text: 'errorEffort', advice: 'adviceRefresh' },
+  invalid_request: { text: 'errorRequest' },
   account_busy: { text: 'errorBusy', advice: 'adviceLater' },
   proxy: { text: 'errorProxy', advice: 'adviceProxy' },
   connect_failed: { text: 'errorConnect', advice: 'adviceNetwork' },
@@ -79,9 +112,20 @@ const FAILURES: Record<string, { text: string, advice?: string }> = {
   blocked: { text: 'errorBlocked', advice: 'adviceBlocked' },
   not_sent: { text: 'errorUnsent', advice: 'adviceLater' },
   timeout: { text: 'errorTimeout', advice: 'adviceLater' },
+  upstream: { text: 'errorUpstream' },
 }
-export function errorText(error: Failure) {
-  return [t('quality.' + (FAILURES[error.code]?.text ?? 'errorUpstream')), error.status ? 'HTTP ' + error.status : '', error.until ? t('quality.errorUntil', { time: formatDate(error.until) }) : ''].filter(Boolean).join(' · ')
+/** 旧记录可能缺少请求体或发送状态。只有每次尝试都明确未发出时才给出此结论。 */
+export function neverSent(item?: Item) {
+  return !!item?.attempts.length && ['failed', 'waiting', 'cancelled'].includes(item.status)
+    && item.attempts.every(a => a.sendState === 'not_sent' || a.sendState === 'local')
+}
+export function errorText(error: Failure, item?: Item) {
+  return [
+    t('quality.' + (FAILURES[error.code]?.text ?? 'errorUnknown')),
+    error.status ? 'HTTP ' + error.status : '',
+    error.code !== 'not_sent' && neverSent(item) ? t('quality.errorUnsent') : '',
+    error.until ? t('quality.errorUntil', { time: formatDate(error.until) }) : '',
+  ].filter(Boolean).join(' · ')
 }
 /** 未能完成检测的原因与处理建议 */
 export function troubleOf(run: Run) {
@@ -153,7 +197,7 @@ export function rowsOf(sheet: Sheet): Row[] {
       index, question, item, cell, label, done,
       tone: sheet.project === 'dubias' && cell === 'ok' ? 'info' : CELL_TONES[cell],
       answer: item?.grade?.extracted || (cell === 'void' ? t('quality.noExtract') : '—'),
-      reply: item?.answer || (item?.error ? errorText(item.error) : ''),
+      reply: item?.answer || (item?.error ? errorText(item.error, item) : ''),
       time: done ? secondsOf(item) : '', note: noteOf(item),
       tokens: item?.outputTokens == null ? '' : t('quality.tokens', { n: item.outputTokens }),
     }

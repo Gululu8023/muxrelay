@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { Fingerprint, History } from '@lucide/vue'
 import type { Run } from '@/api/modules/quality'
 import { t } from '@/i18n'
 import PageHeader from '@/layout/PageHeader.vue'
+import { UButton } from '@/ui'
 import Bank from './Bank.vue'
 import { isActive } from './present'
 import Records from './Records.vue'
@@ -45,14 +47,17 @@ watch(() => route.query, () => { if (route.name === 'quality') void follow() }, 
 
 <template>
   <div class="page-fill">
-    <PageHeader :title="t('quality.title')" :description="t('quality.description')" />
-    <div class="qw"><Setup :bench="bench" @focus="focus" @records="openRecords" @bank="bank = true" /><Result :bench="bench" @recover="recover" /></div>
+    <PageHeader :title="t('quality.title')" :description="t('quality.description')"><template #actions>
+      <div class="qw__actions"><UButton @click="openRecords()"><template #icon><History :size="15" /></template>{{ t('quality.records') }}</UButton><UButton @click="bank = true"><template #icon><Fingerprint :size="15" /></template>{{ t('quality.bank') }}</UButton></div>
+    </template></PageHeader>
+    <div class="qw"><Setup :bench="bench" @records="openRecords" /><Result :bench="bench" @recover="recover" @focus="focus" /></div>
   </div>
   <Records :open="records" :focus="focused" @close="records = false" @reuse="reuse" />
   <Bank v-if="bank" @close="bank = false" @changed="bench.refreshCatalogs()" />
 </template>
 
 <style scoped>
+.qw__actions { display: flex; gap: 8px; }
 /* 两张卡片始终等高，视口过矮时由页面滚动，不压缩卡片内容 */
 .qw { flex: 1 0 auto; display: grid; grid-template: minmax(0, 1fr) / 360px minmax(0, 1fr); gap: var(--space-4); height: 0; min-height: 800px; }
 @media (max-width: 860px) { .qw { flex: none; grid-template: none / minmax(0, 1fr); height: auto; min-height: 0; } }
