@@ -152,6 +152,133 @@ fn labeled_page() -> String {
     )
 }
 
+fn responsive_page() -> String {
+    format!(
+        r#"<!doctype html><html lang="zh-CN"><head>
+<meta charset="UTF-8"><meta name="description" content="A static illustration">
+<style>
+@media(max-aspect-ratio:5/4){{.metrics{{display:grid;grid-template-columns:repeat(2,1fr)}}}}
+@MEDIA (width < 640px){{:where(dt,dd){{font-size:clamp(1em,2vw,2em)}}}}
+@supports(display:grid){{@container(width > 30em){{.panel{{color:oklch(70% .1 90)}}}}}}
+@KEYFRAMES tilt{{to{{transform:perspective(100px) rotateY(10deg)}}}}
+.panel{{animation:tilt 2s ease infinite;filter:hue-rotate(20deg)}}
+</style></head><body><main class="panel" data-scene="gate">
+{LABELED_SVG}<footer aria-live="polite" aria-atomic="true"><dl class="metrics"><div><dt>Height</dt><dd>2 m</dd></div></dl>
+<span role="progressbar" aria-valuemin="0" aria-valuenow="50" aria-valuemax="100">50%</span>
+<span aria-current="step">Step two</span>
+<table><colgroup><col span="2"></colgroup><tbody><tr><th scope="row">Time</th>
+<td><time datetime="12:00">Noon</time></td></tr></tbody></table></footer></main></body></html>"#
+    )
+}
+
+fn finished_artwork(answer: &str, rule: &str) -> Item {
+    let mut item = Item {
+        status: "completed".into(),
+        answer: answer.into(),
+        finish: Some("Stop".into()),
+        ..Default::default()
+    };
+    drawing::finish(&mut item, rule);
+    item
+}
+
+#[test]
+fn drawing_rebuilds_responsive_layout_and_svg_effects_without_a_presentation_catalog() {
+    let page = responsive_page();
+    let result = finished_artwork(&page, "html");
+    assert_eq!(result.answer, page);
+    let html = result.artwork.unwrap();
+    assert!(html.find("Content-Security-Policy").unwrap() < html.find("<style>").unwrap());
+    for part in [
+        "@media(max-aspect-ratio:5/4)",
+        "@MEDIA (width < 640px)",
+        "oklch(70% .1 90)",
+        "animateTransform",
+        "aria-live=\"polite\"",
+        "aria-atomic=\"true\"",
+        "aria-current=\"step\"",
+        "aria-valuenow=\"50\"",
+        "<dl class=\"metrics\">",
+        "<dt>Height</dt><dd>2 m</dd>",
+        "<col span=\"2\">",
+        "<th scope=\"row\">",
+        "data-scene=\"gate\"",
+    ] {
+        assert!(html.contains(part), "missing {part}");
+    }
+    let answer = r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<defs><filter id="grain"><feTurbulence baseFrequency=".04" numOctaves="3" result="noise"/>
+<feDisplacementMap in="SourceGraphic" in2="noise" scale="4"/>
+<feComponentTransfer><feFuncR type="linear" slope="1.2"/></feComponentTransfer></filter>
+<linearGradient id="light"><stop stop-color="red"/></linearGradient>
+<linearGradient id="glow" xlink:href="#light" gradientTransform="rotate(10)"/></defs>
+<g filter="url(#grain)" focusable="false" aria-busy="false"><circle r="5" fill="URL('#glow')">
+<set attributeName="opacity" to=".9" dur="1s"/></circle>
+<text xml:space="preserve" word-spacing="4">A B</text></g></svg>"##;
+    let svg = finished_artwork(answer, "svg").artwork.unwrap();
+    assert!(svg.contains("feTurbulence"));
+    assert!(svg.contains("feFuncR"));
+    assert!(svg.contains("href=\"#light\""));
+    assert!(svg.contains("xml:space=\"preserve\""));
+    assert!(svg.contains("focusable=\"false\""));
+    assert!(svg.contains("aria-busy=\"false\""));
+    assert!(svg.contains("attributeName=\"opacity\""));
+}
+
+#[test]
+fn drawing_rejects_active_content_and_external_or_dynamic_resources_in_both_formats() {
+    for css in [
+        "@ImPoRt 'https://example.org/style';",
+        "@font-face {font-family:test;src:local(test)}",
+        ".a{background:-webkit-image-set('https://example.org/x' 1x)}",
+        ".a{background:image('https://example.org/x')}",
+        ".a{background:src(var(--target))}",
+        ".a{fill:URL(var(--paint))}",
+        ".a{filter:UrL(//example.org/x)}",
+        r".a{background:u\72l(https://example.org/x)}",
+        ".a{behavior:expression(example)}",
+    ] {
+        let html = format!("<html><head><style>{css}</style></head><body><p>x</p></body></html>");
+        let svg = format!("<svg><style>{css}</style><circle r='1'/></svg>");
+        assert_eq!(
+            finished_artwork(&html, "html").status,
+            "invalid_html",
+            "{css}"
+        );
+        assert_eq!(finished_artwork(&svg, "svg").status, "invalid_svg", "{css}");
+    }
+    for tag in [
+        "<script>bad()</script>",
+        "<img src='https://example.org/x'>",
+        "<object data='x'></object>",
+        "<form><input></form>",
+        "<iframe srcdoc='x'></iframe>",
+        "<dl onanimationstart='bad()'></dl>",
+        "<span aria-controls='https://example.org/widget'>Status</span>",
+        "<table background='https://example.org/x'></table>",
+        "<meta http-equiv='refresh' content='0;url=https://example.org'>",
+    ] {
+        let page = labeled_page().replace("</body>", &format!("{tag}</body>"));
+        assert_eq!(
+            finished_artwork(&page, "html").status,
+            "invalid_html",
+            "{tag}"
+        );
+    }
+    for tag in [
+        "<filter><feImage href='#anything'/></filter>",
+        "<g xml:base='https://example.org/'/>",
+        "<g xmlns='urn:other'/>",
+        "<feTurbulence onload='bad()'/>",
+        "<set attributeName='href' to='https://example.org/x'/>",
+        "<animate attributeName='style' to='color:red'/>",
+        "<animate attributeName='fill' values='red;url(//example.org/x)'/>",
+    ] {
+        let svg = format!("<svg><circle r='1'>{tag}</circle></svg>");
+        assert_eq!(finished_artwork(&svg, "svg").status, "invalid_svg", "{tag}");
+    }
+}
+
 #[test]
 fn drawing_static_labels_preserve_animation_and_page_policy() {
     let finish = |answer: String, rule| {
@@ -218,7 +345,11 @@ fn drawing_revalidates_only_complete_invalid_documents_without_rewriting_evidenc
             ..Default::default()
         }],
     };
-    for (format, answer) in [("html", labeled_page()), ("svg", LABELED_SVG.into())] {
+    for (format, answer) in [
+        ("html", labeled_page()),
+        ("html", responsive_page()),
+        ("svg", LABELED_SVG.into()),
+    ] {
         let mut task = original.clone();
         task.items[0].status = format!("invalid_{format}");
         task.items[0].answer = answer;

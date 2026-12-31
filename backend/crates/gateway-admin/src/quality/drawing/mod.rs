@@ -190,92 +190,166 @@ fn css(value: &str) -> Option<Cow<'_, str>> {
     safe_style(&value).then_some(value)
 }
 
-// CSS 只允许绘图和动画常用函数。先消耗完整的文档内引用，再检查函数名，拒绝通过转义、
-// @import、image-set 或外部字体间接访问网络。检查针对解析器解码后的值。
+// 版式、颜色、动画及条件查询不依赖函数清单。单独拦截会取资源或执行代码的语法。
+// 先消耗完整的文档内引用，再检查剩余的 URL。CSS 只认 ASCII 空白，不能把相对路径
+// 前的不换行空格当作分隔符。CSS 转义可隐藏关键字，未经解析不能直接放行。
 fn safe_style(value: &str) -> bool {
-    // CSS 只把 ASCII 空白当分隔符。其余空格可能成为片段前的相对路径。
     static LOCAL: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r##"(?i-u)url\(\s*(?:#[a-z0-9_.:-]+|'#[a-z0-9_.:-]+'|"#[a-z0-9_.:-]+")\s*\)"##)
-            .unwrap()
-    });
-    static FUNCTION: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"([a-zA-Z_][-a-zA-Z0-9_]*)\s*\(").unwrap());
-    if value.contains(['\\', '<', '\0']) || value.contains("/*") || value.contains("*/") {
-        return false;
-    }
-    let value = LOCAL.replace_all(value, "none");
-    if value.split('@').skip(1).any(|s| {
-        !["keyframes", "-webkit-keyframes", "media"]
-            .iter()
-            .any(|prefix| {
-                s.strip_prefix(prefix)
-                    .is_some_and(|text| text.starts_with(char::is_whitespace))
-            })
-    }) {
-        return false;
-    }
-    FUNCTION.captures_iter(&value).all(|m| {
-        matches!(
-            m[1].to_ascii_lowercase().as_str(),
-            "rgb"
-                | "rgba"
-                | "hsl"
-                | "hsla"
-                | "var"
-                | "linear-gradient"
-                | "radial-gradient"
-                | "conic-gradient"
-                | "repeating-linear-gradient"
-                | "repeating-radial-gradient"
-                | "repeating-conic-gradient"
-                | "circle"
-                | "ellipse"
-                | "polygon"
-                | "inset"
-                | "media"
-                | "and"
-                | "not"
-                | "rotate"
-                | "rotatex"
-                | "rotatey"
-                | "rotate3d"
-                | "rotatez"
-                | "translate"
-                | "translate3d"
-                | "translatez"
-                | "translatex"
-                | "translatey"
-                | "scale"
-                | "scale3d"
-                | "scalex"
-                | "scaley"
-                | "skew"
-                | "skewx"
-                | "skewy"
-                | "matrix"
-                | "cubic-bezier"
-                | "steps"
-                | "calc"
-                | "min"
-                | "max"
-                | "clamp"
-                | "repeat"
-                | "minmax"
-                | "fit-content"
-                | "nth-child"
-                | "nth-of-type"
-                | "blur"
-                | "drop-shadow"
-                | "brightness"
-                | "saturate"
-                | "contrast"
-                | "opacity"
-                | "path"
-                | "linear"
+        Regex::new(
+            r##"(?i-u)url\([ \t\r\n\f]*(?:#[a-z0-9_.:-]+|'#[a-z0-9_.:-]+'|"#[a-z0-9_.:-]+")[ \t\r\n\f]*\)"##,
         )
-    })
+        .unwrap()
+    });
+    static ACTIVE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?i)@\s*(?:import|font-face|namespace|charset|(?:-moz-)?document|color-profile)\b",
+            r"|(?:url|src|image|image-set|cross-fade|paint|expression|url-prefix)\s*\(",
+            r"|attr\s*\([^)]*\burl\b",
+            r"|(?:-moz-binding|behavior)\s*:",
+            r"|</style|<!--",
+        ))
+        .unwrap()
+    });
+    !value.contains(['\\', '\0'])
+        && !value.contains("/*")
+        && !value.contains("*/")
+        && !ACTIVE.is_match(&LOCAL.replace_all(value, "none"))
 }
 
+// HTML 和 SVG 只保留静态展示内容。下载后的文件可能脱离沙箱单独打开，
+// 不能只依靠管理端 iframe 或页面 CSP 阻止脚本、外部资源和嵌入文档。
+fn passive_tag(name: &str) -> bool {
+    !matches!(
+        name.to_ascii_lowercase().as_str(),
+        "script"
+            | "noscript"
+            | "template"
+            | "plaintext"
+            | "xmp"
+            | "handler"
+            | "listener"
+            | "iframe"
+            | "frame"
+            | "frameset"
+            | "noframes"
+            | "fencedframe"
+            | "portal"
+            | "object"
+            | "embed"
+            | "noembed"
+            | "applet"
+            | "foreignobject"
+            | "base"
+            | "link"
+            | "a"
+            | "area"
+            | "map"
+            | "img"
+            | "image"
+            | "feimage"
+            | "picture"
+            | "audio"
+            | "video"
+            | "source"
+            | "track"
+            | "font-face-uri"
+            | "form"
+            | "button"
+            | "input"
+            | "select"
+            | "textarea"
+            | "discard"
+    )
+}
+
+fn passive_attr(name: &str, value: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    if name.starts_with("on") || name.contains(':') {
+        return false;
+    }
+    // ARIA 的引用型属性须指向文档内 ID，状态和文本属性只作静态展示。
+    if let Some(aria) = name.strip_prefix("aria-") {
+        return match aria {
+            "labelledby" | "describedby" | "controls" | "owns" | "flowto" | "details"
+            | "errormessage" | "activedescendant" => local_ids(value),
+            "atomic"
+            | "autocomplete"
+            | "braillelabel"
+            | "brailleroledescription"
+            | "busy"
+            | "checked"
+            | "colcount"
+            | "colindex"
+            | "colindextext"
+            | "colspan"
+            | "current"
+            | "description"
+            | "disabled"
+            | "dropeffect"
+            | "expanded"
+            | "grabbed"
+            | "haspopup"
+            | "hidden"
+            | "invalid"
+            | "keyshortcuts"
+            | "label"
+            | "level"
+            | "live"
+            | "modal"
+            | "multiline"
+            | "multiselectable"
+            | "orientation"
+            | "placeholder"
+            | "posinset"
+            | "pressed"
+            | "readonly"
+            | "relevant"
+            | "required"
+            | "roledescription"
+            | "rowcount"
+            | "rowindex"
+            | "rowindextext"
+            | "rowspan"
+            | "selected"
+            | "setsize"
+            | "sort"
+            | "valuemax"
+            | "valuemin"
+            | "valuenow"
+            | "valuetext" => true,
+            _ => false,
+        };
+    }
+    !matches!(
+        name.as_str(),
+        "href"
+            | "src"
+            | "srcset"
+            | "srcdoc"
+            | "poster"
+            | "background"
+            | "action"
+            | "formaction"
+            | "ping"
+            | "manifest"
+            | "archive"
+            | "codebase"
+            | "cite"
+            | "longdesc"
+            | "profile"
+            | "attributionsrc"
+            | "imagesrcset"
+            | "http-equiv"
+            | "xmlns"
+            | "is"
+            | "contenteditable"
+            | "autofocus"
+            | "accesskey"
+    )
+}
+
+// SMIL 可以在校验后改写其他属性。只允许给明确的绘图属性赋值，
+// 不让动画把静态的文档内引用改成链接、样式、事件或另一个动画目标。
 fn animation_target(name: &str) -> bool {
     matches!(
         name,
@@ -310,111 +384,28 @@ fn animation_target(name: &str) -> bool {
             | "font-size"
             | "viewBox"
             | "gradientTransform"
+            | "patternTransform"
+            | "fx"
+            | "fy"
+            | "fr"
+            | "dx"
+            | "dy"
+            | "stdDeviation"
+            | "baseFrequency"
+            | "flood-color"
+            | "flood-opacity"
+            | "startOffset"
     )
-}
-
-fn allowed_attr(name: &str, value: &str) -> bool {
-    animation_target(name)
-        || (matches!(name, "aria-labelledby" | "aria-describedby") && local_ids(value))
-        || matches!(
-            name,
-            "id" | "class"
-                | "version"
-                | "style"
-                | "role"
-                | "aria-label"
-                | "aria-hidden"
-                | "preserveAspectRatio"
-                | "dx"
-                | "dy"
-                | "fx"
-                | "fy"
-                | "fr"
-                | "refX"
-                | "refY"
-                | "orient"
-                | "pathLength"
-                | "rotate"
-                | "fill-rule"
-                | "stroke-linecap"
-                | "stroke-linejoin"
-                | "stroke-miterlimit"
-                | "paint-order"
-                | "vector-effect"
-                | "display"
-                | "transform-origin"
-                | "transform-box"
-                | "shape-rendering"
-                | "color-interpolation"
-                | "color-interpolation-filters"
-                | "filter"
-                | "mask"
-                | "clip-path"
-                | "clip-rule"
-                | "clipPathUnits"
-                | "maskUnits"
-                | "maskContentUnits"
-                | "gradientUnits"
-                | "spreadMethod"
-                | "patternUnits"
-                | "patternContentUnits"
-                | "patternTransform"
-                | "markerUnits"
-                | "markerWidth"
-                | "markerHeight"
-                | "marker-start"
-                | "marker-mid"
-                | "marker-end"
-                | "text-anchor"
-                | "font-family"
-                | "font-weight"
-                | "font-style"
-                | "letter-spacing"
-                | "dominant-baseline"
-                | "alignment-baseline"
-                | "textLength"
-                | "lengthAdjust"
-                | "startOffset"
-                | "filterUnits"
-                | "primitiveUnits"
-                | "in"
-                | "in2"
-                | "result"
-                | "stdDeviation"
-                | "flood-color"
-                | "flood-opacity"
-                | "operator"
-                | "mode"
-                | "type"
-                | "attributeName"
-                | "attributeType"
-                | "from"
-                | "to"
-                | "by"
-                | "values"
-                | "dur"
-                | "begin"
-                | "end"
-                | "repeatCount"
-                | "repeatDur"
-                | "additive"
-                | "accumulate"
-                | "restart"
-                | "keyTimes"
-                | "keySplines"
-                | "keyPoints"
-                | "calcMode"
-                | "path"
-                | "min"
-                | "max"
-                | "overflow"
-        )
 }
 
 fn write_node(node: Node<'_, '_>, depth: usize, out: &mut String) -> Option<bool> {
     let tag = node.tag_name();
     let name = tag.name();
-    if depth > MAX_DEPTH || out.len() > MAX_BYTES || tag.namespace().is_some_and(|ns| ns != SVG) {
+    if depth > MAX_DEPTH
+        || out.len() > MAX_BYTES
+        || tag.namespace().is_some_and(|ns| ns != SVG)
+        || !passive_tag(name)
+    {
         return None;
     }
     // 排除空图元和仅含定义的文档。这里只检查必要结构，不评价作品是否符合题意。
@@ -427,18 +418,14 @@ fn write_node(node: Node<'_, '_>, depth: usize, out: &mut String) -> Option<bool
         "polygon" | "polyline" => has("points"),
         "rect" => has("width") && has("height"),
         "use" => true,
-        "animate" | "animateTransform" => {
+        "animate" | "animateTransform" | "animateColor" | "set" => {
             if !animation_target(node.attribute("attributeName")?) {
                 return None;
             }
             false
         }
-        "svg" | "g" | "title" | "desc" | "defs" | "symbol" | "text" | "tspan" | "textPath"
-        | "style" | "linearGradient" | "radialGradient" | "stop" | "clipPath" | "mask"
-        | "marker" | "pattern" | "filter" | "feGaussianBlur" | "feDropShadow" | "feOffset"
-        | "feFlood" | "feMerge" | "feMergeNode" | "feBlend" | "feColorMatrix" | "feComposite"
-        | "animateMotion" | "mpath" => false,
-        _ => return None,
+        // 滤镜、渐变等展示元素本身不算可见图元，仍逐一校验属性和所有子节点。
+        _ => false,
     };
     out.push('<');
     out.push_str(name);
@@ -449,6 +436,8 @@ fn write_node(node: Node<'_, '_>, depth: usize, out: &mut String) -> Option<bool
     for attr in node.attributes() {
         let key = attr.name();
         let value = attr.value();
+        let xml_attr = attr.namespace() == Some("http://www.w3.org/XML/1998/namespace")
+            && matches!(key, "space" | "lang");
         if key == "href" {
             if linked
                 || attr.namespace().is_some_and(|ns| ns != XLINK)
@@ -463,20 +452,25 @@ fn write_node(node: Node<'_, '_>, depth: usize, out: &mut String) -> Option<bool
                         | "animate"
                         | "animateTransform"
                         | "animateMotion"
+                        | "animateColor"
+                        | "set"
                 )
                 || !fragment(value)
             {
                 return None;
             }
             linked = true;
-        } else if attr.namespace().is_some()
-            || !allowed_attr(key, value)
-            || (key == "attributeName" && !animation_target(value))
+        } else if (attr.namespace().is_some() && !xml_attr)
+            || !passive_attr(key, value)
+            || (key.eq_ignore_ascii_case("attributeName") && !animation_target(value))
             || (key != "style" && value.contains(['(', '\\', '@']) && !safe_style(value))
         {
             return None;
         }
         out.push(' ');
+        if xml_attr {
+            out.push_str("xml:");
+        }
         out.push_str(key);
         out.push_str("=\"");
         if key == "style" {

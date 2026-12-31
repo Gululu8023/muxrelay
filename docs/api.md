@@ -1507,7 +1507,8 @@ IQBench 版本为 `iq-dec7c5b/v3`。Q6 和 Q8 分别给出完整糖果题，Q3 �
 同批账号各答一题，提交时 `parallel` 必须为 1。提示词随摘要的 `prompt` 返回，可用 `search` 搜索。`latest=true` 进一步按平台、实际映射目标和完整提示词区分。
 回答的可见原文取 `items[0].answer`，仅作文本展示。仅正常结束（`status=completed` 且 `finish=Stop`）、格式符合题目且通过安全校验的作品才有 `items[0].artwork`、`items[0].artworkFormat` 和 `drawn` 结论，可用 `verdict=drawn` 筛选。
 `artwork` 为重建的完整文档。`artworkFormat=html` 时使用无权限沙箱预览并下载为 `.html`（`text/html;charset=utf-8`），`svg` 时使用图片预览并下载为 `.svg`（`image/svg+xml`）。
-HTML 和 SVG 的 `aria-labelledby`、`aria-describedby` 仅接受静态的文档内 ID 列表。脚本、外部引用和事件处理器仍禁止使用。
+普通 HTML 布局、CSS 媒体查询及动画、SVG 滤镜与渐变无需逐项登记。系统解析完整文档并重建预览，拒绝脚本、事件处理器、表单、嵌入文档和外部资源。HTML 重建时写入限制外部访问的内容安全策略。
+HTML 和 SVG 的 `aria-labelledby`、`aria-describedby` 仅接受静态的文档内 ID 列表。SVG 引用和 CSS 的 `url()` 只允许静态的页内片段，SMIL 动画只能改写受支持的绘图属性，不能改写链接或事件。
 格式或安全校验未通过标记为 `invalid_html`、`invalid_svg`，无法识别文档为 `invalid_artwork`，与指定格式不符为 `wrong_format`。截断为 `truncated`，生成失败保留对应错误。绘图的 `outcome` 和 `grade` 都为 null，不建立基线或自动评分。
 指定 `runId` 读取详情时，服务端可为已完成且结论为 `unknown` 的绘图重新生成预览。仅对原状态为 `invalid_html` 或 `invalid_svg`、正常结束（`finish=Stop`）且完整无错误的回答，按当时冻结的 `rule` 和当前安全规则重新校验。通过后在 `items[0].revalidatedArtwork` 返回 `format` 和重建的 `content`，预览与下载沿用上述安全边界。此操作不请求模型，不写回记录，不改变原有状态、结论或筛选结果。
 

@@ -1,5 +1,5 @@
-//! 解析完整页面，按白名单重建布局。从不将 HTML5 解析器修复的残缺页面直接交给浏览器。
-use super::{MAX_BYTES, MAX_DEPTH, MAX_NODES, SVG, css, escape, local_ids, svg};
+//! 解析完整页面，排除主动内容后重建布局。从不将 HTML5 解析器修复的残缺页面直接交给浏览器。
+use super::{MAX_BYTES, MAX_DEPTH, MAX_NODES, SVG, css, escape, passive_attr, passive_tag, svg};
 use regex::Regex;
 use scraper::{ElementRef, Html, Node};
 use std::sync::LazyLock;
@@ -75,48 +75,41 @@ impl Page {
             self.svg = true;
             return Some(());
         }
-        if el.name.ns.as_str() != HTML {
+        if el.name.ns.as_str() != HTML || !passive_tag(tag) {
             return None;
         }
         match tag {
             "html" | "head" | "body" | "title" | "style" => {}
             "meta" => return self.metadata(node),
-            "main" | "section" | "article" | "aside" | "header" | "footer" | "figure"
-            | "figcaption" | "div" | "span" | "p" | "b" | "i" | "u" | "em" | "strong" | "small"
-            | "sub" | "sup" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "ol" | "ul" | "li"
-            | "pre" | "code" | "hr" | "br" => self.layout = true,
-            _ => return None,
+            _ => self.layout = true,
         }
         self.out.push('<');
         self.out.push_str(tag);
         for (name, value) in el.attrs() {
+            if tag == "html" && name == "xmlns" && value == HTML {
+                continue;
+            }
+            if !passive_attr(name, value) {
+                return None;
+            }
             self.out.push(' ');
             self.out.push_str(name);
             self.out.push_str("=\"");
             match name {
-                "lang" | "dir" | "class" | "id" | "title" | "role" | "aria-label"
-                | "aria-hidden" => {
-                    escape(value, &mut self.out);
-                }
-                "aria-labelledby" | "aria-describedby" if local_ids(value) => {
-                    escape(value, &mut self.out);
-                }
-                "type" if tag == "style" && value.eq_ignore_ascii_case("text/css") => {
-                    self.out.push_str("text/css");
-                }
+                "type" if tag == "style" && !value.eq_ignore_ascii_case("text/css") => return None,
                 "style" => {
                     let style = css(value)?;
                     self.styled |= !style.trim().is_empty();
                     self.layout |= tag == "body" && !style.trim().is_empty();
                     escape(&style, &mut self.out);
                 }
-                _ => return None,
+                _ => escape(value, &mut self.out),
             }
             self.out.push('"');
         }
         self.out.push('>');
         match tag {
-            "br" | "hr" => return Some(()),
+            "br" | "hr" | "wbr" | "col" => return Some(()),
             "head" => self.out.push_str(POLICY),
             _ => {}
         }
@@ -124,7 +117,8 @@ impl Page {
             match child.value() {
                 Node::Comment(_) => {}
                 Node::Text(text) if tag == "style" => {
-                    // style 是 HTML 原始文本元素，实体不会被解码。css 已拒绝任何 '<'。
+                    // style 是原始文本元素，实体不会被解码。保留媒体查询中的比较符，
+                    // css 会拒绝可提前结束 style 的标记。
                     let style = css(text)?;
                     self.styled |= !style.trim().is_empty();
                     self.out.push_str(&style);
@@ -146,14 +140,23 @@ impl Page {
     // 不接受模型指定的 http-equiv、跳转或编码覆盖。编码由固定页头提供。
     fn metadata(&mut self, node: ElementRef<'_>) -> Option<()> {
         let count = node.value().attrs().count();
-        if count == 1 && node.attr("charset")?.eq_ignore_ascii_case("utf-8") {
+        if count == 1
+            && node
+                .attr("charset")
+                .is_some_and(|v| v.eq_ignore_ascii_case("utf-8"))
+        {
             return Some(());
         }
-        if count != 2 || !node.attr("name")?.eq_ignore_ascii_case("viewport") {
+        if count != 2 {
             return None;
         }
+        // 其他普通 name/content 元数据不影响绘图，也不需要带入下载文件。
+        let content = node.attr("content")?;
+        if !node.attr("name")?.eq_ignore_ascii_case("viewport") {
+            return Some(());
+        }
         self.out.push_str("<meta name=\"viewport\" content=\"");
-        escape(node.attr("content")?, &mut self.out);
+        escape(content, &mut self.out);
         self.out.push_str("\">");
         Some(())
     }
