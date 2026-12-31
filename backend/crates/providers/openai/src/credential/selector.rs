@@ -560,8 +560,11 @@ impl CodexCredentialSelector {
             .account_selection_policy()
             .openai_guardian_reserved_concurrency();
         let prioritized = request.guardian && reserve > 0;
-        let reserved_concurrency = if prioritized { reserve } else { 0 };
-        let concurrency_pool = if prioritized {
+        let quality_check = request.attempt.quality_check_concurrency();
+        let reserved_concurrency = quality_check.unwrap_or(if prioritized { reserve } else { 0 });
+        let concurrency_pool = if quality_check.is_some() {
+            ProviderConcurrencyPool::Diagnostic
+        } else if prioritized {
             ProviderConcurrencyPool::Reserved
         } else {
             ProviderConcurrencyPool::Shared

@@ -23,7 +23,7 @@ async function copy() {
 </template>
 
 <style scoped>
-.ct { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0; padding: 0; border: 0; background: none; color: var(--text); font-size: inherit; text-align: left; cursor: copy; }
+.ct { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0; padding: 0; border: 0; background: none; color: var(--text); font-size: inherit; text-align: left; cursor: pointer; }
 .ct__text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ct__icon { flex: none; }
 .ct__icon { color: var(--text-3); opacity: 0; transition: opacity var(--dur-fast) var(--ease); }

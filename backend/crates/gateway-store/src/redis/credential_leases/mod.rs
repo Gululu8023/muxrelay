@@ -137,6 +137,7 @@ pub enum CredentialLeaseScope {
     Provider,
     ProviderAccount,
     ProviderAccountReserved,
+    ProviderAccountDiagnostic,
     OAuthRefreshCapacity,
     OAuthRefresh,
     ProviderTask,
@@ -148,6 +149,7 @@ impl CredentialLeaseScope {
             Self::Provider => "provider",
             Self::ProviderAccount => "account",
             Self::ProviderAccountReserved => "account-reserved",
+            Self::ProviderAccountDiagnostic => "account-diagnostic",
             Self::OAuthRefreshCapacity => "refresh-capacity",
             Self::OAuthRefresh => "refresh",
             Self::ProviderTask => "task",
@@ -158,6 +160,7 @@ impl CredentialLeaseScope {
         match pool {
             ProviderConcurrencyPool::Shared => Self::ProviderAccount,
             ProviderConcurrencyPool::Reserved => Self::ProviderAccountReserved,
+            ProviderConcurrencyPool::Diagnostic => Self::ProviderAccountDiagnostic,
         }
     }
 }
@@ -477,7 +480,7 @@ impl RedisCredentialLeaseRepository {
         let fingerprint = resource_fingerprint("credential lease", &request.resource_id)?;
         let tag = format!("{{{fingerprint}}}");
         let prefix = format!("{}:lease:{}:{tag}", self.namespace, request.scope.as_str());
-        // 两个容量池独立计数，最近调度时间按账号共享，用于选号排序
+        // 业务常规池与预留池共享选号信号。诊断池独立，不能把检测误作最近一次业务调度。
         let signal_prefix = if request.scope == CredentialLeaseScope::ProviderAccountReserved {
             format!("{}:lease:account:{tag}", self.namespace)
         } else {

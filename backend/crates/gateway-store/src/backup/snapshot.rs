@@ -9,6 +9,9 @@ use super::pg_dump::{pg_dump_failed, write_failed};
 
 /// 只排除表数据，保留完整 schema 及迁移历史；费用窗口独立于逐请求去重记录保留
 const EXCLUDED_DATA: &[&str] = &[
+    "quality_check_items",
+    "quality_check_runs",
+    "quality_check_tasks",
     "model_requests",
     "model_request_leases",
     "ops_events",

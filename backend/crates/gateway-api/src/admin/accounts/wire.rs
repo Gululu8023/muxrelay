@@ -371,6 +371,7 @@ pub struct AccountRecentUsageView {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountCapabilitiesView {
+    pub quality_check: bool,
     pub quota_limits_supported: bool,
     pub quota_credits: bool,
     pub quota: bool,
@@ -389,6 +390,7 @@ impl From<gateway_admin::model::accounts::ProviderAccountCapabilities> for Accou
     fn from(value: gateway_admin::model::accounts::ProviderAccountCapabilities) -> Self {
         Self {
             quota: value.quota,
+            quality_check: value.quality_check,
             quota_refresh: value.quota_refresh,
             basic_profile: value.basic_profile,
             quota_forecast: value.quota_forecast,

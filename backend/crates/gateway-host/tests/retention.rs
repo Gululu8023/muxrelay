@@ -66,7 +66,7 @@ fn context(cancellation: CancellationToken) -> WorkerCycleContext {
 fn budget() -> RetentionCycleBudget {
     RetentionCycleBudget {
         batch_rows: NonZeroU32::new(2).unwrap(),
-        max_batches: NonZeroU32::new(4).unwrap(),
+        max_batches: NonZeroU32::new(5).unwrap(),
         max_duration: Duration::from_secs(1),
         batch_pause: Duration::ZERO,
     }
@@ -88,6 +88,7 @@ async fn full_tables_rotate_until_batch_budget_is_exhausted() {
             RetentionTarget::ModelRequests,
             RetentionTarget::OpsEvents,
             RetentionTarget::AdminAuditEvents,
+            RetentionTarget::QualityChecks,
             RetentionTarget::ModelRequests
         ]
     );
@@ -100,7 +101,7 @@ async fn empty_tables_are_not_revisited_and_errors_stop_the_cycle() {
         .run_cycle(context(CancellationToken::new()))
         .await
         .unwrap();
-    assert_eq!(store.calls.lock().unwrap().len(), 3);
+    assert_eq!(store.calls.lock().unwrap().len(), 4);
     let store = Arc::new(Store {
         fail: true,
         ..Store::default()

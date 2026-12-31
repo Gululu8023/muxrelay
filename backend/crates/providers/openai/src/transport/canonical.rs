@@ -681,6 +681,8 @@ impl CodexCanonicalDecoder {
         }
         let response = response_object(value).ok_or_else(protocol_error_marker)?;
         let response_id = required_string(response, "id")?;
+        self.trace
+            .quality_model(response.get("model").and_then(Value::as_str));
         let model = response
             .get("model")
             .and_then(Value::as_str)
@@ -1118,6 +1120,29 @@ impl CodexCanonicalDecoder {
         } else {
             FinishReason::Stop
         };
+        if self.trace.is_quality_check() {
+            self.trace
+                .quality_model(response.get("model").and_then(Value::as_str));
+            let reason = if self.refusal_seen {
+                FinishReason::ContentFilter
+            } else if event_type == "response.incomplete" || response["status"] == "incomplete" {
+                finish_reason
+            } else if response.get("status").is_some_and(|s| s != "completed") {
+                FinishReason::Other
+            } else if response["output"].as_array().is_some_and(|items| {
+                items.iter().any(|i| {
+                    matches!(
+                        i["type"].as_str(),
+                        Some("function_call" | "custom_tool_call")
+                    )
+                })
+            }) {
+                FinishReason::ToolCall
+            } else {
+                finish_reason
+            };
+            self.trace.quality_finish(Some(reason));
+        }
         output.push(GatewayEvent::Completed(
             ResponseMeta::new(response_id, model).with_finish_reason(finish_reason),
         ));

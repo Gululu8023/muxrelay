@@ -958,7 +958,8 @@ impl ProviderLeasePort for TestLeaseCoordinator {
         Box::pin(async move {
             let overrides = match pool {
                 gateway_core::provider_ports::ProviderConcurrencyPool::Shared => &self.signals,
-                gateway_core::provider_ports::ProviderConcurrencyPool::Reserved => {
+                gateway_core::provider_ports::ProviderConcurrencyPool::Reserved
+                | gateway_core::provider_ports::ProviderConcurrencyPool::Diagnostic => {
                     &self.reserved_signals
                 }
             }

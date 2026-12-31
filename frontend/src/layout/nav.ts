@@ -1,4 +1,4 @@
-import { ChartColumn, DatabaseBackup, EyeOff, Globe, KeyRound, Layers, LayoutDashboard, ScrollText, Settings, ShieldCheck, Tags, Users } from '@lucide/vue'
+import { ChartColumn, DatabaseBackup, EyeOff, Fingerprint, Globe, KeyRound, Layers, LayoutDashboard, ScrollText, Settings, ShieldCheck, Tags, Users } from '@lucide/vue'
 
 /**
  * 导航按任务分组。菜单用用户熟悉的业务说法（如「账号管理」），长度尽量一致便于扫读，但不为凑字数牺牲含义；
@@ -19,6 +19,7 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       { name: 'dashboard', label: 'console.nav.dashboard', to: '/', icon: LayoutDashboard },
       { name: 'requests', label: 'console.nav.requests', to: '/requests', icon: ChartColumn },
+      { name: 'quality', label: 'quality.title', to: '/quality-checks', icon: Fingerprint },
     ],
   },
   {

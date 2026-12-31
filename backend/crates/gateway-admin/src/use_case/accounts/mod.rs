@@ -1439,7 +1439,12 @@ impl AccountsService for DefaultAccountsService {
                 "自动重置结果待确认，请稍后刷新",
             ));
         }
-        self.consume_reset_credit_upstream(context, command).await
+        let account_id = command.account_id.clone();
+        let result = self.consume_reset_credit_upstream(context, command).await?;
+        if matches!(result.code.as_str(), "reset" | "already_redeemed") {
+            self.refresh_quota_after_reset(&account_id).await;
+        }
+        Ok(result)
     }
 
     async fn models(

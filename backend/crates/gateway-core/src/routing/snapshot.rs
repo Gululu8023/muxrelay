@@ -942,6 +942,38 @@ impl RuntimeSnapshot {
             && self.contains_public_model_for_provider(public_model, provider)
     }
 
+    /// 诊断不得借其他账号的模型目录扩大当前账号权限。未发布的模型不可由手写请求直接指定。
+    #[must_use]
+    pub fn allows_quality_model(
+        &self,
+        public_model: &PublicModelId,
+        provider: &ProviderKind,
+        account: &ProviderAccountId,
+    ) -> bool {
+        let scope = self.all_account_scope();
+        let upstream = self.mapped_model(provider, public_model.as_str());
+        scope.account_provider(account) == Some(provider)
+            && self.allows_public_model_for_account(public_model, &scope, account)
+            && self.can_generate_quality(public_model, provider)
+            && self
+                .model_catalog_accounts
+                .get(provider)
+                .and_then(|models| models.get(&upstream))
+                .is_none_or(|accounts| accounts.contains(account))
+    }
+
+    #[must_use]
+    pub fn can_generate_quality(&self, model: &PublicModelId, provider: &ProviderKind) -> bool {
+        let upstream = self.mapped_model(provider, model.as_str());
+        let Ok(id) = UpstreamModelId::new(upstream) else {
+            return false;
+        };
+        self.provider_models
+            .get(provider)
+            .and_then(|models| models.get(&id))
+            .is_some_and(|caps| caps.operations.contains(&OperationKind::Generate))
+    }
+
     fn is_known_upstream_model(&self, upstream_model: &UpstreamModelId) -> bool {
         self.provider_models
             .values()

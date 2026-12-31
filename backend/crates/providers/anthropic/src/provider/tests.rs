@@ -761,3 +761,18 @@ fn local_protocol_and_service_failures_never_penalize_an_account() {
         );
     }
 }
+#[test]
+fn quality_only_scores_normal_turns() {
+    use gateway_core::event::FinishReason;
+    assert_eq!(
+        super::quality_stop(Some("max_tokens")),
+        Some(FinishReason::Length)
+    );
+    assert_eq!(
+        super::quality_stop(Some("end_turn")),
+        Some(FinishReason::Stop)
+    );
+    for reason in [None, Some("refusal"), Some("tool_use"), Some("pause_turn")] {
+        assert_ne!(super::quality_stop(reason), Some(FinishReason::Stop));
+    }
+}

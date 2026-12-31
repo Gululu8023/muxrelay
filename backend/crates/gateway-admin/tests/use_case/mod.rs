@@ -255,6 +255,7 @@ impl AdminHarness {
                 Arc::new(UnavailableStore),
             ),
             gateway_admin::AdminRuntimePorts {
+                quality: None,
                 published_snapshot: gateway_core::runtime::RuntimeSnapshotHandle::new(
                     gateway_core::routing::RuntimeSnapshot::new(
                         gateway_core::routing::ConfigRevision::new(1).unwrap(),

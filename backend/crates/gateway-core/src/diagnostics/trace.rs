@@ -12,8 +12,11 @@ use serde_json::{Value, json};
 
 use crate::error::ProviderError;
 
+#[cfg(test)]
+mod tests;
+
 use super::capture::{bounded, diagnostic_event_json, diagnostic_event_type, secret_key};
-use super::{body_fingerprint, diagnostic_headers};
+use super::{ProbeEvent, QualityCapture, body_fingerprint, diagnostic_headers};
 
 /// 完整诊断快照的编码上限，生产者与持久化适配器共用
 pub const MAX_TRACE_SNAPSHOT_BYTES: usize = 128 * 1024;
@@ -247,6 +250,8 @@ const MAX_EVIDENCE_BUFFER_BYTES: usize = MAX_TRACE_SNAPSHOT_BYTES / 2;
 /// 显式传给异步任务的关联上下文；默认值禁用捕获，避免全局请求映射
 #[derive(Clone, Default)]
 pub struct TraceContext {
+    /// 独立于常规诊断时间线，仅质量检测会提供题目白名单和下游观察者。
+    pub(crate) quality: Option<Arc<QualityCapture>>,
     state: Option<Arc<Mutex<TraceState>>>,
     attempt_index: u32,
     exchange_id: Option<u64>,
@@ -299,6 +304,31 @@ struct TraceEvent {
 }
 
 impl TraceContext {
+    #[must_use]
+    pub fn is_quality_check(&self) -> bool {
+        self.quality.is_some()
+    }
+
+    /// 仅诊断分支读取上游明示字段，禁止用计费或协议兼容层的回填值代替观测。
+    pub fn quality_model(&self, model: Option<&str>) {
+        if let Some(capture) = &self.quality
+            && let Some(model) = model
+                .filter(|m| !m.is_empty() && m.len() <= 256 && !m.chars().any(char::is_control))
+        {
+            (capture.observer)(ProbeEvent::ResponseModel(model.into()));
+        }
+    }
+    pub fn quality_finish(&self, reason: Option<crate::event::FinishReason>) {
+        if let Some(capture) = &self.quality {
+            (capture.observer)(ProbeEvent::Completed(reason));
+        }
+    }
+    /// 由 Provider 在 Guard、账号协议适配与隐私处理之后调用，不接收任何 header。
+    pub fn quality_body(&self, body: &serde_json::Map<String, Value>) {
+        if let Some(capture) = &self.quality {
+            capture.observe(body);
+        }
+    }
     /// 是否已启用请求诊断，供调用方避免构造不会保存的事实
     #[must_use]
     pub const fn is_enabled(&self) -> bool {
@@ -338,6 +368,7 @@ impl TraceContext {
     pub fn attempt(&self, attempt_index: u32) -> Self {
         Self {
             state: self.state.clone(),
+            quality: self.quality.clone(),
             attempt_index,
             exchange_id: None,
         }

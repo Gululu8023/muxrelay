@@ -185,6 +185,7 @@ export interface Account {
 }
 
 export interface AccountCapabilities {
+  qualityCheck: boolean
   quotaLimitsSupported: boolean
   quotaCredits: boolean
   quota: boolean

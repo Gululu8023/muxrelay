@@ -21,6 +21,7 @@ pub use gateway_core::account::{
 /// 账号可用的管理操作
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ProviderAccountCapabilities {
+    pub quality_check: bool,
     pub quota_limits_supported: bool,
     pub quota_credits: bool,
     pub quota: bool,

@@ -5,8 +5,11 @@ use std::fmt;
 use bytes::Bytes;
 use futures::future::BoxFuture;
 
+pub(crate) use crate::diagnostics::QualityCapture;
+pub use crate::diagnostics::{ProbeEvent, ProbeObserver};
 use crate::error::{
-    ClientVisibleUpstreamResponse, GatewayError, GatewayErrorKind, ProxyConnectionHint,
+    ClientVisibleUpstreamResponse, GatewayError, GatewayErrorKind, ProviderError,
+    ProviderErrorKind, ProxyConnectionHint,
 };
 use crate::identity::ProviderKind;
 use crate::routing::UpstreamModelId;
@@ -22,12 +25,19 @@ pub enum AccountProbeTarget {
     ConnectionTest(ProviderAccountId),
     /// 后台预热固定账号，但必须遵守正常的启用、额度与冷却限制。
     Warmup(ProviderAccountId),
+    /// 质量检测只允许正常可调度账号，不重放已发送或发送状态未知的请求。
+    QualityCheck(ProviderAccountId),
 }
+
+/// 单个账号同时进行的检测题目上限，也是独立检测容量池的大小。
+pub const QUALITY_CHECK_MAX_PARALLEL: u32 = 10;
 
 impl AccountProbeTarget {
     pub fn account_id(&self) -> &ProviderAccountId {
         match self {
-            Self::ConnectionTest(account) | Self::Warmup(account) => account,
+            Self::ConnectionTest(account) | Self::Warmup(account) | Self::QualityCheck(account) => {
+                account
+            }
         }
     }
 
@@ -36,7 +46,9 @@ impl AccountProbeTarget {
             Self::ConnectionTest(account) => {
                 (account, AccountEligibilityPolicy::BypassForDiagnostic)
             }
-            Self::Warmup(account) => (account, AccountEligibilityPolicy::Enforce),
+            Self::Warmup(account) | Self::QualityCheck(account) => {
+                (account, AccountEligibilityPolicy::Enforce)
+            }
         }
     }
 }
@@ -164,6 +176,56 @@ impl AccountProbeErrorSource {
     }
 }
 
+/// 只向质量检测交付可验证的同账号重试依据，不从错误文本、下游映射码或空回答推断。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProbeRetry {
+    Prohibited,
+    Unproven,
+    NotSent,
+    Rejected429,
+}
+
+impl ProbeRetry {
+    pub(super) fn from_provider(error: &ProviderError) -> Self {
+        if error.retry_is_prohibited() || error.same_account_retry_blocked() {
+            return Self::Prohibited;
+        }
+        match error.send_state() {
+            UpstreamSendState::NotSent
+                if error.upstream_status().is_none()
+                    && error.client_visible_upstream_response().is_none()
+                    && matches!(
+                        error.kind(),
+                        ProviderErrorKind::Transport
+                            | ProviderErrorKind::Timeout
+                            | ProviderErrorKind::AccountCapacityUnavailable
+                            | ProviderErrorKind::NoEligibleAccount
+                            | ProviderErrorKind::AccountPoolUnavailable
+                            | ProviderErrorKind::ConcurrencyQueueFull
+                            | ProviderErrorKind::ConcurrencyQueueTimeout
+                            | ProviderErrorKind::RateLimited
+                            | ProviderErrorKind::Unavailable
+                            | ProviderErrorKind::ProviderInfrastructureUnavailable
+                    ) =>
+            {
+                Self::NotSent
+            }
+            // 成功流内的限流事件不等价于完整 HTTP 拒绝，已发送时必须同时具备两项证明。
+            UpstreamSendState::Sent
+                if error.kind() == ProviderErrorKind::RateLimited
+                    && error.replay_is_safe()
+                    && error.upstream_status() == Some(429)
+                    && error
+                        .client_visible_upstream_response()
+                        .is_some_and(|r| r.status() == 429) =>
+            {
+                Self::Rejected429
+            }
+            _ => Self::Unproven,
+        }
+    }
+}
+
 /// 管理端连接测试的终态错误
 ///
 /// `gateway` 保留稳定分类，`upstream_response` 只面向本次认证管理请求展示源响应
@@ -171,6 +233,9 @@ impl AccountProbeErrorSource {
 pub struct AccountProbeError {
     gateway: GatewayError,
     pub(super) proxy_hint: Option<ProxyConnectionHint>,
+    pub(super) retry: ProbeRetry,
+    pub(super) provider_kind: Option<ProviderErrorKind>,
+    pub(super) connection_failed: bool,
     source: AccountProbeErrorSource,
     send_state: Option<UpstreamSendState>,
     upstream_response: Option<Box<AccountProbeUpstreamResponse>>,
@@ -187,6 +252,9 @@ impl AccountProbeError {
         Self {
             gateway,
             proxy_hint: None,
+            retry: ProbeRetry::Unproven,
+            provider_kind: None,
+            connection_failed: false,
             source,
             send_state,
             upstream_response: upstream_response.map(Box::new),
@@ -206,6 +274,28 @@ impl AccountProbeError {
     #[must_use]
     pub const fn send_state(&self) -> Option<UpstreamSendState> {
         self.send_state
+    }
+
+    #[must_use]
+    pub const fn retry(&self) -> ProbeRetry {
+        self.retry
+    }
+
+    /// 下游映射前的 Provider 分类，用于区分网络、凭据等被合并的本地失败。
+    #[must_use]
+    pub const fn provider_kind(&self) -> Option<ProviderErrorKind> {
+        self.provider_kind
+    }
+
+    /// 请求发出前未能建立到上游的连接
+    #[must_use]
+    pub const fn connection_failed(&self) -> bool {
+        self.connection_failed
+    }
+
+    #[must_use]
+    pub fn retry_after(&self) -> Option<std::time::Duration> {
+        self.gateway.retry_after()
     }
 
     #[must_use]
@@ -240,7 +330,19 @@ impl From<GatewayError> for AccountProbeError {
     }
 }
 
+#[cfg(test)]
+mod tests;
+
 pub trait AccountProbe: Send + Sync {
+    fn probe_stream(
+        &self,
+        request: AccountProbeRequest,
+        snapshot: std::sync::Arc<crate::routing::RuntimeSnapshot>,
+        _observer: ProbeObserver,
+        _cancel: crate::lifecycle::CancellationToken,
+    ) -> BoxFuture<'_, Result<AccountProbeResult, AccountProbeError>> {
+        self.probe(request, Some(snapshot))
+    }
     /// 管理端读取诊断阶段事实，不把诊断写成业务请求。
     fn probe_report(&self, request: AccountProbeRequest) -> BoxFuture<'_, AccountProbeReport> {
         Box::pin(async move {

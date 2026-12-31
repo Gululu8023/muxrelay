@@ -1460,6 +1460,69 @@ OAuth 等待回调期间不持有保护；提交仍拒绝已删除或连接配�
 终态结果保留 1 小时后自动清理。服务重启会丢失任务与未执行输入，已提交的账号不受影响；
 任务记录仍在保留期内时，可通过列表接口查询当前管理员的任务及进度
 
+### 降智检测
+
+管理端会话或管理 API Key 可访问 `/api/admin/quality-checks`。仅 OpenAI OAuth、OpenAI API Key 和 Anthropic OAuth 账号具备 `capabilities.qualityCheck` 能力。
+提交与逐题执行时均检查账号能力、模型授权、启用状态、冷却和额度。检测使用独立并发池，不占用账号的普通并发名额。
+所有写操作均禁用客户端自动重试。检测会使用真实上游额度，不记入客户端 Key 账本。
+
+| 方法与相对路径 | 参数与返回 |
+| --- | --- |
+| GET `/options?provider=openai` | `models` 列出当前平台可生成文本的模型：`model`、映射目标 `upstreamModel`、明确支持的推理强度 `efforts`、指纹库是否收录 `listed`、不支持该模型的账号 ID `unsupported` |
+| POST `/preview` | 内置检测接收 `module` 和 `level`，绘图接收 `module: "drawing"`、`prompt` 和可选的 `format`。也可只传 `from`（既有任务 ID）沿用原题。返回 15 分钟内有效的 `submissionId`、种子、逐题系统指令和用户提示词、标准答案及规则。不需要账号，不请求上游。原任务的题目版本已过时返回 409 |
+| POST `/tasks` | 接收下方选择，为已预览的题目指定账号、公开模型、预期映射目标、推理强度和单账号并发。首次提交时 `upstreamModel` 必须与当前目录匹配，映射变化返回 409，需刷新并重新选择。同一 `submissionId` 和相同参数返回已有任务，提交参数变化返回 409 |
+| POST `/resolve` | 提交结果不明时传 `{"submissionId":"原预览编号"}`。等待同编号的在途提交，已有任务时返回任务及各账号摘要。尚未创建时撤销该预览并返回 `null`，迟到的原提交将被拒绝。重复确认不会发起模型请求 |
+| GET `/tasks/{id}` | ID 为 `submissionId`。默认只返回计划和各账号摘要，传 `runId` 时在 `items` 中返回该账号逐题证据和对应排名 |
+| GET `/tasks/{id}/events` | SSE 首帧 `snapshot`，随后为 `run` 和 `finished`。传 `runId` 时额外交付该账号快照、`item`、`delta`。增量以 `runId`、从零开始的题号 `index` 和累计 UTF-8 字节数 `length` 去重。断线后从选定账号快照恢复 |
+| POST `/tasks/{id}/stop` | 停止整批，已发送的请求可能仍会消耗额度 |
+| GET `/history` 或 `/tasks` | 返回 `items`、`total` 和按结论分组的 `summary`。支持 `offset`、`limit`（默认 50，上限 100）、`search`、`verdict`（可用逗号分隔多个结论）、`accountId`、`provider`、`module`、`active=true`。按账号、模型和项目取最新用 `latest=true` |
+| GET `/library` | 当前版本 `current`、清单摘要、型号、上一版本摘要 `previous` 与日期 `previousVersion`、最近检查时间、结果 `result`、最近操作是否失败 `failed` 和自动更新状态 |
+| POST `/library` | `action` 取 `check`、`update`、`rollback`、`enable`、`disable`，依次表示检查、更新、回退、打开和关闭自动更新 |
+
+```json
+{
+  "submissionId": "预览返回值",
+  "provider": "anthropic",
+  "accountIds": ["account-id"],
+  "model": "claude-sonnet-4-6",
+  "upstreamModel": "claude-sonnet-4-6",
+  "effort": null,
+  "parallel": 3
+}
+```
+
+平台可选 `openai` 或 `anthropic`，每批限同平台的 1–100 个账号。`module` 取 `dubias`、`ccfingerprint`、`iqbench`、`drawing` 之一，每批只检测一个项目。
+`quick`、`standard`、`full` 对应推理测试 12、23、46 题。`dubias` 固定 3 题，`iqbench` 固定 4 题，不受 `level` 影响。请求数另计重试。
+IQBench 版本为 `iq-dec7c5b/v3`。Q6 和 Q8 分别给出完整糖果题，Q3 和 Q9 要求以元为单位，只回答一行 `最终答案: <球的价格数字>`。预览时冻结四道题的独立指令与题面，旧版题目不能沿用，也不参与新版基线。
+`parallel` 为同一账号同时进行的题目数，取 1–10，随记录保存，不参与基线比较。
+
+绘图预览示例为 `{"module":"drawing","format":"html","prompt":"创建一个 HTML，内容是 SVG 绘制一个鹈鹕骑自行车的 2D 动画，你不需要任何测试。"}`。
+绘图版本为 `drawing/v2`。`format` 取 `html`（完整页面）、`svg`（独立图形）或 `auto`（默认，接受任一格式）。预览将格式写入 `questions[0].rule`，与系统指令和题目一起冻结，提交和沿用时不能另行指定。
+提示词去首尾空白后限 1–2000 个 Unicode 字符，拒绝 NUL 等非法控制符。仅绘图可传提示词，不接受外部系统指令、判分规则或标准答案。
+同批账号各答一题，提交时 `parallel` 必须为 1。提示词随摘要的 `prompt` 返回，可用 `search` 搜索。`latest=true` 进一步按平台、实际映射目标和完整提示词区分。
+回答的可见原文取 `items[0].answer`，仅作文本展示。仅正常结束（`status=completed` 且 `finish=Stop`）、格式符合题目且通过安全校验的作品才有 `items[0].artwork`、`items[0].artworkFormat` 和 `drawn` 结论，可用 `verdict=drawn` 筛选。
+`artwork` 为重建的完整文档。`artworkFormat=html` 时使用无权限沙箱预览并下载为 `.html`（`text/html;charset=utf-8`），`svg` 时使用图片预览并下载为 `.svg`（`image/svg+xml`）。
+格式或安全校验未通过标记为 `invalid_html`、`invalid_svg`，无法识别文档为 `invalid_artwork`，与指定格式不符为 `wrong_format`。截断为 `truncated`，生成失败保留对应错误。绘图的 `outcome` 和 `grade` 都为 null，不建立基线或自动评分。
+
+结论 `stable`、`retest`、`baseline`、`unknown`、`failed` 表示达到历史基线、低于基线或模型不符、正在建立基线、无法判断、执行失败。
+同条件的有效记录满 5 次后取中位数作为基线。账号摘要的 `outcome` 在检测结束前为 null，其中的 `baseline`、`history`、`prediction`、`probability`、`target`
+是检测完成时的快照，不随后续检测变化。同一账号在同条件下重复作答同一套推理测试题时 `repeat` 为 true，照常得出结论，但不计入以后的基线。
+`truncated`、`unscorable`、执行错误或中断不算错题。
+题目状态另有 `waiting`，表示等待重试。`grade.reason` 取 `correct`、`wrong`、`half`、`memorized`。糖果测试有明确答案槽时只判定槽内答案，空槽或无法提取的答案不计分。
+`error.code` 取 `rate_limited`、`quota_exhausted`、`unauthorized`、`account_unavailable`、`account_busy`、`proxy`、`connect_failed`、
+`connect_timeout`、`service_unavailable`、`blocked`、`not_sent`、`timeout`、`upstream`，依次表示限流、额度耗尽、凭据无效、账号不可用或无模型权限、
+账号并发已满、代理故障、无法连接上游、连接超时、本地账号服务不可用、被审查或隐私策略拦截、其他未发出、响应超时和上游错误。可附上游状态码 `status` 和预计恢复时间 `until`。
+每题最多重试 2 次，每次最多等待 60 秒，每轮重新校验准入。本地冷却等待也占用这个预算。
+仅对确认未发送的暂时故障、Provider 确认可安全重放的完整 HTTP 429 拒绝重试。流中错误、发送状态不明、已收到回答或用量、明确禁止重试的请求均不重发。
+检测并发在普通业务上限之外，可能增加上游限流风险。账号或模型冷却也会影响正常请求。
+
+逐题 `attempts` 按时间排列，包含本地准入失败和已结束的模型调用。`sendState` 为 `local`（本地准入未发请求）、`not_sent`、`sent`、`ambiguous` 或 `unknown`。
+`elapsedMs` 为本轮耗时，`error` 为脱敏失败分类，`decision` 记录等待或不重试的原因。
+`retryInMs`、`waitedMs` 分别是计划等待和已观测的实际等待时间，未记录时为 null。
+当前请求取 `item.request`，重试前请求保留在对应的 `attempts[].request`。两者均为 Provider 出站阶段的白名单投影，提示词只保留与本次冻结题目一致的内容，剔除身份信息和隐私替换内容。
+绘图提示词与模型可见回答随检测记录保留 30 天，请勿在自定义题目中填写凭据等敏感信息。
+Dubias 的 `diagnostic.parsed_numbers` 为裁切前解析数量，`used_numbers` 为实际采用的数字，`minimum_numbers`、`accepted` 和 `sdk` 保留门槛、接受结果和原始样本诊断。候选排名不能单独证明身份。
+
 ### 账号能力、导入与 OAuth
 
 敏感账号导出要求所选全部账号属于支持导出的内置平台。不支持时整个请求在读取任何凭据前拒绝，不返回部分导出结果
@@ -1863,9 +1926,9 @@ Claude 必须选择具体 `creditId`，发送前重新确认权益可用与组�
 }
 ```
 
-消费响应只返回上游结果 `code` 和可选 `credit`。消费端确认成功后应重新 GET 卡片列表，并显式调用
-`POST /api/admin/accounts/quota/refresh` 回读上游额度；未提供 `quotaRefresh` 能力时不发起该查询。
-不得因为消费成功直接改写本地 `resetAt` 或解除冻结。Claude 成功回执持久化后由服务尝试回读额度，失败不影响已确认的消费结果
+消费响应只返回上游结果 `code` 和可选 `credit`。确认消费完成（Codex 为 `reset` 或 `already_redeemed`，Claude 为 `reset`）后，
+服务在返回前尝试回读上游额度，失败不影响已确认的消费结果；消费端应重新 GET 卡片列表与账号详情，无需另行刷新额度。
+不得因为消费成功直接改写本地 `resetAt` 或解除冻结
 
 消费期间账号身份或凭据版本变化时返回结果未知，不将旧结果套用到新绑定账号
 

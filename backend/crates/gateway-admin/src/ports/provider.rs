@@ -270,6 +270,18 @@ pub trait ProviderAdmin: Send + Sync {
         input_text: &str,
     ) -> Result<Operation, ProviderAdminError>;
 
+    /// 接收已冻结的检测题目；绘图只改变文本输出预算，不开放原始上游参数。
+    fn quality_operation(
+        &self,
+        _model: &UpstreamModelId,
+        _system: &str,
+        _prompt: &str,
+        _effort: Option<&str>,
+        _drawing: bool,
+    ) -> Result<Operation, ProviderAdminError> {
+        Err(ProviderAdminError::new(ProviderAdminErrorKind::Unsupported))
+    }
+
     /// 返回该 Provider 实际持有的 Dashboard 上游身份画像
     fn dashboard_wire_profile(&self) -> Option<DashboardWireProfile>;
 

@@ -7,6 +7,7 @@ use super::*;
 
 /// 已完成连接、迁移与 hydration 的 Store 能力集合
 pub struct StoreBundle {
+    quality: Arc<dyn gateway_admin::quality::QualityStore>,
     prompt_guard: Arc<dyn gateway_admin::ports::prompt_guard::PromptGuardStore>,
     diagnostics: Arc<dyn gateway_core::diagnostics::OperationalDiagnostics>,
     admin_ports: AdminStorePorts,
@@ -46,6 +47,11 @@ impl StoreBundle {
     #[must_use]
     pub fn retention(&self) -> Arc<dyn gateway_admin::ports::retention::RetentionStore> {
         Arc::clone(&self.retention)
+    }
+
+    #[must_use]
+    pub fn quality(&self) -> Arc<dyn gateway_admin::quality::QualityStore> {
+        self.quality.clone()
     }
 
     #[must_use]
@@ -200,6 +206,7 @@ async fn connect(mut config: StoreConfig, read_only: bool) -> StoreResult<StoreB
     let (client_key_usage, client_key_usage_writer) =
         postgres::PgClientApiKeyUsageSink::new(pool.clone());
     let retention = Arc::new(postgres::PgRetentionRepository::new(pool.clone()));
+    let quality = Arc::new(postgres::quality::PgQuality(pool.clone()));
     let admissions: Arc<dyn gateway_core::engine::admission::ClientAdmissionPort> = Arc::new(
         redis::RedisClientAdmissionRepository::new(redis_connection.clone(), REDIS_NAMESPACE)?,
     );
@@ -291,6 +298,7 @@ async fn connect(mut config: StoreConfig, read_only: bool) -> StoreResult<StoreB
         core_ports,
         provider_ports,
         retention,
+        quality,
         worker_leader_lease,
         health_probes,
         worker_contributions,

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { CircleAlert, CircleCheck, ListChecks, LoaderCircle, X } from '@lucide/vue'
 import { computed, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { UButton, UNotice, UProgress } from '@/ui'
 import { backupActive, useTaskState } from '@/composables/useTaskState'
 import ImportTasksDialog from '@/domain/account/ImportTasksDialog.vue'
@@ -12,13 +12,19 @@ import { t } from '@/i18n'
 
 const expanded = ref(true), focused = ref<string | null>(null), creating = ref(false), detailOpen = ref(false)
 const tracked = new Set<string>(), dismissed = ref(new Set<string>()), mountedAt = Date.now()
-const router = useRouter()
+const router = useRouter(), route = useRoute()
 const proxyTasks = useProxyTasks()
 const { selected: selectedProxyTask } = proxyTasks
 const proxyRows = computed(() => proxyTasks.tasks.value.find(task => task.id === selectedProxyTask.value)?.rows ?? [])
-const { imports: importRows, backups: backupRows, importError: error, backupError, refresh } = useTaskState()
+const { imports: importRows, backups: backupRows, checks, checkError, importError: error, backupError, refresh } = useTaskState()
 watch(importRows, value => { for (const task of value) if (!task.finishedAt || Date.parse(task.createdAt) >= mountedAt) tracked.add(task.taskId) })
 const tasks = computed(() => [
+  // 检测页自带实时进度，不再用浮层重复显示并遮挡详情窗口的操作。
+  ...(route.name === 'quality' ? [] : checks.value).map(row => ({ id: row.id, kind: 'quality' as const, state: 'running',
+    title: t(row.module === 'drawing' ? 'quality.drawing' : 'quality.title') + ' · ' + (row.accountName || row.accountId),
+    detail: row.model + ' · ' + (row.status === 'queued' ? t('quality.queued') : row.completed + '/' + row.total),
+    progress: row.completed / row.total * 100,
+  })),
   ...importRows.value.filter(task => tracked.has(task.taskId)).map(task => ({
   id: task.taskId, kind: 'import' as const, title: t('console.account.tasks'),
   detail: t('console.tasks.progress', { complete: task.counts.succeeded + task.counts.failed + task.counts.unknown + task.counts.skipped, total: task.total, failed: task.counts.failed, unknown: task.counts.unknown, skipped: task.counts.skipped }),
@@ -40,6 +46,11 @@ const tasks = computed(() => [
 ].filter(task => !dismissed.value.has(task.id)))
 const running = computed(() => tasks.value.filter(task => task.state === 'running').length)
 function open(task: typeof tasks.value[number]) {
+  if (task.kind === 'quality') {
+    const row = checks.value.find(r => r.id === task.id)
+    if (row) void router.push({ name: 'quality', query: { task: row.taskId, run: row.id } })
+    return
+  }
   if (task.kind === 'proxy') selectedProxyTask.value = task.id
   else if (task.kind === 'backup') void router.push({ name: 'backup' })
   else { focused.value = task.id; detailOpen.value = true }
@@ -56,7 +67,7 @@ function closeCreate() { creating.value = false; detailOpen.value = true; refres
       <span>{{ t('console.tasks.v4c46c90439') }}</span>
       <span class="tt__count num">{{ running ? t('console.tasks.v21eaf3a48e', { value0: running }) : t('console.backup.status.completed') }}</span>
     </button>
-    <UNotice v-if="error || backupError" tone="danger">{{ error || backupError }} <UButton size="sm" @click="refresh">{{ t('console.retry') }}</UButton></UNotice><ul v-show="expanded">
+    <UNotice v-if="error || backupError || checkError" tone="danger">{{ error || backupError || checkError }} <UButton size="sm" @click="refresh">{{ t('console.retry') }}</UButton></UNotice><ul v-show="expanded">
       <li v-for="task in tasks" :key="task.id">
         <CircleAlert v-if="task.state === 'failed'" :size="15" class="is-danger" />
         <CircleCheck v-else-if="task.state === 'done'" :size="15" class="is-ok" />

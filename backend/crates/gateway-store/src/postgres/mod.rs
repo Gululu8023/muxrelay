@@ -18,6 +18,7 @@ mod pricing;
 pub mod prompt_guard;
 mod provider_accounts;
 mod proxies;
+pub(crate) mod quality;
 mod query_pattern;
 mod retention;
 mod runtime_settings;

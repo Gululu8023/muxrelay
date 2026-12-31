@@ -51,6 +51,7 @@ enum AccountSelection {
 }
 
 pub(super) struct CoordinationContext {
+    pub(super) quality: Option<Arc<super::probe::QualityCapture>>,
     admission_observation: Option<super::history::AdmissionObservation>,
     prompt_guard: Option<Arc<dyn super::prompt_guard::PromptGuard>>,
     response_control: Option<super::response_control::ResponseControl>,
@@ -87,6 +88,7 @@ impl CoordinationContext {
         Self {
             continuation,
             prompt_guard: None,
+            quality: None,
             admission_observation: None,
             response_control: None,
             request_scope: super::request_context::RequestScope::default(),
@@ -226,6 +228,7 @@ where
         cancellation: CancellationToken,
     ) -> Result<ResponseExecutionSession<S>, EngineError> {
         let CoordinationContext {
+            quality,
             admission_observation,
             prompt_guard,
             response_control,
@@ -255,7 +258,13 @@ where
             .candidates()
             .get(candidate_index)
             .is_some_and(|candidate| candidate.provider().as_str() == "anthropic");
-        let trace = TraceContext::new(request_id.as_str());
+        // 质量检测只交付白名单观察者，禁用常规时间线、报文转储与响应原文采集。
+        let mut trace = if quality.is_some() {
+            TraceContext::default()
+        } else {
+            TraceContext::new(request_id.as_str())
+        };
+        trace.quality = quality;
         trace.record(
             "request.routed",
             json!({
@@ -1760,6 +1769,26 @@ where
             self.connection_budget.complete();
         }
         let send_state = self.raise_send_watermark(attempt_send_state);
+        let quality = matches!(
+            &self.account_selection,
+            AccountSelection::Diagnostic(AccountProbeTarget::QualityCheck(_))
+        );
+        if quality {
+            // 将已观察到的发送与流边界带到检测任务，避免后续 Provider 错误覆盖前面的执行事实。
+            if self.replay_barrier_reached
+                || self.delivery_pending
+                || self.delivery_committed
+                || !atomic_client_events.is_empty()
+                || current
+                    .response_observation
+                    .as_ref()
+                    .is_some_and(|response| response.status_code() != Some(429))
+                || error.send_state() != send_state
+            {
+                error = error.with_retry_prohibited();
+            }
+            error = error.with_observed_send_state(send_state);
+        }
         let provider_proved_replay_safe = provider_proved_replay_safe(&error);
         let continuation_retry = self.prepare_continuation_retry(
             &current,
@@ -1787,7 +1816,8 @@ where
         let retry_after_exceeds_limit = error
             .retry_after()
             .is_some_and(|delay| delay > self.plan.max_retry_after());
-        let same_account_retry_blocked = error.same_account_retry_blocked();
+        // 每次尝试须单独留证并重新准入，检测仅由任务层决定是否重试。
+        let same_account_retry_blocked = error.same_account_retry_blocked() || quality;
         // Provider 的有界同账号传输恢复是尽力重试策略，不要求把 Sent/Ambiguous
         // 改写成安全证明；外部副作用、取消、预算与下游提交仍由 Core 拦截
         let transport_recovery = match error.pre_delivery_retry() {
@@ -1912,7 +1942,8 @@ where
             && transport_recovery.is_none()
             && (ordinary_retry || account_rotation_retry)
             && self.has_account_rotation_budget();
-        let retryable = !error.retry_is_prohibited()
+        let retryable = !quality
+            && !error.retry_is_prohibited()
             && (continuation_retry
                 || same_account_retry
                 || transient_retry.is_some()

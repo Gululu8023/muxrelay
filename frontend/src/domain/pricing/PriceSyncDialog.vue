@@ -119,5 +119,5 @@ async function apply() {
 .pr__selectall { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .pr__selection > button { margin-left: auto; }
 .pr__kind { display: block; font-family: var(--font-sans); }
-.toolbar { display: flex; gap: 8px; margin-bottom: 12px; }.comparison { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }.pr__details { grid-column: 2 / -1; } pre { max-height: 240px; overflow: auto; font-size: var(--text-xs); }
+.toolbar { display: flex; gap: 8px; margin-bottom: 12px; }.comparison { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }.pr__details { grid-column: 2 / -1; } summary { width: fit-content; cursor: pointer; } pre { max-height: 240px; overflow: auto; font-size: var(--text-xs); }
 </style>

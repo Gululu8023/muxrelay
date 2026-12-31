@@ -17,6 +17,7 @@ declare module 'vue-router' {
 const routes: RouteRecordRaw[] = [
   { path: '/', name: 'dashboard', component: () => import('@/views/dashboard/index.vue'), meta: { scoped: true, ranged: true } },
   { path: '/requests', name: 'requests', component: () => import('@/views/requests/index.vue'), meta: { scoped: true, ranged: true } },
+  { path: '/quality-checks', name: 'quality', component: () => import('@/views/quality/index.vue') },
   { path: '/accounts', name: 'accounts', component: () => import('@/views/accounts/index.vue'), meta: { scoped: true } },
   { path: '/proxies', name: 'proxies', component: () => import('@/views/proxies/index.vue') },
   { path: '/groups', name: 'groups', component: () => import('@/views/groups/index.vue') },

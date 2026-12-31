@@ -72,7 +72,8 @@ const missing = computed(() => timings.value.filter(row => row.key !== 'firstTex
 <style scoped>
 .rl { display: grid; gap: var(--space-3); width: 380px; max-width: 100%; font-size: var(--text-sm); user-select: text; }
 .rl__head { display: flex; align-items: center; gap: 6px; }
-.rl__info { display: inline-flex; color: var(--text-3); cursor: help; }
+.rl__info { display: inline-flex; color: var(--text-3); cursor: pointer; }
+.rl__info:hover { color: var(--text-2); }
 .rl__kpi { margin: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; overflow: hidden; border-radius: var(--radius-md); background: var(--line); }
 .rl__kpi div { display: grid; gap: 2px; padding: var(--space-2) var(--space-3); background: var(--surface-2); }
 .rl__kpi dt { font-size: var(--text-xs); color: var(--text-3); }
@@ -85,5 +86,5 @@ const missing = computed(() => timings.value.filter(row => row.key !== 'firstTex
 .rl__row > .mono { text-align: right; color: var(--text); }
 .rl__bar { height: 6px; border-radius: var(--radius-pill); background: var(--progress-track); overflow: hidden; }
 .rl__bar i { display: block; height: 100%; border-radius: inherit; background: var(--info-solid); }
-.rl__missing { margin: 0; padding-top: var(--space-2); border-top: 1px solid var(--line); font-size: var(--text-xs); color: var(--text-3); cursor: help; }
+.rl__missing { margin: 0; padding-top: var(--space-2); border-top: 1px solid var(--line); font-size: var(--text-xs); color: var(--text-3); cursor: pointer; }
 </style>

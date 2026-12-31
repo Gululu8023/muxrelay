@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, TimeZone as _, Utc};
 use futures::{StreamExt, future::BoxFuture};
-use gateway_admin::model::accounts::AccountRecord;
+use gateway_admin::model::accounts::{AccountRecord, ProviderAccountCapabilities};
 use gateway_admin::model::observability::{
     CurrencyCost, DesktopReleaseStatus, ProviderBillingInput,
 };
@@ -111,7 +111,8 @@ async fn account_capabilities_distinguish_oauth_from_api_key_and_unknown_credent
     let id = ProviderAccountId::new("acct_capabilities").unwrap();
     let oauth = provider.account_capabilities(&id, "oauth");
     assert!(
-        oauth.quota
+        oauth.quality_check
+            && oauth.quota
             && oauth.quota_refresh
             && oauth.profile
             && oauth.subscription
@@ -119,9 +120,17 @@ async fn account_capabilities_distinguish_oauth_from_api_key_and_unknown_credent
             && oauth.reset_credits
             && oauth.consume_reset_credit
     );
-    for kind in ["api_key", "unknown"] {
-        assert_eq!(provider.account_capabilities(&id, kind), Default::default());
-    }
+    assert_eq!(
+        provider.account_capabilities(&id, "api_key"),
+        ProviderAccountCapabilities {
+            quality_check: true,
+            ..Default::default()
+        }
+    );
+    assert_eq!(
+        provider.account_capabilities(&id, "unknown"),
+        Default::default()
+    );
 }
 
 #[tokio::test]

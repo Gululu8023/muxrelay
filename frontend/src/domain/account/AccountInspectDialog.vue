@@ -7,6 +7,7 @@ import type { Account } from '@/api/modules/accounts'
 import { getAccountModels, refreshAccountModels, getAccountModelCatalog, getAccountConcurrency } from '@/api/modules/accounts'
 import AccountProfileDialog from './AccountProfileDialog.vue'
 import AccountQuotaDialog from './AccountQuotaDialog.vue'
+import AccountResetCardDialog from './AccountResetCardDialog.vue'
 import CopyText from '@/domain/shared/CopyText.vue'
 import { accountLabel } from './accountLabel'
 import { useRemoteData } from '@/composables/useRemoteData'
@@ -96,7 +97,8 @@ async function action(kind: 'refreshModels' | 'catalog') {
 </script>
 <template>
   <AccountProfileDialog v-if="kind === 'profile'" :account="account" @close="emit('changed'); emit('close')" />
-  <AccountQuotaDialog v-else-if="kind === 'forecast' || kind === 'credits'" :account="account" :kind="kind" @close="emit('close')" @changed="emit('changed')" />
+  <AccountQuotaDialog v-else-if="kind === 'forecast'" :account="account" @close="emit('close')" />
+  <AccountResetCardDialog v-else-if="kind === 'credits'" :account="account" @close="emit('close')" @changed="emit('changed')" />
   <UDialog v-else :open="!!account" :title="kind === 'concurrency' ? t('console.account.liveRequests') : t('console.account.' + kind) + ' · ' + accountLabel(account)" :description="kind === 'models' ? catalogMeta : undefined" size="lg" :stable="kind === 'concurrency'" @close="!busy && emit('close')">
     <UNotice v-if="kind !== 'models' && (error || concurrencyError)" tone="danger">{{ error || concurrencyError }}</UNotice>
     <div v-if="kind === 'models'" class="ai__catalog">

@@ -175,6 +175,8 @@ impl ProviderAdmin for OpenAiAdminProvider {
     ) -> gateway_admin::model::accounts::ProviderAccountCapabilities {
         let oauth = authentication_kind == crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH;
         gateway_admin::model::accounts::ProviderAccountCapabilities {
+            quality_check: oauth
+                || authentication_kind == crate::credential::CODEX_AUTHENTICATION_KIND_API_KEY,
             quota_limits_supported: oauth,
             quota_credits: oauth,
             quota: oauth,
@@ -299,6 +301,30 @@ impl ProviderAdmin for OpenAiAdminProvider {
         input_text: &str,
     ) -> Result<Operation, ProviderAdminError> {
         build_connection_test_operation(upstream_model, input_text)
+    }
+
+    fn quality_operation(
+        &self,
+        model: &UpstreamModelId,
+        system: &str,
+        prompt: &str,
+        effort: Option<&str>,
+        _drawing: bool,
+    ) -> Result<Operation, ProviderAdminError> {
+        let mut body = serde_json::json!({
+            "model":model.as_str(),"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":prompt}]}],
+            "instructions":system,"stream":true,"store":false
+        });
+        if let Some(effort) = effort {
+            body["reasoning"] = serde_json::json!({"effort":effort});
+        }
+        // Codex Responses 不接受 max_output_tokens，由上游按所选模型的输出预算运行。
+        let payload =
+            ProtocolPayload::json_object("openai", body.as_object().expect("object").clone())
+                .map_err(|_| provider_admin_error(ProviderAdminErrorKind::Invalid))?;
+        Ok(Operation::Generate(GenerateRequest::from_protocol_payload(
+            payload,
+        )))
     }
 
     fn dashboard_wire_profile(&self) -> Option<DashboardWireProfile> {

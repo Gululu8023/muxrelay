@@ -27,6 +27,7 @@ pub mod presenter;
 mod privacy;
 mod prompt_guard;
 pub mod proxies;
+mod quality;
 pub mod settings;
 pub mod system;
 pub mod wire;
@@ -57,6 +58,7 @@ where
         .merge(audit::router::<S>())
         .merge(proxies::router::<S>())
         .merge(accounts::router::<S>())
+        .merge(quality::router::<S>())
         .merge(backups::router::<S>())
         .merge(client_keys::router::<S>())
         .merge(observability::router::<S>())

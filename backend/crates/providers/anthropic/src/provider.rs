@@ -206,6 +206,13 @@ impl AnthropicProvider {
             })
             .transpose()
             .map_err(|_| infra())?;
+        // 手动检测单独计数，不占用业务请求的账号名额。
+        let quality_check = context.quality_check_concurrency();
+        let concurrency_pool = if quality_check.is_some() {
+            ProviderConcurrencyPool::Diagnostic
+        } else {
+            ProviderConcurrencyPool::Shared
+        };
         let affinity_port = self.ports.session_affinity();
         let mut wait = CapacityWait::new(
             &self.queue,
@@ -293,12 +300,7 @@ impl AnthropicProvider {
             let state = self
                 .ports
                 .leases()
-                .load_state(
-                    context.client_api_key_ref(),
-                    &kind,
-                    &ids,
-                    ProviderConcurrencyPool::Shared,
-                )
+                .load_state(context.client_api_key_ref(), &kind, &ids, concurrency_pool)
                 .await
                 .map_err(|_| infra())?;
             let quotas: BTreeMap<_, _> = self
@@ -387,7 +389,7 @@ impl AnthropicProvider {
                 round_robin_cursor: assignment_cursor.unwrap_or_else(|| state.round_robin_cursor()),
                 eligibility: context.account_eligibility(),
                 account_scope: context.account_scope().cloned(),
-                reserved_concurrency: 0,
+                reserved_concurrency: quality_check.unwrap_or_default(),
             };
             let bound_eligible = binding.as_ref().is_some_and(|binding| {
                 AccountSelector
@@ -424,6 +426,7 @@ impl AnthropicProvider {
                     context.deadline(),
                 )
                 .with_cancellation(context.cancellation().clone())
+                .with_concurrency_pool(concurrency_pool)
                 .with_metadata(context.lease_metadata());
                 if let ProviderLeaseAcquisition::Acquired(lease) = self
                     .ports
@@ -531,6 +534,7 @@ impl Provider for AnthropicProvider {
         &self,
     ) -> Result<Vec<ProviderModelCapabilities>, ProviderError> {
         let mut models: BTreeMap<String, BTreeSet<ProviderAccountId>> = BTreeMap::new();
+        let mut efforts = BTreeMap::<String, Vec<String>>::new();
         let mut digest = Sha256::new();
         // Core 重建路由快照也会调用此接口，因此这里只读缓存，绝不能隐式发起上游查询。
         let mut catalogs = self.scoped_models(None, false).await?;
@@ -545,6 +549,22 @@ impl Provider for AnthropicProvider {
                 if !account.model_access().allows(id) {
                     continue;
                 }
+                // 只有同时声明 adaptive thinking 和相应 effort 等级时才组合这两个参数。
+                // 批次共享模型画像，取所有贡献账号已声明能力的交集，未知不猜测。
+                let capabilities = &value["capabilities"];
+                let declared = ["low", "medium", "high", "xhigh", "max"]
+                    .into_iter()
+                    .filter(|level| {
+                        capabilities["thinking"]["types"]["adaptive"]["supported"] == true
+                            && capabilities["effort"]["supported"] == true
+                            && capabilities["effort"][*level]["supported"] == true
+                    })
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>();
+                efforts
+                    .entry(id.to_owned())
+                    .and_modify(|levels| levels.retain(|l| declared.contains(l)))
+                    .or_insert(declared);
                 models
                     .entry(id.to_owned())
                     .or_default()
@@ -573,7 +593,8 @@ impl Provider for AnthropicProvider {
         models
             .into_iter()
             .map(|(id, accounts)| {
-                Ok(ProviderModelCapabilities::new(
+                let levels = efforts.remove(&id).unwrap_or_default();
+                let model = ProviderModelCapabilities::new(
                     UpstreamModelId::new(id).map_err(|_| infra())?,
                     ModelCapabilities::new(
                         BTreeSet::from([OperationKind::Generate, OperationKind::CountTokens]),
@@ -581,7 +602,15 @@ impl Provider for AnthropicProvider {
                     )
                     .with_upstream_feature_validation(),
                 )
-                .with_catalog_accounts(accounts))
+                .with_catalog_accounts(accounts);
+                Ok(if levels.is_empty() {
+                    model
+                } else {
+                    model.with_presentation(
+                        gateway_core::routing::ModelPresentation::new(None, None)
+                            .with_reasoning(None, levels),
+                    )
+                })
             })
             .collect()
     }
@@ -913,11 +942,16 @@ impl Provider for AnthropicProvider {
         let privacy = provider
             .credentials
             .veil
-            .session(if execution_context.is_diagnostic_required_account() {
-                gateway_veil::Scope::Diagnostic(execution_context.request_id().as_str())
-            } else {
-                gateway_veil::Scope::ClientKey(execution_context.client_api_key_ref().as_str())
-            })
+            // 质量检测使用正常准入，但隐私映射仍按每道题的 request ID 隔离。
+            .session(
+                if execution_context.is_diagnostic_required_account()
+                    || execution_context.trace().is_quality_check()
+                {
+                    gateway_veil::Scope::Diagnostic(execution_context.request_id().as_str())
+                } else {
+                    gateway_veil::Scope::ClientKey(execution_context.client_api_key_ref().as_str())
+                },
+            )
             .and_then(gateway_veil::Session::reserve)
             .map_err(|error| veil_error(error, UpstreamSendState::NotSent))?;
         let redaction_started = std::time::Instant::now();
@@ -945,6 +979,9 @@ impl Provider for AnthropicProvider {
         apply_location(&mut body);
         let encoded = crate::signing::encode(&mut body, &effective, signed)
             .map_err(|_| not_sent(ProviderErrorKind::Protocol))?;
+        if let Some(object) = body.as_object() {
+            execution_context.trace().quality_body(object);
+        }
         if encoded.len() > MAX_BODY {
             return Err(not_sent(ProviderErrorKind::MessageTooBig));
         }
@@ -1069,6 +1106,8 @@ impl Provider for AnthropicProvider {
             if !stream_requested {
                 let bytes = read_body(&mut response, &execution_context).await?;
                 let value: Value = serde_json::from_slice(&bytes).map_err(|_| sent(ProviderErrorKind::Protocol))?;
+                execution_context.trace().quality_model(value["model"].as_str());
+                execution_context.trace().quality_finish(quality_stop(value["stop_reason"].as_str()));
                 if endpoint == "/v1/messages" && value["stop_reason"] == "refusal" {
                     execution_context.observe_prompt_refusal().await;
                 }
@@ -1128,6 +1167,7 @@ impl Provider for AnthropicProvider {
                                 yield ProviderEvent::observation(observation.clone());
                             }
                             if value["type"] == "message_start" {
+                                execution_context.trace().quality_model(value["message"]["model"].as_str());
                                 let id = value["message"]["id"].as_str().filter(|id| crate::thread::message_id(id)).ok_or_else(|| sent(ProviderErrorKind::Protocol))?;
                                 meta = ResponseMeta::new(id, model.as_str());
                                 thread_reply = serde_json::json!({"stop_reason":value["message"]["stop_reason"],"usage":{"iterations":value["message"]["usage"]["iterations"]}});
@@ -1179,6 +1219,7 @@ impl Provider for AnthropicProvider {
                                     if let Some(snapshot) = event.response_observation() { observation = snapshot.clone(); }
                                     yield event;
                                 }
+                                execution_context.trace().quality_finish(quality_stop(thread_reply["stop_reason"].as_str()));
                                 let mut event = ProviderEvent::canonical_with_wire(vec![GatewayEvent::Completed(meta.clone())], ProtocolWireEvent::raw_sse(NAME, raw).expect("protocol"));
                                 if let Some(checkpoint) = &checkpoint && crate::thread::eligible(&thread_reply) {
                                     event.attach_session_update(checkpoint.event(meta.response_id()));
@@ -1764,6 +1805,16 @@ fn event_end(bytes: &[u8]) -> Option<usize> {
                 .map(|index| index + 4),
         )
         .min()
+}
+fn quality_stop(reason: Option<&str>) -> Option<gateway_core::event::FinishReason> {
+    use gateway_core::event::FinishReason;
+    reason.map(|value| match value {
+        "end_turn" | "stop_sequence" => FinishReason::Stop,
+        "max_tokens" | "model_context_window_exceeded" => FinishReason::Length,
+        "refusal" => FinishReason::ContentFilter,
+        "tool_use" => FinishReason::ToolCall,
+        _ => FinishReason::Other,
+    })
 }
 fn restored_json_text_events(value: &Value) -> Vec<GatewayEvent> {
     let mut events = Vec::new();

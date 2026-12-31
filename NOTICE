@@ -13,3 +13,12 @@ texts and notices are in the licenses/ directory:
 - Prompt guard rules and context rules adapted from
   codex2api (https://github.com/james-6-23/codex2api), MIT License.
   See licenses/codex2api/.
+- Dubias (https://github.com/Ikaleio/dubias), lmfpd 0.4.0, MIT.
+  The initial reference bundle comes from https://lm.ikale.io/data/.
+  See licenses/dubias/.
+- CCFingerprint (https://github.com/HoneyMeta/ccfingerprint), MIT.
+  Rust port of IQ task generation and grading from b2c33ff4093d949df6d09ecc434481104baf2f3c.
+  See licenses/ccfingerprint/.
+- IQBench (https://github.com/yclenove/iqbench), MIT.
+  Rust port of Q3, Q6, Q8 and Q9 from dec7c5b16ceec78897da17459e6e00f9c0233760.
+  See licenses/iqbench/.

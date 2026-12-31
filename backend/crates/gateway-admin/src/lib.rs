@@ -15,6 +15,7 @@ pub mod backup;
 mod bootstrap;
 pub mod model;
 pub mod ports;
+pub mod quality;
 mod reset_credit_worker;
 mod subscription_worker;
 mod use_case;
@@ -190,6 +191,7 @@ pub enum AdminConfigError {
 /// 字段全部私有；调用方经 accessor 直接调用能力，不需要命名内部 `use_case` 模块
 #[derive(Clone)]
 pub struct AdminServices {
+    quality: Option<Arc<quality::QualityChecks>>,
     published_snapshot: gateway_core::runtime::RuntimeSnapshotHandle,
     timezone: gateway_core::time::DeploymentTimeZone,
     proxies: Arc<dyn ProxiesService>,
@@ -209,6 +211,10 @@ pub struct AdminServices {
 }
 
 impl AdminServices {
+    #[must_use]
+    pub fn quality(&self) -> Option<&Arc<quality::QualityChecks>> {
+        self.quality.as_ref()
+    }
     /// 仅报告当前实例；没有可用快照时保持未知，不能把数据库提交当作已应用。
     pub fn applied_config_revision(&self) -> Option<u64> {
         self.published_snapshot
@@ -311,6 +317,7 @@ impl AdminBundle {
 
 /// 组合根提供给控制面的运行能力；与配置和存储端口分别传入
 pub struct AdminRuntimePorts {
+    pub quality: Option<quality::QualityPorts>,
     pub published_snapshot: gateway_core::runtime::RuntimeSnapshotHandle,
     pub timezone: gateway_core::time::DeploymentTimeZone,
     pub pricing_source: Arc<dyn ports::pricing::PricingSource>,

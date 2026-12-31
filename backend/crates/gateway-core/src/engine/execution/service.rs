@@ -758,6 +758,7 @@ impl DefaultExecutionService {
         request: AccountProbeRequest,
         frozen: Option<Arc<crate::routing::RuntimeSnapshot>>,
         trace: &mut Option<crate::diagnostics::TraceContext>,
+        stream: Option<(crate::engine::probe::ProbeObserver, CancellationToken)>,
     ) -> Result<AccountProbeResult, AccountProbeError> {
         let AccountProbeRequest {
             target,
@@ -766,6 +767,24 @@ impl DefaultExecutionService {
             operation,
         } = request;
         let warmup = matches!(&target, super::super::probe::AccountProbeTarget::Warmup(_));
+        let quality = matches!(
+            &target,
+            super::super::probe::AccountProbeTarget::QualityCheck(_)
+        );
+        let (observer, cancellation) = match stream {
+            Some((observer, cancel)) => (Some(observer), cancel),
+            None => (None, CancellationToken::new()),
+        };
+        if quality
+            && (observer.is_none()
+                || !matches!(&operation, crate::operation::Operation::Generate(_)))
+        {
+            return Err(GatewayError::new(
+                GatewayErrorKind::Unsupported,
+                "Quality checks require a streaming observer.",
+            )
+            .into());
+        }
         let observed = ProbeObservation {
             provider_kind: provider_kind.clone(),
             account_id: target.account_id().clone(),
@@ -787,6 +806,19 @@ impl DefaultExecutionService {
             required_provider: Some(provider_kind),
             ..RoutingContext::default()
         };
+        if quality
+            && !snapshot.allows_quality_model(
+                &public_model,
+                &observed.provider_kind,
+                target.account_id(),
+            )
+        {
+            return Err(GatewayError::new(
+                GatewayErrorKind::Unsupported,
+                "Model unavailable on this account.",
+            )
+            .into());
+        }
         let plan = snapshot
             .plan_diagnostic(&public_model, &operation, &routing_context)
             .map_err(map_routing_error)?;
@@ -795,7 +827,9 @@ impl DefaultExecutionService {
             GatewayError::new(GatewayErrorKind::Internal, "System clock is invalid.")
         })?;
         let request_id = new_request_id()?;
-        let actor = ClientApiKeyId::new(if warmup {
+        let actor = ClientApiKeyId::new(if quality {
+            "admin_quality_check"
+        } else if warmup {
             "admin_account_warmup"
         } else {
             "admin_connection_test"
@@ -807,14 +841,18 @@ impl DefaultExecutionService {
             client_api_key_ref: actor,
             config_revision: plan.config_revision(),
             routing: crate::routing::AccountRoutingSnapshot::all(),
-            protocol: if warmup {
+            protocol: if quality {
+                "quality_check"
+            } else if warmup {
                 "account_warmup"
             } else {
                 "admin_connection_test"
             }
             .to_owned(),
             operation: operation.kind(),
-            endpoint: if warmup {
+            endpoint: if quality {
+                "/api/admin/quality-checks"
+            } else if warmup {
                 "internal/account-warmup"
             } else {
                 "/api/admin/accounts/connection-test"
@@ -830,7 +868,9 @@ impl DefaultExecutionService {
             thinking_budget_tokens: None,
             reasoning_observed: None,
             request_kind: Some(
-                if warmup {
+                if quality {
+                    "quality_check"
+                } else if warmup {
                     "account_warmup"
                 } else {
                     "account_connection_test"
@@ -848,15 +888,19 @@ impl DefaultExecutionService {
         let providers = self.providers.clone();
         let transient: Arc<dyn ExecutionStore> = Arc::new(TransientExecutionStore);
         let coordinator = AttemptCoordinator::new(GatewayEngine::new(transient, providers));
+        let mut context =
+            CoordinationContext::new(None).with_prompt_guard(self.prompt_guard.clone());
+        if quality
+            && let Some(observer) = &observer
+            && let crate::operation::Operation::Generate(g) = &operation
+        {
+            context.quality = Some(Arc::new(crate::engine::probe::QualityCapture {
+                expected: g.protocol_payload().body().clone(),
+                observer: observer.clone(),
+            }));
+        }
         let mut session = match coordinator
-            .start_guarded_diagnostic(
-                new_request,
-                operation,
-                plan,
-                target,
-                CoordinationContext::new(None).with_prompt_guard(self.prompt_guard.clone()),
-                CancellationToken::new(),
-            )
+            .start_guarded_diagnostic(new_request, operation, plan, target, context, cancellation)
             .await
         {
             Ok(session) => session,
@@ -867,6 +911,37 @@ impl DefaultExecutionService {
             }
         };
         *trace = Some(session.trace());
+        if let Some(observer) = observer {
+            use crate::engine::{CommitRequirement, probe::ProbeEvent};
+            loop {
+                let batch = match session.next_event().await {
+                    Ok(Some(batch)) => batch,
+                    Ok(None) => break,
+                    Err(e) => {
+                        return Err(self.observe_probe_failure(&observed, started_at, &e).await);
+                    }
+                };
+                if batch.commit_requirement() == CommitRequirement::CommitBeforeDelivery
+                    && let Err(e) = session.commit_downstream(Some(200)).await
+                {
+                    return Err(self.observe_probe_failure(&observed, started_at, &e).await);
+                }
+                for fact in batch
+                    .into_provider_events()
+                    .into_iter()
+                    .flat_map(|ev| ev.into_parts().0)
+                {
+                    match fact {
+                        GatewayEvent::TextDelta(delta) => observer(ProbeEvent::Text(delta.text)),
+                        GatewayEvent::Usage(usage) => {
+                            observer(ProbeEvent::Usage(usage.input_tokens, usage.output_tokens))
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            return Ok(AccountProbeResult { text: Vec::new() });
+        }
         let events = session.collect_uncommitted().await;
         let events = match events {
             Ok(events) => events,
@@ -926,6 +1001,13 @@ impl DefaultExecutionService {
             upstream_response,
         );
         if let EngineError::Provider(provider_error) = error {
+            failure.retry = crate::engine::probe::ProbeRetry::from_provider(provider_error);
+            failure.provider_kind = Some(provider_error.kind());
+            failure.connection_failed = provider_error.send_state() == UpstreamSendState::NotSent
+                && (provider_error.kind() == crate::error::ProviderErrorKind::Transport
+                    || provider_error
+                        .diagnostic()
+                        .is_some_and(|diagnostic| diagnostic.stage() == Some("connect")));
             if source == AccountProbeErrorSource::Provider {
                 failure.proxy_hint = provider_error
                     .diagnostic()
@@ -1190,13 +1272,25 @@ impl ClientKeyVerifier for DefaultExecutionService {
 }
 
 impl AccountProbe for DefaultExecutionService {
+    fn probe_stream(
+        &self,
+        request: AccountProbeRequest,
+        snapshot: Arc<crate::routing::RuntimeSnapshot>,
+        observer: crate::engine::probe::ProbeObserver,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'_, Result<AccountProbeResult, AccountProbeError>> {
+        Box::pin(async move {
+            self.probe_inner(request, Some(snapshot), &mut None, Some((observer, cancel)))
+                .await
+        })
+    }
     fn probe_report(
         &self,
         request: AccountProbeRequest,
     ) -> BoxFuture<'_, super::super::probe::AccountProbeReport> {
         Box::pin(async move {
             let mut trace = None;
-            let result = self.probe_inner(request, None, &mut trace).await;
+            let result = self.probe_inner(request, None, &mut trace, None).await;
             let snapshot = trace.and_then(|trace| trace.snapshot());
             // 只投影 Provider 明确定义的阶段事实，不把整个内部诊断对象暴露给页面。
             let stages = snapshot
@@ -1241,7 +1335,7 @@ impl AccountProbe for DefaultExecutionService {
         request: AccountProbeRequest,
         snapshot: Option<Arc<crate::routing::RuntimeSnapshot>>,
     ) -> BoxFuture<'_, Result<AccountProbeResult, AccountProbeError>> {
-        Box::pin(async move { self.probe_inner(request, snapshot, &mut None).await })
+        Box::pin(async move { self.probe_inner(request, snapshot, &mut None, None).await })
     }
 }
 

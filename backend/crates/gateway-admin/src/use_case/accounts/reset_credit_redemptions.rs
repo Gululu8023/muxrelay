@@ -67,14 +67,7 @@ impl DefaultAccountsService {
                 .map_err(|error| map_store_error(error, "finish reset-credit redemption"))?;
         }
         if result.as_ref().is_ok_and(|result| result.code == "reset") {
-            // 消费结果已保存，额度刷新失败不会把已完成的操作变回可重放请求。
-            if let Err(error) = self.quota(&command.account_id, true).await {
-                tracing::warn!(
-                    account_id = id,
-                    error_kind = error.kind().as_str(),
-                    "reset-credit quota refresh failed"
-                );
-            }
+            self.refresh_quota_after_reset(&command.account_id).await;
         }
         result
     }

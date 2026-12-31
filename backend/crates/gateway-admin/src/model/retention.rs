@@ -7,6 +7,7 @@ pub enum RetentionTarget {
     ModelRequests,
     OpsEvents,
     AdminAuditEvents,
+    QualityChecks,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +55,7 @@ impl RetentionPolicy {
             RetentionTarget::ModelRequests => self.usage_days,
             RetentionTarget::OpsEvents => self.ops_days,
             RetentionTarget::AdminAuditEvents => self.audit_days,
+            RetentionTarget::QualityChecks => 30,
         }
     }
 }

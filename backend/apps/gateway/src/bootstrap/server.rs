@@ -11,6 +11,7 @@ use super::{
 pub async fn run() -> Result<(), BootstrapError> {
     let config = gateway_host::load_config::<GatewayConfig>()?;
     let backup_staging = config.store.backup_staging_dir().to_path_buf();
+    let dubias = gateway_host::DubiasLibrary::open(config.host.runtime_data_dir())?;
     let environment = Environment::initialize(config.host, config.store).await?;
     let mut providers = Providers::initialize(config.openai, config.veil, &environment).await?;
     let Environment {
@@ -47,6 +48,7 @@ pub async fn run() -> Result<(), BootstrapError> {
                 ),
             )),
         gateway_admin::AdminRuntimePorts {
+            quality: Some((store.quality(), dubias.clone())),
             published_snapshot: core.snapshots(),
             timezone,
             providers: providers.admin,
@@ -79,6 +81,7 @@ pub async fn run() -> Result<(), BootstrapError> {
 
     let mut plan = store.take_worker_contributions();
     plan.push(analytics_worker);
+    plan.push(dubias.worker()?);
     plan.push(gateway_host::retention::worker(store.retention())?);
     plan.extend(core.take_worker_contributions());
     plan.extend(providers.openai.take_worker_contributions());

@@ -59,6 +59,9 @@ impl RetentionStore for PgRetentionRepository {
             return Ok(0);
         }
         let oldest_sql = match target {
+            RetentionTarget::QualityChecks => {
+                "select created_at from quality_check_tasks where status <> 'running' order by created_at limit 1"
+            }
             RetentionTarget::ModelRequests => {
                 "select completed_at from model_requests where outcome <> 'running' order by completed_at limit 1"
             }
@@ -70,6 +73,8 @@ impl RetentionStore for PgRetentionRepository {
             }
         };
         let sql = match target {
+            RetentionTarget::QualityChecks=>"delete from quality_check_tasks where id in
+                (select id from quality_check_tasks where status <> 'running' and created_at < $1 order by created_at limit $2 for update skip locked)",
             RetentionTarget::ModelRequests => {
                 "delete from model_requests
                  where ctid in (

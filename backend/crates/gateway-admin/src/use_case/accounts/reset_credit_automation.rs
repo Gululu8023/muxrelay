@@ -109,6 +109,17 @@ impl DefaultAccountsService {
             Err(error) => Err(map_provider_error(error, "provider reset-credit consume")),
         }
     }
+
+    /// 手动消费已有明确结果后回读额度；刷新失败只记录日志，不能把已完成的操作变回可重放请求。
+    pub(super) async fn refresh_quota_after_reset(&self, account_id: &ProviderAccountId) {
+        if let Err(error) = self.quota(account_id, true).await {
+            tracing::warn!(
+                account_id = account_id.as_str(),
+                error_kind = error.kind().as_str(),
+                "reset-credit quota refresh failed"
+            );
+        }
+    }
 }
 
 impl DefaultAccountsService {

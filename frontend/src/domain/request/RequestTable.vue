@@ -241,7 +241,7 @@ const highCost = (row: UsageListRecord) => row.aboveCostP95 === true
 .rt__retry { display: inline-flex; align-items: center; gap: 2px; color: var(--text-3); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 .rt__mapped { display: inline-flex; color: var(--info); cursor: pointer; }
 /* 有无类标记：图标按语义着色，Ultrafast 用两枚闪电重叠表示 */
-.rt__mark { display: inline-flex; flex: none; align-items: center; cursor: default; }
+.rt__mark { display: inline-flex; flex: none; align-items: center; }
 .rt__mark.is-thinking { color: var(--info); }
 .rt__mark.is-speed { color: var(--warn); }
 .rt__mark.is-double > svg + svg { margin-left: -7px; }

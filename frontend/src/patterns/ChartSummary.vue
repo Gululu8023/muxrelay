@@ -32,7 +32,8 @@ const emit = defineEmits<{ pick: [key: string] }>()
 .cs__item.is-click:hover span, .cs__item.is-active span { color: var(--text); }
 .cs__item.is-active b { text-decoration: underline; text-underline-offset: 4px; }
 .cs__item span { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-xs); color: var(--text-2); white-space: nowrap; }
-.cs__help { display: inline-flex; border: 0; padding: 0; background: none; color: var(--text-3); cursor: help; }
+.cs__help { display: inline-flex; border: 0; padding: 0; background: none; color: var(--text-3); cursor: pointer; }
+.cs__help:hover { color: var(--text-2); }
 .cs__item i { width: 8px; height: 8px; border-radius: 3px; }
 .cs__item b { font-size: 15px; font-weight: 650; }
 .cs__item b.is-danger { color: var(--danger); }

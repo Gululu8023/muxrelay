@@ -29,7 +29,7 @@ const tone = (s: string) => s === 'upstream' ? 'danger' : 'warn'
   </UCard>
 </template>
 <style scoped>
-.er__sum { padding: 0; border: 0; background: none; font: inherit; cursor: help; font-size: var(--text-sm); color: var(--text-2); }
+.er__sum { padding: 0; border: 0; background: none; font: inherit; cursor: pointer; font-size: var(--text-sm); color: var(--text-2); }
 .er__sum b { color: var(--danger); font-weight: 650; }
 .er__sum b.is-warn { color: var(--warn); }
 .er { margin: 0; padding: 0; list-style: none; display: grid; }

@@ -15,6 +15,8 @@ pub enum ProviderConcurrencyPool {
     #[default]
     Shared,
     Reserved,
+    /// 管理员手动检测，不占用也不受限于业务请求的账号名额
+    Diagnostic,
 }
 
 /// 一个 Provider 的完整可重建调度状态

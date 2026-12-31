@@ -89,7 +89,8 @@ impl CodexBackendClient {
         let allow_raw_request_dump =
             !inspect_request_dump || request_dump_value_is_safe(&upstream_body);
         self.apply_privacy(&mut upstream_body, &mut headers)?;
-        let allow_raw_request_dump = allow_raw_request_dump
+        let allow_raw_request_dump = !context.trace.is_some_and(TraceContext::is_quality_check)
+            && allow_raw_request_dump
             && (!inspect_request_dump || request_dump_value_is_safe(&upstream_body));
         self.check_prompt_guard(&upstream_body).await?;
         let body =
@@ -104,6 +105,7 @@ impl CodexBackendClient {
             trace.suppress_media_dumps();
         }
         if let Some(body) = upstream_body.as_object() {
+            trace.quality_body(body);
             super::diagnostics::evidence::record_request(
                 &trace,
                 "provider.request.outbound",
@@ -293,7 +295,8 @@ impl CodexBackendClient {
         let inspect_request_dump = websocket_audit_dir().is_some()
             || context.trace.is_some_and(TraceContext::is_enabled)
                 && tracing::enabled!(target: "request_dump", tracing::Level::INFO);
-        let allow_raw_request_dump = !inspect_request_dump || request_dump_value_is_safe(&body);
+        let allow_raw_request_dump = !context.trace.is_some_and(TraceContext::is_quality_check)
+            && (!inspect_request_dump || request_dump_value_is_safe(&body));
         self.apply_privacy(&mut body, &mut headers)?;
         let allow_raw_request_dump =
             allow_raw_request_dump && (!inspect_request_dump || request_dump_value_is_safe(&body));
@@ -306,6 +309,9 @@ impl CodexBackendClient {
         }
         self.check_prompt_guard(&body).await?;
         if let Some(body) = body.as_object() {
+            if let Some(trace) = context.trace {
+                trace.quality_body(body);
+            }
             super::diagnostics::evidence::record_request(
                 &context.trace.cloned().unwrap_or_default(),
                 "provider.request.outbound",

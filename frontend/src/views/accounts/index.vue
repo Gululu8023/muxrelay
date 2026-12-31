@@ -110,9 +110,14 @@ const overview = computed(() => [
   { key: 'exhausting', label: statusLabel('exhausting'), value: exhausting.value, icon: Gauge, tone: 'warn' as const, hint: data.value?.summary.exhaustingUnknown ? t('console.account.overview.quotaUnknown', { count: data.value.summary.exhaustingUnknown }) : t('console.account.overview.exhaustingHint') },
   { key: 'error', label: t('console.account.status.error'), value: data.value?.summary.error ?? '—', icon: CircleAlert, tone: 'danger' as const, hint: t('console.account.overview.errorHint') },
 ])
+function checkQuality(rows: Account[]) {
+  void router.push({ name: 'quality', query: { provider: rows[0]?.provider, account: rows.map(row => row.id) } })
+}
+const canCheck = computed(() => selection.value.size <= 100 && new Set([...selection.value.values()].map(row => row.provider)).size === 1 && [...selection.value.values()].every(row => row.capabilities.qualityCheck && row.status === 'normal'))
 function menu(account: Account): MenuItem[] {
   // 测试连接已是行内按钮，不在「更多」里重复
   return [{ key: 'models', label: t('console.account.models'), icon: List },
+    ...(account.capabilities.qualityCheck && account.status === 'normal' ? [{ key: 'quality', label: t('quality.title'), icon: List }] : []),
     ...(account.authenticationKind === 'oauth' ? [{ key: 'reauth', label: t('console.account.reauth'), icon: KeyRound }] : []),
     ...(account.capabilities.quotaLimitsSupported || account.capabilities.quotaCredits ? [{ key: 'policy', label: t('console.account.policy'), icon: SlidersHorizontal }] : []),
     ...(account.hasRefreshToken ? [{ key: 'refresh', label: t('console.account.action.refresh'), icon: RefreshCw }] : []),
@@ -121,6 +126,7 @@ function menu(account: Account): MenuItem[] {
     { key: 'delete', label: t('console.account.action.delete'), icon: Trash2, danger: true, divider: true }]
 }
 function onMenu(account: Account, key: string) {
+  if (key === 'quality') return checkQuality([account])
   if (key === 'policy') policy.value = account
   else if (key === 'models') inspect(account, 'models')
   else if (key === 'reauth') { focusTask.value = null; reauth.value = account; creating.value = true }
@@ -146,7 +152,7 @@ watch(linked, value => { if (value) editing.value = { ...value.account, credenti
         <USelect v-model="status" :options="[{ value: 'all', label: t('console.account.allStates') }, ...statuses.map(value => ({ value, label: statusLabel(value) }))]" :aria-label="t('console.account.state')" />
         <DirectorySelect v-model="group" kind="groups" empty-value="all" :empty-label="t('console.account.allGroups')" :label="t('console.account.groups')" />
       </template><template #actions><UColumnSettings :options="columnOptions" @toggle="toggleColumn" @reset="resetColumns" /><UButton @click="focusTask = null; importOpen = true"><template #icon><ListChecks :size="15" /></template>{{ t('console.account.tasks') }}<span v-if="runningImports" class="acc__run">{{ runningImports }}</span></UButton><UButton variant="primary" @click="focusTask = null; reauth = null; creating = true"><template #icon><Plus :size="15" /></template>{{ t('console.account.create') }}</UButton></template></ListToolbar></template>
-      <template v-if="selection.size" #bulk><BulkBar :count="selection.size" @clear="selection.clear()"><UButton v-for="kind in (['enable', 'disable', 'groups', 'proxy', 'export', 'delete'] as const)" :key="kind" size="sm" :variant="kind === 'delete' ? 'danger' : undefined" @click="bulk(kind)">{{ t('console.account.action.' + kind) }}</UButton></BulkBar></template>
+      <template v-if="selection.size" #bulk><BulkBar :count="selection.size" @clear="selection.clear()"><UButton size="sm" :disabled="!canCheck" :title="t('quality.accept')" @click="checkQuality([...selection.values()])">{{ t('quality.title') }}</UButton><UButton v-for="kind in (['enable', 'disable', 'groups', 'proxy', 'export', 'delete'] as const)" :key="kind" size="sm" :variant="kind === 'delete' ? 'danger' : undefined" @click="bulk(kind)">{{ t('console.account.action.' + kind) }}</UButton></BulkBar></template>
       <UTable :columns="columns" :rows="rows" :loading="loading" selectable expandable row-tier="double" :selected="selected" :all-selected="allSelected" :some-selected="someSelected" :expanded="expanded" :sort-key="sortKey" :sort-dir="sortDir" :row-dim="row => !row.enabled" @toggle="toggle" @toggle-all="toggleAll" @toggle-expand="expand" @row-click="row => expand(row.id)" @sort="sort">
         <template #cell-name="{ row }"><div class="acc__row"><AccountAvatar :provider="row.provider" :auth="row.authenticationKind" /><div class="acc__id"><b v-if="displayName(row)">{{ displayName(row) }}</b><span class="mono faint">{{ row.email || row.accountId || row.id }}</span></div></div></template>
         <template #cell-status="{ row }"><AccountStatusBadge :status="row.status" :reason="row.errorMessage" :error-code="row.errorReason" :recover-at="row.quota.rateLimitedUntil" /></template>

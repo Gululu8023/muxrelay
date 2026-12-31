@@ -126,6 +126,7 @@ pub struct AccountAttemptContext {
     state_owner: Option<ProviderAccountStateOwner>,
     credential_recovery_attempted: bool,
     eligibility: AccountEligibilityPolicy,
+    quality_check: bool,
     account_scope: Option<Arc<crate::account::scope::FrozenAccountScope>>,
 }
 
@@ -143,6 +144,7 @@ impl AccountAttemptContext {
             state_owner,
             credential_recovery_attempted: false,
             eligibility: AccountEligibilityPolicy::Enforce,
+            quality_check: false,
             account_scope: None,
         }
     }
@@ -156,6 +158,7 @@ impl AccountAttemptContext {
         target: probe::AccountProbeTarget,
         state_owner: Option<ProviderAccountStateOwner>,
     ) -> Self {
+        let quality_check = matches!(target, probe::AccountProbeTarget::QualityCheck(_));
         let (required_account, eligibility) = target.into_selection();
         Self {
             excluded_proxy_endpoints: Vec::new(),
@@ -164,6 +167,7 @@ impl AccountAttemptContext {
             state_owner,
             credential_recovery_attempted: false,
             eligibility,
+            quality_check,
             account_scope: None,
         }
     }
@@ -702,6 +706,16 @@ impl AttemptContext {
     #[must_use]
     pub const fn account_eligibility(&self) -> AccountEligibilityPolicy {
         self.account.eligibility
+    }
+
+    /// 手动检测使用独立容量池，其余准入条件与普通请求一致；返回该池的名额
+    #[must_use]
+    pub const fn quality_check_concurrency(&self) -> Option<u32> {
+        if self.account.quality_check {
+            Some(probe::QUALITY_CHECK_MAX_PARALLEL)
+        } else {
+            None
+        }
     }
 
     /// 当前路由候选的冻结账号范围；管理端诊断为 `None`

@@ -7,9 +7,10 @@ import { floatingLeft } from './floating'
  * 下拉选择：自绘浮层（不使用浏览器原生 select，样式随主题）。
  * 浮层 Teleport 到 body 并 fixed 定位，不被表格或卡片裁切；宽度不小于触发按钮，
  * 右侧放不下（含越出所在弹窗）时向左展开，见 floatingLeft。
+ * 选项带 group 时按相邻的同组选项显示分组标题，调用方负责把同组选项排在一起。
  * 键盘：上下移动、回车选中、Esc 关闭。
  */
-const props = defineProps<{ options: { label: string, value: V }[], ariaLabel?: string, disabled?: boolean }>()
+const props = defineProps<{ options: { label: string, value: V, group?: string }[], ariaLabel?: string, disabled?: boolean }>()
 const model = defineModel<V>({ required: true })
 const emit = defineEmits<{ opened: [] }>()
 
@@ -103,19 +104,23 @@ onBeforeUnmount(() => { hide(); resize.disconnect() })
       ref="trigger" type="button" class="u-select__btn" :aria-label="ariaLabel" aria-haspopup="listbox" :aria-expanded="open"
       :disabled="disabled" @click="open ? hide() : show()" @keydown="onKey"
     >
+      <slot name="icon" />
       <span class="u-select__text">{{ current?.label ?? '' }}</span>
       <ChevronDown :size="14" class="u-select__arrow" aria-hidden="true" />
     </button>
     <Teleport to="body">
       <ul v-if="open" ref="panel" class="u-select__panel" role="listbox" :style="{ top: `${pos.top}px`, left: `${pos.left}px`, minWidth: `${pos.minWidth}px` }" @keydown.esc.stop="hide">
         <li v-if="$slots.header" role="presentation" class="u-select__tools"><slot name="header" /></li>
-        <li
-          v-for="(o, i) in options" :key="o.value" role="option" :aria-selected="o.value === model"
-          :class="{ 'is-active': i === active, 'is-selected': o.value === model }" @mouseenter="active = i" @mousedown.prevent="pick(o.value)"
-        >
-          <span>{{ o.label }}</span>
-          <Check v-if="o.value === model" :size="14" />
-        </li>
+        <template v-for="(o, i) in options" :key="o.value">
+          <li v-if="o.group && o.group !== options[i - 1]?.group" role="presentation" class="u-select__group" @mousedown.prevent><slot name="group" :group="o.group">{{ o.group }}</slot></li>
+          <li
+            role="option" :aria-selected="o.value === model"
+            :class="{ 'is-active': i === active, 'is-selected': o.value === model }" @mouseenter="active = i" @mousedown.prevent="pick(o.value)"
+          >
+            <span>{{ o.label }}</span>
+            <Check v-if="o.value === model" :size="14" />
+          </li>
+        </template>
         <li v-if="$slots.footer" role="presentation" class="u-select__tools"><slot name="footer" /></li>
       </ul>
     </Teleport>
@@ -145,5 +150,6 @@ onBeforeUnmount(() => { hide(); resize.disconnect() })
 .u-select__panel li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 7px 10px; border-radius: var(--radius-sm); cursor: pointer; white-space: nowrap; color: var(--text); }
 .u-select__panel li.is-active { background: var(--surface-hover); }
 .u-select__panel li.is-selected { color: var(--accent-text); font-weight: 600; }
+.u-select__panel li.u-select__group { justify-content: flex-start; gap: 6px; cursor: default; color: var(--text-3); font-size: var(--text-sm); font-weight: 600; }
 .u-select__panel li.u-select__tools { cursor: default; white-space: normal; }
 </style>

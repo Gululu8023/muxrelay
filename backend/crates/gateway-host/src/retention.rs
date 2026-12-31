@@ -76,6 +76,7 @@ impl RetentionTask {
             (RetentionTarget::ModelRequests, 0_u64, false),
             (RetentionTarget::OpsEvents, 0, false),
             (RetentionTarget::AdminAuditEvents, 0, false),
+            (RetentionTarget::QualityChecks, 0, false),
         ];
         let mut batches = 0;
         'cycles: loop {
@@ -120,6 +121,7 @@ impl RetentionTask {
             model_requests = targets[0].1,
             ops_events = targets[1].1,
             admin_audit_events = targets[2].1,
+            quality_checks = targets[3].1,
             batches,
             budget_exhausted = targets.iter().any(|(_, _, complete)| !complete),
             elapsed_milliseconds =

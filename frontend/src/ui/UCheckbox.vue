@@ -18,6 +18,7 @@ const model = defineModel<boolean>({ default: false })
 <style scoped>
 .u-cb { position: relative; display: inline-grid; place-items: center; cursor: pointer; }
 input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
+input:disabled { cursor: not-allowed; }
 .u-cb__box {
   display: grid; place-items: center; width: 16px; height: 16px; border-radius: calc(var(--radius-sm) + 1px);
   border: 1.5px solid var(--line-strong); background: var(--surface); color: var(--accent-contrast);

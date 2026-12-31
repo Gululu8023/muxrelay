@@ -131,6 +131,16 @@ impl RuntimeAccountDirectory {
             .filter(move |(_, account)| account.group_ids.contains(group))
     }
 
+    pub fn accounts_for_provider(
+        &self,
+        provider: &ProviderKind,
+    ) -> impl Iterator<Item = &ProviderAccountId> {
+        self.accounts
+            .iter()
+            .filter(move |(_, account)| account.provider_kind == *provider)
+            .map(|(id, _)| id)
+    }
+
     #[must_use]
     pub fn account(&self, account_id: &ProviderAccountId) -> Option<&RuntimeAccount> {
         self.accounts.get(account_id)

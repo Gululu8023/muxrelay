@@ -1,6 +1,7 @@
 //! 网关进程与操作系统能力：配置发现、日志、任务、自更新与 serve/drain
 
 pub mod config;
+mod dubias;
 mod logging;
 pub mod outbound;
 pub mod pricing;
@@ -23,6 +24,7 @@ use gateway_core::lifecycle::ConnectionLifecycle;
 use gateway_core::task::{WorkerContribution, WorkerLeaderLeasePort};
 
 pub use config::{HostConfig, LoadableConfig, load_config};
+pub use dubias::Library as DubiasLibrary;
 
 /// Host 配置加载与各能力配置校验共用的脱敏错误
 #[derive(Debug, thiserror::Error)]

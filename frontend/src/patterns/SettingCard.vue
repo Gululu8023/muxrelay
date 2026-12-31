@@ -14,6 +14,7 @@ const emit = defineEmits<{ undo: [] }>()
 <template>
   <div :id="`setting-${id}`" class="sc">
     <UCard :title="title" :description="description" :flush="flush">
+      <template v-if="$slots.status" #status><slot name="status" /></template>
       <template #actions>
         <UBadge v-if="codexOnly" tone="neutral">{{ t('console.settings.codexOnly') }}</UBadge>
         <slot name="actions" />

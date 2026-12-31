@@ -34,6 +34,7 @@ pub async fn initialize(
     runtime: AdminRuntimePorts,
 ) -> Result<AdminBundle, AdminError> {
     let AdminRuntimePorts {
+        quality,
         published_snapshot,
         timezone,
         pricing_source,
@@ -113,6 +114,20 @@ pub async fn initialize(
     );
     let usage_data = initialize_usage_data(store.usage_data(), store.settings(), providers.clone());
     let services = AdminServices {
+        quality: match quality {
+            Some(ports) => Some(
+                crate::quality::QualityChecks::new(
+                    ports,
+                    providers.clone(),
+                    published_snapshot.clone(),
+                    store.accounts(),
+                    store.account_runtime(),
+                    probe,
+                )
+                .await?,
+            ),
+            None => None,
+        },
         published_snapshot: published_snapshot.clone(),
         timezone,
         key_usage,

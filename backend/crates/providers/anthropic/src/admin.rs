@@ -266,6 +266,7 @@ impl ProviderAdmin for AnthropicAdmin {
         authentication: &str,
     ) -> gateway_admin::model::accounts::ProviderAccountCapabilities {
         gateway_admin::model::accounts::ProviderAccountCapabilities {
+            quality_check: authentication == "oauth",
             quota_limits_supported: authentication == "oauth",
             quota: authentication == "oauth",
             quota_refresh: authentication == "oauth",
@@ -359,6 +360,35 @@ impl ProviderAdmin for AnthropicAdmin {
                     gateway_core::operation::OperationKind::Generate,
                 )
                 .with_requested_output_tokens(Some(32)),
+            ),
+        ))
+    }
+
+    fn quality_operation(
+        &self,
+        model: &UpstreamModelId,
+        system: &str,
+        prompt: &str,
+        effort: Option<&str>,
+        drawing: bool,
+    ) -> Result<Operation, ProviderAdminError> {
+        let budget = if drawing { 16384 } else { 8192 };
+        let mut body = json!({"model":model.as_str(),"messages":[{"role":"user","content":prompt}],"max_tokens":budget,"stream":true});
+        if !system.is_empty() {
+            body["system"] = json!(system);
+        }
+        if let Some(effort) = effort {
+            body["output_config"] = json!({"effort":effort});
+            body["thinking"] = json!({"type":"adaptive"});
+        }
+        let payload = ProtocolPayload::json_object(NAME, body.as_object().expect("object").clone())
+            .map_err(|_| ProviderAdminError::new(ProviderAdminErrorKind::Invalid))?;
+        Ok(Operation::Generate(
+            GenerateRequest::from_protocol_payload(payload).with_native_requirements(
+                gateway_core::operation::CapabilityRequirements::new(
+                    gateway_core::operation::OperationKind::Generate,
+                )
+                .with_requested_output_tokens(Some(budget)),
             ),
         ))
     }

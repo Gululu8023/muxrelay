@@ -7,6 +7,8 @@ import zhConsole from './zh-CN/console.json'
 import enConsole from './en/console.json'
 import zhMaintenance from './zh-CN/maintenance.json'
 import enMaintenance from './en/maintenance.json'
+import zhQuality from './zh-CN/quality.json'
+import enQuality from './en/quality.json'
 
 export type Locale = 'zh-CN' | 'en'
 const saved = localStorage.getItem('muxrelay-console-locale')
@@ -14,7 +16,7 @@ export const i18n = createI18n({
   legacy: false,
   locale: saved === 'en' ? 'en' : 'zh-CN',
   fallbackLocale: 'zh-CN',
-  messages: { 'zh-CN': { ...zhCommon, ...zhConsole, ...zhMaintenance }, en: { ...enCommon, ...enConsole, ...enMaintenance } },
+  messages: { 'zh-CN': { ...zhCommon, ...zhConsole, ...zhMaintenance, ...zhQuality }, en: { ...enCommon, ...enConsole, ...enMaintenance, ...enQuality } },
 })
 export const t = (key: string, values: Record<string, string | number> = {}) => i18n.global.t(key, values)
 export function setLocale(value: Locale) { i18n.global.locale.value = value }

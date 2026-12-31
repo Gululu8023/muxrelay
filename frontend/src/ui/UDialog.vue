@@ -72,7 +72,7 @@ onBeforeUnmount(unlisten)
 
 <style scoped>
 .u-dialog__scrim {
-  position: fixed; inset: 0; z-index: var(--z-overlay); display: grid; place-items: center;
+  position: fixed; inset: 0; z-index: var(--z-overlay); display: grid; grid-template-columns: minmax(0, 1fr); place-items: center;
   background: var(--scrim); padding: var(--space-4);
 }
 .u-dialog__scrim.is-top { z-index: calc(var(--z-overlay) + 1); }

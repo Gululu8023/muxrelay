@@ -10,6 +10,19 @@ if (!version) throw new Error('Missing MuxRelay build version')
 export default defineConfig({
   define: { __MUXRELAY_VERSION__: JSON.stringify(version) },
   plugins: [vue()],
+  // 语言包和更新说明渲染库独立缓存，页面组件继续按路由懒加载。
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: 'messages', test: /[\\/]src[\\/]i18n[\\/].+\.json$/ },
+            { name: 'markdown', test: /[\\/]node_modules[\\/]markdown-it[\\/]/ },
+          ],
+        },
+      },
+    },
+  },
   resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } },
   server: {
     port: 5173,

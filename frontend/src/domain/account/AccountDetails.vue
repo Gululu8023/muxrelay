@@ -16,6 +16,8 @@ import { operationError } from '@/utils/errors'
 const props = defineProps<{ account: Account }>()
 const emit = defineEmits<{ changed: [], policy: [], inspect: [kind: 'models' | 'profile' | 'forecast' | 'credits' | 'concurrency'] }>()
 const { data, error, loading, refresh } = useRemoteData(signal => getAccountDetail({ accountId: props.account.id }, { signal, silent: true }))
+// 弹窗等处的改动只会刷新列表，同一账号拿到新行数据时重读详情，否则展开区仍显示旧额度；换账号时由查询自身重读并清空。
+watch(() => props.account, (account, before) => { if (account.id === before.id) refresh() })
 const refreshing = ref(false), actionError = ref('')
 let controller = new AbortController()
 watch(() => props.account.id, () => { controller.abort(); controller = new AbortController(); refreshing.value = false; actionError.value = '' })
@@ -30,7 +32,7 @@ async function refreshQuota() {
 }
 
 const current = computed(() => data.value?.account ?? props.account)
-const cap = computed(() => ({ profile: current.value.capabilities.basicProfile || current.value.capabilities.profile || current.value.capabilities.subscription, quotaLimits: current.value.capabilities.quotaLimitsSupported || current.value.capabilities.quotaCredits, resetCredits: current.value.capabilities.resetCredits, forecast: current.value.capabilities.quotaForecast, quotaRefresh: current.value.capabilities.quotaRefresh }))
+const cap = computed(() => ({ profile: current.value.capabilities.basicProfile || current.value.capabilities.profile || current.value.capabilities.subscription, quotaLimits: current.value.capabilities.quotaLimitsSupported || current.value.capabilities.quotaCredits, resetCredits: current.value.capabilities.resetCredits, quotaCredits: current.value.capabilities.quotaCredits, forecast: current.value.capabilities.quotaForecast, quotaRefresh: current.value.capabilities.quotaRefresh }))
 const hasActions = computed(() => Object.values(cap.value).some(Boolean))
 const mix = computed(() => {
   const usage = current.value.usage
@@ -63,7 +65,7 @@ const modelRows = computed(() => [...current.value.usage.models].sort((a,b) => (
           <template v-if="hasActions">
             <UIconButton v-if="cap.profile" :label="t('console.account.v74fc7b0f71')" size="sm" @click="emit('inspect', 'profile')"><UserRound :size="15" /></UIconButton>
             <UIconButton v-if="cap.quotaLimits" :label="t('console.account.v56105c52e5')" size="sm" @click="emit('policy')"><SlidersHorizontal :size="15" /></UIconButton>
-            <UIconButton v-if="cap.resetCredits" :label="t('console.account.v1240a7f861')" size="sm" @click="emit('inspect', 'credits')"><Ticket :size="15" /></UIconButton>
+            <UIconButton v-if="cap.resetCredits" :label="t(cap.quotaCredits ? 'console.account.v1240a7f861' : 'console.account.credits')" size="sm" @click="emit('inspect', 'credits')"><Ticket :size="15" /></UIconButton>
             <UIconButton v-if="cap.forecast" :label="t('console.account.forecast')" size="sm" @click="emit('inspect', 'forecast')"><ChartNoAxesCombined :size="15" /></UIconButton>
             <UIconButton v-if="cap.quotaRefresh" :label="t('console.account.refreshQuota')" size="sm" :disabled="refreshing" @click="refreshQuota"><RefreshCw :size="15" :class="{ 'is-spin': refreshing }" /></UIconButton>
           </template>

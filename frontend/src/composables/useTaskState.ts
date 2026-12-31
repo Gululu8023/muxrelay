@@ -5,9 +5,12 @@ import type { AccountImportTask } from '@/api/modules/accounts'
 import { getBackupTasks, getBackupRecord } from '@/api/modules/backups'
 import type { BackupRecord } from '@/api/modules/backups'
 import { ApiError } from '@/api/request'
+import { quality, type Run } from '@/api/modules/quality'
 import { operationError } from '@/utils/errors'
 
 export const backupActive = (record: BackupRecord) => !['completed', 'failed'].includes(record.status)
+// 标签页刷新后可恢复提交编号。退出管理端或切换身份时销毁，不能带到下一身份。
+export const PENDING_QUALITY_CHECK = 'muxrelay-quality-pending'
 
 function createTaskState() {
   const imports = shallowRef<AccountImportTask[]>([]), backups = shallowRef<BackupRecord[]>([])
@@ -15,7 +18,20 @@ function createTaskState() {
   const controller = new AbortController(), known = new Map<string, BackupRecord>()
   const mountedAt = Date.now()
   let timer: ReturnType<typeof setTimeout> | undefined, busy = false, again = false
-  const running = computed(() => imports.value.some(task => !task.finishedAt) || backups.value.some(backupActive))
+  const checks = shallowRef<Run[]>([]), checkError = ref('')
+  const running = computed(() => checks.value.length > 0 || imports.value.some(task => !task.finishedAt) || backups.value.some(backupActive))
+  async function readChecks() {
+    try {
+      const limit = 100, first = await quality.history({ active: true, limit }, controller.signal)
+      // 多批任务可能超过单页；翻页时新任务插入会造成重复，按检测编号去重。
+      const rows = new Map(first.items.map(run => [run.id, run]))
+      for (let offset = limit; offset < first.total && !controller.signal.aborted; offset += limit) {
+        const page = await quality.history({ active: true, offset, limit }, controller.signal)
+        for (const run of page.items) rows.set(run.id, run)
+      }
+      if (!controller.signal.aborted) { checks.value = [...rows.values()]; checkError.value = '' }
+    } catch (cause) { if (!controller.signal.aborted) checkError.value = operationError(cause) }
+  }
   function observeImport(items: AccountImportTask[]) {
     if (items.some(task => task.finishedAt && (imports.value.some(previous => previous.taskId === task.taskId && !previous.finishedAt) || (!imports.value.some(previous => previous.taskId === task.taskId) && Date.parse(task.createdAt) >= mountedAt)))) importRevision.value++
     imports.value = items
@@ -57,7 +73,7 @@ function createTaskState() {
     if (controller.signal.aborted) return
     if (busy) { again = true; return }
     clearTimeout(timer); busy = true
-    await Promise.all([readImports(), readBackups()])
+    await Promise.all([readImports(), readBackups(), readChecks()])
     busy = false
     if (controller.signal.aborted) return
     revision.value++
@@ -67,8 +83,13 @@ function createTaskState() {
   function visible() { clearTimeout(timer); if (!document.hidden) void refresh() }
   document.addEventListener('visibilitychange', visible)
   if (!document.hidden) void refresh()
-  onScopeDispose(() => { controller.abort(); clearTimeout(timer); document.removeEventListener('visibilitychange', visible) })
-  return { imports, backups, importError, backupError, importRevision, backupRevision, revision, refresh, trackBackup }
+  onScopeDispose(() => {
+    controller.abort()
+    clearTimeout(timer)
+    document.removeEventListener('visibilitychange', visible)
+    sessionStorage.removeItem(PENDING_QUALITY_CHECK)
+  })
+  return { imports, backups, checks, checkError, importError, backupError, importRevision, backupRevision, revision, refresh, trackBackup }
 }
 
 const key: InjectionKey<ReturnType<typeof createTaskState>> = Symbol('tasks')
